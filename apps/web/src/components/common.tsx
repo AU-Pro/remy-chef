@@ -1,0 +1,393 @@
+import {
+  createContext,
+  useContext,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
+import { AlertCircle, Plus, RotateCw } from "lucide-react"
+import { cn } from "cn"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+} from "@/components/ui/dialog"
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogCancel,
+  AlertDialogAction,
+} from "@/components/ui/alert-dialog"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { Skeleton } from "@/components/ui/skeleton"
+import {
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  EmptyDescription,
+  EmptyContent,
+} from "@/components/ui/empty"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Alert, AlertTitle, AlertDescription } from "@/components/reui/alert"
+
+export type Option = [value: string, label: string]
+
+export function Field({
+  label,
+  children,
+  className,
+}: {
+  label: ReactNode
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <label
+      className={cn(
+        "flex min-w-0 flex-col gap-1.5 text-xs font-medium text-muted-foreground",
+        className,
+      )}
+    >
+      {label}
+      {children}
+    </label>
+  )
+}
+
+export function OptionSelect({
+  value,
+  onValueChange,
+  options,
+  label,
+  size = "sm",
+  className,
+  disabled,
+}: {
+  value: string
+  onValueChange: (value: string) => void
+  options: Option[]
+  label: string
+  size?: "sm" | "default"
+  className?: string
+  disabled?: boolean
+}) {
+  return (
+    <Select
+      items={options.map(([v, l]) => ({ value: v, label: l }))}
+      value={value}
+      disabled={disabled}
+      onValueChange={(v) => {
+        if (typeof v === "string") onValueChange(v)
+      }}
+    >
+      <SelectTrigger size={size} aria-label={label} className={className}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(([v, l]) => (
+          <SelectItem key={v} value={v}>
+            {l}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+type PromptField = {
+  key: string
+  label: string
+  value?: string
+  options?: Option[]
+  long?: boolean
+  optional?: boolean
+}
+type Form = {
+  title: string
+  description?: string
+  fields?: PromptField[]
+  submit?: string
+  confirm?: boolean
+}
+type Values = Record<string, string>
+type Ask = (form: Form) => Promise<Values | null>
+type Pending = Form & { resolve: (v: Values | null) => void }
+const Prompts = createContext<Ask>(async () => null)
+export const usePrompt = () => useContext(Prompts)
+
+/** Both dialogs stay mounted; the last form is kept until the close animation completes. */
+export function PromptProvider({ children }: { children: ReactNode }) {
+  const [prompt, setPrompt] = useState<Pending | null>(null)
+  const [open, setOpen] = useState(false)
+  const [values, update] = useState<Values>({})
+  const openRef = useRef(false)
+  const ask: Ask = (form) =>
+    new Promise((resolve) => {
+      update(
+        Object.fromEntries(
+          (form.fields ?? []).map((f) => [
+            f.key,
+            f.value ?? f.options?.[0]?.[0] ?? "",
+          ]),
+        ),
+      )
+      setPrompt({ ...form, resolve })
+      setOpen(true)
+      openRef.current = true
+    })
+  const close = (v: Values | null) => {
+    if (!openRef.current) return
+    openRef.current = false
+    prompt?.resolve(v)
+    setOpen(false)
+  }
+  const settle = (isOpen: boolean) => {
+    if (!isOpen && !openRef.current) setPrompt(null)
+  }
+  const set = (key: string, value: string) =>
+    update((old) => ({ ...old, [key]: value }))
+  const fields = prompt?.fields?.length ? (
+    <div className="flex flex-col gap-3">
+      {prompt.fields.map((f) => (
+        <Field key={f.key} label={f.label}>
+          {f.options ? (
+            <OptionSelect
+              label={f.label}
+              size="default"
+              className="w-full"
+              value={values[f.key] ?? ""}
+              options={f.options}
+              onValueChange={(v) => set(f.key, v)}
+            />
+          ) : f.long ? (
+            <Textarea
+              value={values[f.key] ?? ""}
+              required={!f.optional}
+              onChange={(e) => set(f.key, e.target.value)}
+            />
+          ) : (
+            <Input
+              value={values[f.key] ?? ""}
+              required={!f.optional}
+              onChange={(e) => set(f.key, e.target.value)}
+            />
+          )}
+        </Field>
+      ))}
+    </div>
+  ) : null
+  const valid =
+    prompt?.fields?.every((f) => f.optional || values[f.key]?.trim()) ?? true
+  return (
+    <Prompts.Provider value={ask}>
+      {children}
+      <AlertDialog
+        open={open && !!prompt?.confirm}
+        onOpenChange={(v) => {
+          if (!v) close(null)
+        }}
+        onOpenChangeComplete={settle}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{prompt?.title}</AlertDialogTitle>
+            {prompt?.description && (
+              <AlertDialogDescription>{prompt.description}</AlertDialogDescription>
+            )}
+          </AlertDialogHeader>
+          {fields}
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!valid}
+              onClick={() => close(values)}
+            >
+              {prompt?.submit ?? "确认"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <Dialog
+        open={open && !!prompt && !prompt.confirm}
+        onOpenChange={(v) => {
+          if (!v) close(null)
+        }}
+        onOpenChangeComplete={settle}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{prompt?.title}</DialogTitle>
+            <DialogDescription>
+              {prompt?.description ?? "填写后保存到本机工作台。"}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (valid) close(values)
+            }}
+          >
+            {fields}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => close(null)}
+              >
+                取消
+              </Button>
+              <Button disabled={!valid} type="submit">
+                {prompt?.submit ?? "保存"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </Prompts.Provider>
+  )
+}
+
+export function Loading({
+  label = "正在载入",
+  className,
+}: {
+  label?: string
+  className?: string
+}) {
+  return (
+    <section
+      className={cn("flex min-w-56 flex-col gap-3 p-4", className)}
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+      aria-busy
+    >
+      <Skeleton className="h-5 w-2/5" />
+      <Skeleton className="h-16" />
+      <Skeleton className="h-12" />
+    </section>
+  )
+}
+
+export function Failure({
+  error,
+  retry,
+}: {
+  error: Error
+  retry: () => unknown
+}) {
+  return (
+    <Alert variant="destructive" role="status">
+      <AlertCircle />
+      <AlertTitle>暂时无法载入</AlertTitle>
+      <AlertDescription className="flex flex-col items-start gap-2">
+        {error.message}
+        <Button size="sm" variant="outline" onClick={retry}>
+          <RotateCw />
+          重试
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+export function Blank({
+  title,
+  description,
+  action,
+  onClick,
+  mascot = true,
+}: {
+  title: string
+  description: string
+  action?: string
+  onClick?: () => void
+  mascot?: boolean
+}) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        {mascot && (
+          <EmptyMedia>
+            <img
+              src="/brand/remy-mascot.png"
+              width="64"
+              height="64"
+              alt=""
+            />
+          </EmptyMedia>
+        )}
+        <EmptyTitle>{title}</EmptyTitle>
+        <EmptyDescription>{description}</EmptyDescription>
+      </EmptyHeader>
+      {action && onClick && (
+        <EmptyContent>
+          <Button size="sm" onClick={onClick}>
+            <Plus />
+            {action}
+          </Button>
+        </EmptyContent>
+      )}
+    </Empty>
+  )
+}
+
+/** Brand mark shown inside a panel header while that panel occupies the Dock's side. */
+export function BrandButton({ onClick }: { onClick: () => void }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label="收起面板并显示导航"
+            onClick={onClick}
+          />
+        }
+      >
+        <img src="/brand/remy-icon.png" alt="" width="20" height="20" />
+      </TooltipTrigger>
+      <TooltipContent>收起面板，显示 Remy 导航</TooltipContent>
+    </Tooltip>
+  )
+}
+
+export function Dot() {
+  return (
+    <span
+      aria-hidden
+      className="size-1 shrink-0 rounded-full bg-muted-foreground/40"
+    />
+  )
+}
+
+export function relativeTime(iso: string) {
+  const diff = (new Date(iso).getTime() - new Date().getTime()) / 1000
+  const rtf = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" })
+  const abs = Math.abs(diff)
+  if (abs < 60) return "刚刚"
+  if (abs < 3600) return rtf.format(Math.round(diff / 60), "minute")
+  if (abs < 86400) return rtf.format(Math.round(diff / 3600), "hour")
+  if (abs < 86400 * 30) return rtf.format(Math.round(diff / 86400), "day")
+  return new Date(iso).toLocaleDateString("zh-CN")
+}

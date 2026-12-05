@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto"
+import type {
+  ActorContext,
+  Canvas,
+  Column,
+  Edge,
+  Frame,
+  NodeRef,
+  Project,
+  WorkNode,
+} from "@remy/shared"
+import { now, rows, run, type DB, type Value } from "../db"
+
+export class Problem extends Error {
+  constructor(
+    readonly status: 403 | 404 | 409 | 422,
+    readonly code: string,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message)
+  }
+}
+export const missing = (message = "记录不存在"): never => {
+  throw new Problem(404, "not_found", message)
+}
+export const conflict = (message: string, details?: unknown): never => {
+  throw new Problem(409, "conflict", message, details)
+}
+export const invalid = (message: string): never => {
+  throw new Problem(422, "invalid_input", message)
+}
+export const stale = (details?: unknown): never => {
+  throw new Problem(
+    409,
+    "revision_conflict",
+    "内容已被更新，请载入最新版",
+    details,
+  )
+}
+export interface Context {
+  db: DB
+  actor: ActorContext
+  newId: (kind: string) => string
+}
+export const context = (
+  db: DB,
+  actor: ActorContext = {
+    actorKind: "human",
+    actorId: "local",
+    source: "http",
+  },
+): Context => ({
+  db,
+  actor,
+  newId: () => randomUUID(),
+})
+export function event(
+  c: Context,
+  type: string,
+  nodeId: string | null,
+  payload: unknown = {},
+  streamId: string | null = null,
+) {
+  const id = c.newId("event")
+  run(
+    c.db,
+    "INSERT INTO activity_events(id,node_id,stream_id,actor_kind,actor_id,source,source_event_key,type,payload_json) VALUES(?,?,?,?,?,?,?,?,?)",
+    id,
+    nodeId,
+    streamId,
+    c.actor.actorKind,
+    c.actor.actorId,
+    c.actor.source,
+    c.actor.sourceEventKey ?? null,
+    type,
+    JSON.stringify(payload),
+  )
+  return id
+}
+export function projects(db: DB) {
+  return rows<Project>(
+    db,
+    "SELECT * FROM projects WHERE archived_at IS NULL ORDER BY sort_key,id",
+  )
+}
+export function project(db: DB, id: string) {
+  return (
+    rows<Project>(
+      db,
+      "SELECT * FROM projects WHERE id=? AND archived_at IS NULL",
+      id,
+    )[0] ?? missing("项目不存在")
+  )
+}
+export function allNodes(db: DB, where: string, ...params: Value[]) {
+  return rows<WorkNode>(
+    db,
+    `SELECT n.*,p.name AS project_name,s.id AS stream_id,s.stage,s.stage_revision,s.round_no FROM nodes n
+   LEFT JOIN projects p ON n.project_id=p.id LEFT JOIN task_work_streams s ON s.task_node_id=n.id AND s.kind='main' AND s.cancelled_at IS NULL
+   WHERE ` + where,
+    ...params,
+  )
+}
+export function nodes(db: DB, where: string, ...params: Value[]) {
+  return allNodes(db, "n.archived_at IS NULL AND " + where, ...params)
+}
+export function node(db: DB, id: string) {
+  return nodes(db, "n.id=?", id)[0] ?? missing("节点不存在或已归档")
+}
+export function nodeRef({ id, title, nodeKind, archivedAt, stage }: Pick<
+  WorkNode,
+  "id" | "title" | "nodeKind" | "archivedAt" | "stage"
+>): NodeRef {
+  return { id, title, nodeKind, archived: archivedAt !== null, stage }
+}
+export function frame(db: DB, id: string) {
+  return (
+    rows<Frame>(db, "SELECT * FROM canvas_frames WHERE id=?", id)[0] ??
+    missing("矩形框不存在")
+  )
+}
+export function columns(db: DB, projectId: string | null): Column[] {
+  return rows<Omit<Column, "boundStages"> & { boundStagesJson: string }>(
+    db,
+    `SELECT c.*,
+   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NULL) active_count,
+   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NOT NULL) archived_count
+   FROM board_columns c WHERE c.project_id IS ? ORDER BY c.position,c.id`,
+    projectId,
+  ).map(({ boundStagesJson, ...row }) => ({
+    ...row,
+    boundStages: JSON.parse(boundStagesJson),
+  }))
+}
+export function canvas(db: DB, space: string): Canvas {
+  const pid = space === "none" ? null : project(db, space).id
+  const progress = rows<{ id: string; total: number; completed: number }>(
+    db,
+    `SELECT r.id, count(t.id) AS total,
+       count(t.id) FILTER (WHERE t.status='completed') AS completed
+     FROM nodes r
+     LEFT JOIN node_edges e ON e.source_node_id=r.id AND e.relation='derive' AND e.is_visual_only=0
+     LEFT JOIN nodes t ON t.id=e.target_node_id AND t.node_kind='task' AND t.archived_at IS NULL
+     WHERE r.project_id IS ? AND r.node_kind='requirement' AND r.archived_at IS NULL
+     GROUP BY r.id`,
+    pid,
+  )
+  return {
+    space,
+    nodes: nodes(db, "n.project_id IS ? ORDER BY n.created_at,n.id", pid),
+    frames: rows<Frame>(
+      db,
+      "SELECT * FROM canvas_frames WHERE project_id IS ? ORDER BY z_index,sort_key",
+      pid,
+    ),
+    progress: Object.fromEntries(
+      progress.map(({ id, total, completed }) => [
+        id,
+        { total, completed, ratio: total ? completed / total : 0 },
+      ]),
+    ),
+    edges: rows<Edge>(
+      db,
+      `SELECT e.* FROM node_edges e JOIN nodes n ON n.id=e.source_node_id JOIN nodes t ON t.id=e.target_node_id WHERE n.project_id IS ? AND n.archived_at IS NULL AND t.archived_at IS NULL`,
+      pid,
+    ),
+  }
+}
+export function recordEdge(
+  c: Context,
+  source: string,
+  target: string,
+  relation: Edge["relation"],
+) {
+  const a = node(c.db, source),
+    b = node(c.db, target)
+  if (a.projectId !== b.projectId || source === target)
+    conflict("连线必须连接同一空间内的两个不同节点")
+  if (
+    relation !== "reference" &&
+    c.db
+      .prepare(
+        `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT source_node_id FROM node_edges JOIN ancestors ON target_node_id=ancestors.id WHERE is_visual_only=0) SELECT 1 FROM ancestors WHERE id=?`,
+      )
+      .get(source, target)
+  )
+    conflict("此关系会形成循环")
+  if (
+    c.db
+      .prepare(
+        "SELECT 1 FROM node_edges WHERE source_node_id=? AND target_node_id=? AND relation=?",
+      )
+      .get(source, target, relation)
+  )
+    conflict("这条连线已存在")
+  const id = c.newId("edge"),
+    eid = event(c, relation, source, { target })
+  run(
+    c.db,
+    "INSERT INTO node_edges(id,source_node_id,target_node_id,relation,is_visual_only,activity_event_id) VALUES(?,?,?,?,?,?)",
+    id,
+    source,
+    target,
+    relation,
+    Number(relation === "reference"),
+    eid,
+  )
+  if (relation !== "reference")
+    run(
+      c.db,
+      "UPDATE nodes SET last_progress_at=?,updated_at=? WHERE id IN (?,?)",
+      now(),
+      now(),
+      source,
+      target,
+    )
+  return { id }
+}
+
+export function deleteEdge(c: Context, id: string) {
+  const edge =
+    c.db.prepare("SELECT is_visual_only FROM node_edges WHERE id=?").get(id) ??
+    missing()
+  if (!edge.is_visual_only) conflict("演化关系不能手动删除")
+  run(c.db, "DELETE FROM node_edges WHERE id=?", id)
+  return { id }
+}

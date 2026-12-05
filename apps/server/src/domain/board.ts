@@ -1,0 +1,215 @@
+import type * as S from "@remy/shared"
+import type { z } from "zod"
+import { now, patch, run } from "../db"
+import {
+  columns,
+  conflict,
+  invalid,
+  missing,
+  node,
+  project,
+  stale,
+  type Context,
+} from "./model"
+import { board, compact, place } from "./placement"
+import { transition } from "./stages"
+
+function scope(
+  c: Context,
+  v: { scope: "project" | "global"; projectId?: string | null },
+) {
+  if ((v.scope === "project") !== !!v.projectId)
+    invalid("项目列需要指定项目，全局列不指定项目")
+  if (v.projectId && project(c.db, v.projectId).boardMode !== "custom")
+    conflict("请先启用项目自定义模板")
+  return v.projectId ?? null
+}
+function editableColumn(c: Context, id: string) {
+  const row =
+    c.db.prepare("SELECT project_id FROM board_columns WHERE id=?").get(id) ??
+    missing("列不存在")
+  const pid = row.project_id as string | null
+  scope(c, { scope: pid ? "project" : "global", projectId: pid })
+  return columns(c.db, pid).find((col) => col.id === id)!
+}
+export function createColumn(c: Context, v: z.infer<typeof S.columnCreate>) {
+  const pid = scope(c, v),
+    id = c.newId("column")
+  run(
+    c.db,
+    `INSERT INTO board_columns(id,scope,project_id,name,subtitle,column_type,color_token,bound_stages_json,position,updated_by)
+   VALUES(?,?,?,?,?,?,?,?,(SELECT count(*) FROM board_columns WHERE project_id IS ?),?)`,
+    id,
+    v.scope,
+    pid,
+    v.name,
+    v.subtitle ?? null,
+    v.columnType,
+    v.colorToken,
+    JSON.stringify(v.boundStages),
+    pid,
+    c.actor.actorKind === "human" ? "human" : "agent",
+  )
+  return { id }
+}
+export function updateColumn(
+  c: Context,
+  id: string,
+  v: z.infer<typeof S.columnPatch>,
+) {
+  editableColumn(c, id)
+  patch(c.db, "board_columns", id, {
+    name: v.name,
+    subtitle: v.subtitle,
+    column_type: v.columnType,
+    color_token: v.colorToken,
+    bound_stages_json: v.boundStages
+      ? JSON.stringify(v.boundStages)
+      : undefined,
+    updated_at: now(),
+    updated_by: c.actor.actorKind === "human" ? "human" : "agent",
+  })
+  return { id }
+}
+export function reorder(c: Context, v: z.infer<typeof S.columnOrder>) {
+  const pool = columns(c.db, scope(c, v))
+  if (
+    pool.length !== v.columnIds.length ||
+    pool.some((col) => !v.columnIds.includes(col.id))
+  )
+    conflict("列列表已变化，请刷新")
+  v.columnIds.forEach((id, position) =>
+    patch(c.db, "board_columns", id, {
+      position,
+      updated_at: now(),
+      updated_by: c.actor.actorKind === "human" ? "human" : "agent",
+    }),
+  )
+  return v
+}
+export function removeColumn(
+  c: Context,
+  id: string,
+  v: z.infer<typeof S.columnDelete>,
+) {
+  const col = editableColumn(c, id),
+    remaining = columns(c.db, col.projectId ?? null).filter((k) => k.id !== id)
+  if (!remaining.length) conflict("至少保留一列")
+  if (col.activeCount && !v.replacementColumnId)
+    conflict("请选择承接现有 Task 的列", {
+      active: col.activeCount,
+      archived: col.archivedCount,
+    })
+  const target = v.replacementColumnId ?? remaining[0].id
+  if (!remaining.some((k) => k.id === target))
+    conflict("承接列必须在同一模板内")
+  // Append migrated tasks after existing tasks, preserving both groups' order.
+  for (const [colKey, posKey] of [
+    ["global_board_column_id", "global_board_position"],
+    ["board_column_id", "board_position"],
+  ]) {
+    run(
+      c.db,
+      `UPDATE nodes SET ${colKey}=?,${posKey}=${posKey}+(SELECT coalesce(max(${posKey}),-1)+1 FROM nodes WHERE ${colKey}=?) WHERE ${colKey}=?`,
+      target,
+      target,
+      id,
+    )
+  }
+  run(c.db, "DELETE FROM board_columns WHERE id=?", id)
+  reorder(c, {
+    scope: col.scope,
+    projectId: col.projectId,
+    columnIds: remaining.map((k) => k.id),
+  })
+  compact(c.db)
+  return {
+    id,
+    replacementColumnId: target,
+    active: col.activeCount,
+    archived: col.archivedCount,
+  }
+}
+export function changeMode(c: Context, id: string, mode: "global" | "custom") {
+  const p = project(c.db, id)
+  if (p.boardMode === mode) return p
+  patch(c.db, "projects", id, { board_mode: mode, updated_at: now() })
+  if (mode === "custom") {
+    for (const col of columns(c.db, null)) {
+      const local = createColumn(c, { ...col, scope: "project", projectId: id })
+      run(
+        c.db,
+        "UPDATE nodes SET board_column_id=? WHERE project_id=? AND global_board_column_id=?",
+        local.id,
+        id,
+        col.id,
+      )
+    }
+  } else {
+    run(
+      c.db,
+      "UPDATE nodes SET board_column_id=global_board_column_id,board_position=global_board_position WHERE project_id=?",
+      id,
+    )
+    run(c.db, "DELETE FROM board_columns WHERE project_id=?", id)
+  }
+  compact(c.db)
+  return project(c.db, id)
+}
+export function move(c: Context, v: S.BoardMove) {
+  const data = board(c.db, v.view),
+    task =
+      data.tasks.find((n) => n.id === v.taskId) ?? conflict("Task 已离开此视图")
+  if (task.stageRevision !== v.expectedStageRevision) stale(task)
+  const columnKey =
+    v.view.track === "global" ? "globalBoardColumnId" : "boardColumnId"
+  const target =
+    data.columns.find((col) => col.id === v.toColumnId) ??
+    conflict("目标列已变化")
+  if (task[columnKey] !== v.fromColumnId) conflict("卡片已经移动")
+  const visible = data.tasks
+    .filter((t) => t.id !== task.id && t[columnKey] === target.id)
+    .map((t) => t.id)
+  const before = v.beforeTaskId ? visible.indexOf(v.beforeTaskId) : -1,
+    after = v.afterTaskId ? visible.indexOf(v.afterTaskId) : -1
+  if (
+    (v.beforeTaskId && before < 0) ||
+    (v.afterTaskId && after < 0) ||
+    (before >= 0 && after >= 0 && before !== after + 1) ||
+    (v.beforeTaskId && !v.afterTaskId && before !== 0) ||
+    (v.afterTaskId && !v.beforeTaskId && after !== visible.length - 1)
+  )
+    conflict("相邻卡片已变化，请刷新")
+  const bound = target.boundStages
+  if (v.fromColumnId !== target.id && bound.length) {
+    let action: S.StageCommand["action"] | undefined
+    let toStage: S.Stage | undefined
+    if (bound.includes("completed") && task.stage !== "completed") {
+      if (v.action !== "accept" || task.stage !== "human_accept")
+        conflict("必须到达人工验收并确认完成")
+      action = "accept"
+      toStage = "completed"
+    } else if (
+      task.stage === "human_accept" &&
+      (bound.includes("plan") || bound.includes("clarify"))
+    ) {
+      if (v.action !== "return") conflict("退回需要填写原因")
+      action = "return"
+      toStage = "plan"
+    } else if (!bound.includes(task.stage!)) {
+      action = "advance"
+      toStage = bound[0]
+    }
+    if (v.action && action !== v.action) conflict("操作与目标阶段不一致")
+    if (action)
+      transition(c, task.streamId!, {
+        action,
+        toStage,
+        reason: v.reason,
+        expectedStageRevision: v.expectedStageRevision,
+      })
+  } else if (v.action) conflict("布局调整不接受阶段命令")
+  place(c.db, task, v.view.track, target.id, v.beforeTaskId, v.afterTaskId)
+  compact(c.db)
+  return node(c.db, task.id)
+}

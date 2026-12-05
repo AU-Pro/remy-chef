@@ -1,0 +1,100 @@
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-background-pattern-dots-color: var(--border);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: color-mix(in oklch, var(--surface) 72%, transparent);
+  --xy-node-boxshadow-selected: none;
+  --xy-selection-background-color: color-mix(in oklch, var(--brand) 8%, transparent);
+  --xy-selection-border: 1px solid color-mix(in oklch, var(--brand) 45%, transparent);
+  --xy-edge-stroke: var(--muted-foreground);
+}
+.react-flow__node-frame {
+  pointer-events: none !important;
+}
+.react-flow__node-frame :is(.frame-handle, .react-flow__resize-control) {
+  pointer-events: auto;
+}
+.react-flow__node-frame .react-flow__resize-control {
+  z-index: 2;
+}
+.react-flow__handle {
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--card);
+  background: var(--brand);
+}
+.react-flow__resize-control.handle {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  border-color: var(--card);
+  background: var(--brand);
+}
+.react-flow__resize-control.line {
+  border-color: color-mix(in oklch, var(--brand) 55%, transparent);
+}
+
+.markdown {
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.markdown :is(h1, h2, h3) {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin-block: 0.75rem 0.5rem;
+}
+.markdown :is(p, ul, ol, pre, blockquote) {
+  margin-bottom: 0.625rem;
+}
+.markdown :is(ul, ol) {
+  padding-left: 1.25rem;
+  list-style: revert;
+}
+.markdown ul.contains-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+.markdown li.task-list-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.markdown a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.markdown :is(pre, code) {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  background: var(--muted);
+}
+.markdown pre {
+  overflow: auto;
+  padding: 0.625rem;
+  border-radius: calc(var(--radius) * 0.8);
+}
+.markdown blockquote {
+  border-left: 2px solid var(--border);
+  padding-left: 0.75rem;
+  color: var(--muted-foreground);
+}
+
+@keyframes remy-highlight {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.remy-highlight {
+  animation: remy-highlight 600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .remy-highlight {
+    animation: none;
+    opacity: 1;
+  }
+}
