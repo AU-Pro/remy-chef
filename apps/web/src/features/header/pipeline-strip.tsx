@@ -1,147 +1,134 @@
+import {
+  BriefcaseBusiness,
+  ClipboardList,
+  Gauge,
+  Lightbulb,
+  ListChecks,
+  type LucideIcon,
+} from "lucide-react"
 import type { ReactNode } from "react"
-import { motion } from "motion/react"
-import { ChevronRight } from "lucide-react"
-import { cn } from "cn"
 import type { Pipeline } from "@remy/shared"
-import { useResource } from "@/lib/api"
-import { Frame, FramePanel } from "@/components/reui/frame"
-import { Progress } from "@/components/ui/progress"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { SPRING } from "@/app/motion"
-import { useWorkbench, type View } from "@/app/workbench-state"
-
-function Count({ value }: { value: number | undefined }) {
-  return value === undefined ? (
-    <Skeleton className="h-3.5 w-4" />
-  ) : (
-    <span className="font-semibold text-foreground tabular-nums">{value}</span>
-  )
-}
+import { useResource } from "@/lib/api"
+import { useWorkbench } from "@/app/workbench-state"
 
 function Step({
   label,
-  children,
-  onClick,
-  title,
-}: {
-  label: string
-  children: ReactNode
-  onClick?: () => void
-  title?: string
-}) {
-  const body = (
-    <>
-      <span className="text-muted-foreground">{label}</span>
-      {children}
-    </>
-  )
-  const base =
-    "relative z-10 flex shrink-0 items-center gap-1.5 px-2 py-1 text-xs whitespace-nowrap"
-  return onClick ? (
-    <button
-      type="button"
-      title={title}
-      onClick={onClick}
-      className={cn(
-        base,
-        "rounded-md transition-[color,background-color,border-color,scale] outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-[0.98] motion-reduce:transition-none",
-      )}
-    >
-      {body}
-    </button>
-  ) : (
-    <span className={base}>{body}</span>
-  )
-}
-
-function Zone({
+  hint,
+  icon: Icon,
+  value,
   active,
-  label,
+  onClick,
   children,
 }: {
-  active: boolean
   label: string
-  children: ReactNode
+  hint?: string
+  icon: LucideIcon
+  value?: string | number
+  active?: boolean
+  onClick?: () => void
+  children?: ReactNode
 }) {
+  const Tag = onClick ? "button" : "span"
   return (
-    <div
-      role="group"
-      aria-label={label}
-      aria-current={active ? "page" : undefined}
-      className="relative flex items-center"
+    <Tag
+      type={onClick ? "button" : undefined}
+      className="pipeline-step"
+      data-active={active || undefined}
+      title={hint ? label + " · " + hint : label}
+      aria-current={active ? "step" : undefined}
+      aria-label={label + " " + (value ?? "载入中")}
+      onClick={onClick}
     >
-      {active && (
-        <motion.span
-          layoutId="pipeline-zone"
-          transition={SPRING}
-          className="absolute inset-0 rounded-md bg-muted dark:bg-muted/60"
-        />
-      )}
+      <Icon aria-hidden className="pipeline-icon size-4" />
       {children}
-    </div>
+      <strong className="text-sm font-semibold tabular-nums">
+        {value ?? <Skeleton className="h-3.5 w-4" />}
+      </strong>
+      <span className="pipeline-label text-xs text-muted-foreground">{label}</span>
+    </Tag>
   )
 }
-
-const Chevron = () => (
-  <ChevronRight
-    aria-hidden
-    className="size-3.5 shrink-0 text-muted-foreground/60"
-  />
-)
 
 export function PipelineStrip() {
   const wb = useWorkbench()
-  const scope = wb.view === "board" ? wb.boardFilter : wb.space
+  const board = wb.view === "board"
+  const scope = board ? wb.boardFilter : wb.space
   const q = useResource<Pipeline>("/pipeline?space=" + encodeURIComponent(scope))
   const p = q.data
-  const go = (view: View) => () => wb.setView(view)
-  const pct = p ? Math.round(p.progress * 100) : 0
+  const pct = Math.round((p?.progress ?? 0) * 100)
   return (
-    <Frame spacing="xs" className="w-fit max-w-full bg-float">
-      <FramePanel className="flex items-center gap-0.5 overflow-x-auto">
-        <Step label="项目">
-          <Count value={p?.projects} />
-        </Step>
-        <Chevron />
-        <Zone active={wb.view === "canvas"} label="菜单设计台阶段">
+    <div
+      className="ml-auto flex min-w-0 items-center gap-1 overflow-x-auto"
+      aria-label="工作台统计"
+    >
+      {q.error ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          className="text-destructive"
+          onClick={() => void q.refetch()}
+        >
+          重试加载统计
+        </Button>
+      ) : (
+        <>
+          <Step icon={BriefcaseBusiness} label="项目" value={p?.projects} />
           <Step
+            icon={Lightbulb}
             label="议题"
-            title={p ? `开放 ${p.topics.open} · 冻结 ${p.topics.snoozed} · 已汇聚 ${p.topics.merged}` : undefined}
+            active={!board}
+            value={p && p.topics.open + p.topics.snoozed}
+            hint={
+              p && `开放 ${p.topics.open} · 冻结 ${p.topics.snoozed} · 已汇聚 ${p.topics.merged}`
+            }
             onClick={() => wb.focusCanvas({ kind: "topic" })}
-          >
-            <Count value={p && p.topics.open + p.topics.snoozed} />
-          </Step>
-          <Chevron />
+          />
           <Step
+            icon={ClipboardList}
             label="需求"
-            title={p ? `开放 ${p.requirements.open} · 已完结 ${p.requirements.completed}` : undefined}
+            active={!board}
+            value={p?.requirements.open}
+            hint={p && `开放 ${p.requirements.open} · 已完结 ${p.requirements.completed}`}
             onClick={() => wb.focusCanvas({ kind: "requirement" })}
-          >
-            <Count value={p?.requirements.open} />
-          </Step>
-        </Zone>
-        <Chevron />
-        <Zone active={wb.view === "board"} label="后厨看板阶段">
+          />
           <Step
+            icon={ListChecks}
             label="任务"
-            title={p ? `进行中 ${p.tasks.active} · 已完成 ${p.tasks.completed}` : undefined}
-            onClick={go("board")}
+            active={board}
+            value={p?.tasks.active}
+            hint={p && `进行中 ${p.tasks.active} · 已完成 ${p.tasks.completed}`}
+            onClick={() => wb.setView("board")}
+          />
+          <Step
+            icon={Gauge}
+            label="执行进度"
+            active={board}
+            value={p && pct + "%"}
+            onClick={() => wb.setView("board")}
           >
-            <Count value={p?.tasks.active} />
-          </Step>
-          <Chevron />
-          <Step label="执行进度" onClick={go("board")}>
-            <Progress
-              value={pct}
-              aria-label="执行进度"
-              className="w-24 gap-0 [&_[data-slot=progress-indicator]]:bg-brand"
-            />
-            <span className="font-semibold text-foreground tabular-nums">
-              {p ? pct + "%" : "—"}
+            <span className="pipeline-bar h-1 w-16 overflow-hidden rounded-full bg-muted">
+              <span className="block h-full bg-brand" style={{ width: pct + "%" }} />
             </span>
+            <svg className="pipeline-ring" viewBox="0 0 18 18" aria-hidden>
+              <circle cx="9" cy="9" r="7" strokeWidth="2" stroke="var(--muted)" fill="none" />
+              <circle
+                cx="9"
+                cy="9"
+                r="7"
+                strokeWidth="2"
+                stroke="var(--brand)"
+                fill="none"
+                pathLength="100"
+                strokeDasharray={pct + " 100"}
+                transform="rotate(-90 9 9)"
+              />
+            </svg>
           </Step>
-        </Zone>
-      </FramePanel>
-    </Frame>
+        </>
+      )}
+    </div>
   )
 }

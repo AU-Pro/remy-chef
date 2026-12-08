@@ -12,8 +12,8 @@ export function LineageChip({
   onHover,
 }: {
   lineage?: Lineage
-  onFocus: (requirementId: string) => void
-  onHover: (requirementId: string | null) => void
+  onFocus?: (requirementId: string) => void
+  onHover?: (requirementId: string | null) => void
 }) {
   const r = lineage?.requirement
   const origin = lineage?.origin
@@ -25,11 +25,11 @@ export function LineageChip({
         variant="ghost"
         title={"按需求聚焦 · " + r.title}
         className="relative z-10 -ml-2 max-w-[calc(100%+0.5rem)] min-w-0 justify-start text-muted-foreground"
-        onClick={() => onFocus(r.id)}
-        onPointerEnter={() => onHover(r.id)}
-        onPointerLeave={() => onHover(null)}
-        onFocus={() => onHover(r.id)}
-        onBlur={() => onHover(null)}
+        onClick={() => onFocus?.(r.id)}
+        onPointerEnter={() => onHover?.(r.id)}
+        onPointerLeave={() => onHover?.(null)}
+        onFocus={() => onHover?.(r.id)}
+        onBlur={() => onHover?.(null)}
       >
         <Layers />
         <span className="shrink-0">所属需求</span>

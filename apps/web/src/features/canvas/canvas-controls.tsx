@@ -34,7 +34,7 @@ function Control({
   )
 }
 
-export function CanvasControls() {
+export function CanvasControls({ fit }: { fit: () => void }) {
   const flow = useReactFlow()
   return (
     <Frame spacing="xs" className="pointer-events-auto items-center bg-float">
@@ -46,7 +46,7 @@ export function CanvasControls() {
       </Control>
       <Control
         label="适配画布"
-        onClick={() => void flow.fitView({ padding: 0.2, maxZoom: 1.1 })}
+        onClick={fit}
       >
         <Maximize />
       </Control>

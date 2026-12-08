@@ -5,6 +5,38 @@ import { context, event, recordEdge } from "../apps/server/src/domain/model"
 import { setup, snapshot } from "./support"
 
 describe("3 · 领域演化、冻结与统一阶段转换", () => {
+  it("Task 改色、恢复默认、复制与正文版本原子校验", async (t) => {
+    const { req, make, db } = setup(t)
+    const task = await req("POST", "/nodes", { nodeKind: "task", title: "配色", cardColor: "primary" }, 201)
+    const path = "/nodes/" + task.id
+    const note = await make("note", "笔记")
+    assert.equal(note.cardColor, null)
+    assert.equal(task.cardColor, "primary")
+    assert.equal((await req("PATCH", path, { importance: 2 })).cardColor, "primary")
+    db.prepare("UPDATE nodes SET updated_at='2000-01-01' WHERE id=?").run(task.id)
+    const events = () => db.prepare("SELECT COUNT(*) n FROM activity_events WHERE type='node.edited'").get()!.n
+    const before = events()
+    const color = await req("PATCH", path, { cardColor: "info" })
+    for (const key of ["bodyRevision", "layoutRevision", "stageRevision", "lastProgressAt"])
+      assert.equal(color[key], task[key])
+    assert.notEqual(color.updatedAt, "2000-01-01")
+    assert.equal(events(), before)
+    assert.equal((await req("POST", path + "/duplicate", undefined, 201)).cardColor, "info")
+    for (const patch of [{}, { title: "不可部分提交" }]) {
+      const snap = (await req("GET", path)).node
+      const ev = events()
+      await req("PATCH", path, { ...patch, expectedBodyRevision: 42, cardColor: null }, 409)
+      assert.deepEqual((await req("GET", path)).node, snap)
+      assert.equal(events(), ev)
+    }
+    for (const [method, url, body] of [
+      ["POST", "/nodes", { nodeKind: "note", title: "笔记", cardColor: "info" }],
+      ["POST", "/nodes", { nodeKind: "task", title: "未知", cardColor: "black" }],
+      ["PATCH", path, { cardColor: "black" }],
+      ["PATCH", "/nodes/" + note.id, { cardColor: "info" }],
+    ] as const) assert.equal((await req(method, url, body, 422)).error.code, "invalid_input")
+    assert.equal((await req("PATCH", path, { cardColor: null })).cardColor, null)
+  })
   it("领域操作保留调用方传入的身份和来源", (t) => {
     const { db } = setup(t)
     const actor = {

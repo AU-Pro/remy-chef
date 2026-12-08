@@ -83,7 +83,7 @@ function WorkbenchShell() {
   const narrow = useNarrow()
   const drafts = useDraftSync()
   const shell = useRef<HTMLElement>(null)
-  const header = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(() => window.innerWidth)
   useHotkeys({
     toggleScratchpad: () => wb.toggleScratchpad(),
     closeTopmost: wb.closeTopmost,
@@ -91,14 +91,10 @@ function WorkbenchShell() {
   const padUsed = useLatch(wb.scratchpad.open)
   const convertUsed = useLatch(!!wb.convertId)
   useLayoutEffect(() => {
-    const el = header.current!
-    const sync = () =>
-      shell.current?.style.setProperty(
-        "--header-h",
-        el.offsetTop + el.offsetHeight + 16 + "px",
-      )
-    sync()
+    const el = shell.current!
+    const sync = () => setWidth(el.clientWidth)
     const obs = new ResizeObserver(sync)
+    sync()
     obs.observe(el)
     return () => obs.disconnect()
   }, [])
@@ -120,13 +116,21 @@ function WorkbenchShell() {
     : wb.dock.side === "right" && dock
       ? dock + GAP * 2 + "px"
       : GAP + 4 + "px"
-  const miniLeft = coveredInsets(wb, narrow).left
+  const covered = coveredInsets(wb, narrow)
+  const crowded = !narrow && width - covered.left - covered.right < 360
+  const headerLeft = crowded && padOpen ? "12px" : insetL
+  const headerRight = crowded && inspectorOpen ? "12px" : insetR
 
   return (
     <main
       ref={shell}
-      className="relative h-dvh overflow-hidden bg-surface text-foreground [--header-h:10rem]"
-      style={{ "--inset-l": insetL, "--inset-r": insetR } as CSSProperties}
+      className="relative h-dvh overflow-hidden bg-surface text-foreground"
+      style={{
+        "--inset-l": insetL, "--inset-r": insetR,
+        "--header-h": wb.headerHeight + "px",
+        "--panel-top": crowded ? "var(--header-h)" : "12px",
+        "--panel-max-width": padOpen && inspectorOpen ? "calc((100vw - 36px) / 2)" : "calc(100vw - 24px)",
+      } as CSSProperties}
     >
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
@@ -152,8 +156,8 @@ function WorkbenchShell() {
         </motion.div>
       </AnimatePresence>
       <div
-        ref={header}
-        className="pointer-events-none absolute inset-x-0 top-3 z-10 pr-(--inset-r) pl-(--inset-l) transition-[padding] duration-200 ease-linear motion-reduce:transition-none"
+        style={{ left: headerLeft, right: headerRight }}
+        className="header-position absolute top-3 z-10"
       >
         <PipelineHeader />
       </div>
@@ -163,7 +167,8 @@ function WorkbenchShell() {
           <RequirementExecutionWindow
             key={wb.mini}
             id={wb.mini}
-            insetLeft={miniLeft}
+            insetLeft={covered.left}
+            headerHeight={wb.headerHeight}
             close={wb.closeMini}
           />
         )}
@@ -171,7 +176,7 @@ function WorkbenchShell() {
       <Suspense
         fallback={
           wb.inspect ? (
-            <aside className="inspector absolute top-3 right-3 bottom-3 z-20 w-[min(440px,calc(100vw-24px))]">
+            <aside className="inspector absolute top-(--panel-top) right-3 bottom-3 z-20 w-[min(440px,calc(100vw-24px))]">
               <Loading />
             </aside>
           ) : null
@@ -198,6 +203,8 @@ function WorkbenchShell() {
       </Suspense>
       <Suspense fallback={null}>
         {padUsed && <ScratchpadPanel loaded={!!drafts.data} />}
+      </Suspense>
+      <Suspense fallback={null}>
         {convertUsed && <ConvertDialog />}
       </Suspense>
       <PreferencesDialog />

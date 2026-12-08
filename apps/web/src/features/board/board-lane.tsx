@@ -26,14 +26,7 @@ import {
 } from "@/components/reui/kanban"
 import { Dot } from "@/components/common"
 
-const dots: Record<NonNullable<Column["colorToken"]>, string> = {
-  muted: "bg-muted-foreground/50",
-  primary: "bg-primary",
-  info: "bg-info",
-  warning: "bg-warning",
-  success: "bg-success",
-  destructive: "bg-destructive",
-}
+import { laneStyle } from "./board-colors"
 
 export function BoardLane({
   column,
@@ -58,17 +51,17 @@ export function BoardLane({
   return (
     <KanbanColumn
       value={c.id}
-      render={<Frame spacing="sm" />}
+      render={<Frame spacing="sm" style={laneStyle(c.colorToken)} />}
       className={cn("shrink-0", mini ? "w-56" : "w-72")}
     >
       <FrameHeader className="gap-0.5">
         <div className="flex min-h-7 items-center gap-2">
           <span
             aria-hidden
-            className={cn("size-2 shrink-0 rounded-full", dots[c.colorToken ?? "muted"])}
+            className="size-2 shrink-0 rounded-full bg-(--lane-title)"
           />
-          <FrameTitle className="truncate">{c.name}</FrameTitle>
-          <Badge variant="outline" className="tabular-nums">
+          <FrameTitle className="truncate text-(--lane-title)">{c.name}</FrameTitle>
+          <Badge variant="outline" className="bg-white/70 tabular-nums dark:bg-white/8">
             {count}
           </Badge>
           {canEdit && (

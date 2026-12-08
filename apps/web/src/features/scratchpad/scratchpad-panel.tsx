@@ -19,7 +19,7 @@ import {
   FrameTitle,
 } from "@/components/reui/frame"
 import { Badge } from "@/components/reui/badge"
-import { Blank, BrandButton, Loading, OptionSelect } from "@/components/common"
+import { Blank, BrandButton, Loading, PromptProvider, OptionSelect } from "@/components/common"
 import { reveal } from "@/app/motion"
 import { modKey } from "@/app/use-hotkeys"
 import { useNarrow, useWorkbench } from "@/app/workbench-state"
@@ -180,27 +180,36 @@ export function ScratchpadPanel({ loaded }: { loaded: boolean }) {
   const wb = useWorkbench()
   const narrow = useNarrow()
   const reduced = useReducedMotion()
-  if (narrow)
+  if (narrow) {
+    const layered = Boolean(wb.convertId || wb.prefsOpen)
     return (
-      <Sheet open={wb.scratchpad.open} onOpenChange={(v) => wb.toggleScratchpad(v)}>
+      <Sheet
+        open={wb.scratchpad.open}
+        modal={!layered}
+        onOpenChange={(v) => {
+          if (!v && layered) return
+          wb.toggleScratchpad(v)
+        }}
+      >
         <SheetContent side="bottom" showCloseButton={false} className="h-[88dvh]">
           <SheetHeader className="sr-only">
             <SheetTitle>MD 写入板</SheetTitle>
             <SheetDescription>草稿会先存在本机，再同步到工作台。</SheetDescription>
           </SheetHeader>
           <div className="flex min-h-0 flex-1 p-2">
-            <ScratchpadBody loaded={loaded} />
+            <PromptProvider><ScratchpadBody loaded={loaded} /></PromptProvider>
           </div>
         </SheetContent>
       </Sheet>
     )
+  }
   return (
     <AnimatePresence>
       {wb.scratchpad.open && (
         <motion.aside
           key="scratchpad"
           aria-label="MD 写入板"
-          className="absolute top-3 bottom-3 left-3 z-20 flex w-[clamp(420px,38vw,640px)] max-w-[calc(100vw-24px)]"
+          className="absolute top-(--panel-top) bottom-3 left-3 z-20 flex w-[clamp(420px,38vw,640px)] max-w-(--panel-max-width)"
           {...reveal(reduced, { x: -8 })}
         >
           <ScratchpadBody loaded={loaded} />

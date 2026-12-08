@@ -29,10 +29,12 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     importance = 0,
     urgency = 0,
     targetVersion = null,
+    cardColor = null,
   } = input
   if (projectId) project(c.db, projectId)
   const id = c.newId("node"),
     task = nodeKind === "task"
+  if (!task && cardColor !== null) invalid("仅 Task 可以设置卡片颜色")
   const global = task ? matching(columns(c.db, null), "clarify") : null
   const local =
     task && custom(c.db, projectId)
@@ -40,7 +42,7 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
       : global
   run(
     c.db,
-    `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,board_column_id,board_position,global_board_column_id,global_board_position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,card_color,board_column_id,board_position,global_board_column_id,global_board_position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id,
     projectId,
     nodeKind,
@@ -51,6 +53,7 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     importance,
     urgency,
     targetVersion,
+    cardColor,
     local,
     local ? nextPosition(c.db, local, false, projectId) : null,
     global,
@@ -74,7 +77,8 @@ export function updateNode(
 ) {
   const current = node(c.db, id),
     editing = v.title !== undefined || v.bodyMd !== undefined
-  if (editing && current.bodyRevision !== v.expectedBodyRevision) stale(current)
+  if (v.expectedBodyRevision !== undefined && current.bodyRevision !== v.expectedBodyRevision) stale(current)
+  if (current.nodeKind !== "task" && v.cardColor != null) invalid("仅 Task 可以设置卡片颜色")
   patch(c.db, "nodes", id, {
     title: v.title,
     body_md: v.bodyMd,
@@ -83,9 +87,11 @@ export function updateNode(
     importance: v.importance,
     urgency: v.urgency,
     target_version: v.targetVersion,
+    card_color: v.cardColor,
     updated_at: now(),
   })
-  event(c, "node.edited", id)
+  if (v.cardColor === undefined || editing || v.importance !== undefined || v.urgency !== undefined || v.targetVersion !== undefined)
+    event(c, "node.edited", id)
   return node(c.db, id)
 }
 export function duplicate(c: Context, id: string) {

@@ -45,7 +45,7 @@ import { useCanvasGestures } from "./use-canvas-gestures"
 
 type Item = TileNode | FrameNode
 const nodeTypes = { tile: FlowNodeCard, frame: CanvasFrameNode }
-const DEFAULT_VIEWPORT: Viewport = { x: 24, y: 176, zoom: 0.9 }
+const defaultZoom = 0.9
 const px = (n: number) => `${Math.round(n)}px` as const
 
 export function MenuDesignCanvas() {
@@ -59,7 +59,7 @@ export function MenuDesignCanvas() {
     </div>
   ) : !q.data ? (
     <div className="grid h-full place-items-center">
-      <Loading label="正在载入菜单设计台" className="w-80" />
+      <Loading label="正在载入菜品设计台" className="w-80" />
     </div>
   ) : (
     <ReactFlowProvider>
@@ -183,14 +183,11 @@ function Surface({ data }: { data: Canvas }) {
     focused.current = f.seq
     if (!ids.length) return
     const side = coveredInsets(wb, narrow)
-    const top = parseFloat(
-      getComputedStyle(surface.current!).getPropertyValue("--header-h"),
-    )
     void flow.fitView({
       nodes: ids.map((id) => ({ id })),
       maxZoom: ids.length > 1 ? 1 : 1.1,
       padding: {
-        top: px(top || 160),
+        top: px(wb.headerHeight),
         bottom: px(96),
         left: px(side.left + 24),
         right: px(side.right + 24),
@@ -209,7 +206,8 @@ function Surface({ data }: { data: Canvas }) {
       return null
     }
   }, [space])
-  const initialFitInsets = coveredInsets(wb, narrow)
+  const side = coveredInsets(wb, narrow)
+  const fitPadding = { top: px(wb.headerHeight), bottom: px(96), left: px(side.left + 24), right: px(side.right + 24) }
 
   const center = () => {
     const r = surface.current!.getBoundingClientRect()
@@ -401,7 +399,7 @@ function Surface({ data }: { data: Canvas }) {
     <CanvasActionsContext.Provider value={actions}>
       <section
         ref={surface}
-        aria-label="菜单设计台画布"
+        aria-label="菜品设计台画布"
         className="relative size-full"
         onDoubleClick={(e) => {
           if (
@@ -447,17 +445,9 @@ function Surface({ data }: { data: Canvas }) {
                 await write("/edges/" + edge.id, "DELETE", {})
             })
           }
-          defaultViewport={initialViewport ?? DEFAULT_VIEWPORT}
+          defaultViewport={initialViewport ?? { x: 24, y: wb.headerHeight, zoom: defaultZoom }}
           fitView={!initialViewport && !wb.focus}
-          fitViewOptions={{
-            maxZoom: DEFAULT_VIEWPORT.zoom,
-            padding: {
-              top: px(150),
-              bottom: px(96),
-              left: px(initialFitInsets.left + 24),
-              right: px(initialFitInsets.right + 24),
-            },
-          }}
+          fitViewOptions={{ maxZoom: defaultZoom, padding: fitPadding }}
           onMoveEnd={(_, v) =>
             localStorage.setItem("remy.viewport." + space, JSON.stringify(v))
           }
@@ -495,7 +485,7 @@ function Surface({ data }: { data: Canvas }) {
           <div className="pointer-events-none absolute inset-0 grid place-items-center">
             <div className="pointer-events-auto">
               <Blank
-                title="菜单设计台还是空的"
+                title="菜品设计台还是空的"
                 description="从一个议题开始，或双击空白处记下想法。"
                 action="新建议题"
                 onClick={() => create("idea")}
@@ -504,7 +494,7 @@ function Surface({ data }: { data: Canvas }) {
           </div>
         )}
         <div className="pointer-events-none absolute bottom-4 left-(--inset-l) z-10 max-md:hidden">
-          <CanvasControls />
+          <CanvasControls fit={() => void flow.fitView({ padding: fitPadding, maxZoom: 1.1 })} />
         </div>
         <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex flex-col items-center gap-2 pr-(--inset-r) pl-(--inset-l) max-md:bottom-18">
           <AnimatePresence>
@@ -515,7 +505,7 @@ function Surface({ data }: { data: Canvas }) {
                   frame={selectedFrame}
                   edit={wb.openInspector}
                   focus={(id) =>
-                    void flow.fitView({ nodes: [{ id }], maxZoom: 1.2 })
+                    void flow.fitView({ nodes: [{ id }], padding: fitPadding, maxZoom: 1.2 })
                   }
                   duplicate={(n) =>
                     void act(() =>

@@ -4,7 +4,6 @@ import { Layers, Plus } from "lucide-react"
 import { cn } from "cn"
 import {
   ColumnType,
-  ColorToken,
   stageNames,
   stages,
   type Board,
@@ -29,11 +28,12 @@ import { reveal } from "@/app/motion"
 import { boardPath, useWorkbench, type Track } from "@/app/workbench-state"
 import { BoardToolbar } from "./board-toolbar"
 import { BoardLane } from "./board-lane"
+import { boardColors, colorLabels, laneStyle } from "./board-colors"
 import { TaskCard } from "./task-card"
 import { useBoardCommit, type Columns } from "./use-board-commit"
 
 const typeLabels = ["待办", "进行", "审核", "完成", "自定义"]
-const colorLabels = ["中性", "品牌紫", "信息", "提醒", "成功", "警示"]
+
 
 type Mini = { requirementId: string; filter: string; completed?: WorkNode }
 
@@ -107,7 +107,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           {
             key: "colorToken",
             label: "标识颜色",
-            options: ColorToken.options.map((t, i) => [t, colorLabels[i]]),
+            options: boardColors.map((t) => [t, colorLabels[t]]),
             value: col?.colorToken ?? "muted",
           },
           {
@@ -231,7 +231,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
       aria-label="后厨看板"
       className="flex h-full min-h-0 flex-col gap-3 pt-(--header-h) pb-4"
     >
-      <div className="flex flex-col gap-3 pr-(--inset-r) pl-(--inset-l)">
+      <div className="board-inset-padding flex flex-col gap-3 pr-(--inset-r) pl-(--inset-l)">
         <BoardToolbar
           data={q.data}
           canEdit={canEdit}
@@ -259,7 +259,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
                       wb.locateOnCanvas({ id: focusId, projectId: focusProject })
                     }
                   >
-                    回菜单设计台
+                    回菜品设计台
                   </Button>
                   <Button
                     type="button"
@@ -275,7 +275,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           )}
         </AnimatePresence>
       </div>
-      <div className="mr-(--inset-r) ml-(--inset-l) min-h-0 flex-1 overflow-auto overscroll-x-contain">
+      <div className="board-inset-margin mr-(--inset-r) ml-(--inset-l) min-h-0 flex-1 overflow-auto overscroll-x-contain">
         {body}
       </div>
     </section>
@@ -338,9 +338,10 @@ function BoardContent({
             (view.track === "global"
               ? n.globalBoardColumnId
               : n.boardColumnId) === c.id,
-        ),
+        ).map((n) => n.id),
       ]),
     )
+  const tasksById = new Map(data.tasks.map((n) => [n.id, n]))
   const [groups, setGroups] = useState<Columns>(grouped)
   const [drag, setDrag] = useState(false)
   useEffect(() => setGroups(grouped()), [data, view.track])
@@ -356,7 +357,7 @@ function BoardContent({
         value={groups}
         onValueChange={setGroups}
         onValueCommit={commit}
-        getItemValue={(n) => n.id}
+        getItemValue={(id) => id}
         restoreOnCancel
         onDragStart={() => {
           setDrag(true)
@@ -382,7 +383,9 @@ function BoardContent({
                 remove={remove}
                 add={add}
               >
-                {tasks.map((n) => {
+                {tasks.map((taskId) => {
+                  const n = tasksById.get(taskId)
+                  if (!n) return null
                   const lineage = data.lineage[n.id]
                   const dimmed =
                     !!dimFor && lineage?.requirement?.id !== dimFor
@@ -391,11 +394,12 @@ function BoardContent({
                       value={n.id}
                       key={n.id}
                       data-dimmed={dimmed || undefined}
-                      render={<FramePanel fit />}
-                      className="transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] data-dimmed:opacity-40 motion-reduce:transition-none"
+                      tabIndex={-1}
                     >
                       <TaskCard
                         n={n}
+                        dimmed={dimmed}
+                        laneColor={c.colorToken}
                         lineage={lineage}
                         isDragging={drag}
                         highlight={wb.highlight}
@@ -420,23 +424,19 @@ function BoardContent({
           })}
         </KanbanBoard>
         <KanbanOverlay>
-          {({ value, variant }) =>
-            variant === "column" ? (
-              <Frame spacing="sm" className="w-72">
-                <FrameHeader>
-                  <FrameTitle>
-                    {data.columns.find((c) => c.id === value)?.name}
-                  </FrameTitle>
-                </FrameHeader>
-              </Frame>
-            ) : (
-              <Frame spacing="sm" variant="ghost" dense className="w-64 bg-transparent">
-                <FramePanel className="text-sm font-medium">
-                  {data.tasks.find((n) => n.id === value)?.title}
-                </FramePanel>
-              </Frame>
-            )
-          }
+          {({ value, variant }) => {
+            const column = data.columns.find((c) => variant === "column" ? c.id === value : groups[c.id]?.includes(String(value)))
+            if (!column) return null
+            if (variant === "column") return <Frame spacing="sm" style={laneStyle(column.colorToken)} className={mini ? "w-56" : "w-72"}>
+              <FrameHeader><FrameTitle className="text-(--lane-title)">{column.name}</FrameTitle></FrameHeader>
+              {groups[column.id]?.map((id) => {
+                const task = tasksById.get(id)
+                return task && <TaskCard key={id} preview n={task} laneColor={column.colorToken} lineage={data.lineage[id]} isDragging highlight={null} />
+              })}
+            </Frame>
+            const task = tasksById.get(String(value))
+            return task && <TaskCard preview n={task} laneColor={column.colorToken} lineage={data.lineage[task.id]} isDragging highlight={null} />
+          }}
         </KanbanOverlay>
       </Kanban>
       {mini && !data.tasks.length && (

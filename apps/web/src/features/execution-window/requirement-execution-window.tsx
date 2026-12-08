@@ -25,16 +25,18 @@ const KitchenBoard = lazy(() =>
 export function RequirementExecutionWindow({
   id,
   insetLeft,
+  headerHeight,
   close,
 }: {
   id: string
   insetLeft: number
+  headerHeight: number
   close: () => void
 }) {
   const ref = useRef<HTMLElement>(null)
   const controls = useDragControls()
   const x = useMotionValue(insetLeft)
-  const y = useMotionValue(168)
+  const y = useMotionValue(headerHeight)
   const reduced = useReducedMotion()
   const q = useResource<Detail>("/nodes/" + id)
   const clamp = (px: number, py: number) => ({

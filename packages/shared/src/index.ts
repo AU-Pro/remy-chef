@@ -53,6 +53,7 @@ export const ColorToken = z.enum([
   "success",
   "destructive",
 ])
+export type ColorToken = z.infer<typeof ColorToken>
 export const FrameStyleVariant = z.enum(["default", "inverse", "ghost"])
 export const Revision = z.number().int().positive()
 export type Revision = z.infer<typeof Revision>
@@ -119,12 +120,14 @@ export const nodeCreate = obj({
   y: z.number().default(100),
   importance: priority.default(0),
   urgency: priority.default(0),
+  cardColor: ColorToken.nullable().optional(),
   targetVersion: optionalText,
 })
 export const nodePatch = obj({
   ...content.shape,
   importance: priority,
   urgency: priority,
+  cardColor: ColorToken.nullable().optional(),
   targetVersion: optionalText,
   expectedBodyRevision: Revision,
 })
@@ -260,6 +263,7 @@ export type Frame = z.infer<typeof Frame>
 export const WorkNode = obj({
   ...common,
   ...nodeCreate.shape,
+  cardColor: ColorToken.nullable(),
   bodyMd: z.string(),
   bodyRevision: Revision,
   layoutRevision: Revision,

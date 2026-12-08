@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite"
 import { mkdirSync, readFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
-import { databasePath, root } from "../local"
+import { dirname, resolve } from "node:path"
+import { databasePath } from "../local"
 export { root } from "../local"
 
 export type DB = DatabaseSync
@@ -33,12 +33,14 @@ export function openDatabase(path = databasePath()) {
   try {
     withTransaction(db, () => {
       const version = db.prepare("PRAGMA user_version").get()!.user_version
-      if (version !== 0 && version !== 1 && version !== 2)
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3)
         throw new Error("不支持此数据库版本")
       if (version === 0)
-        db.exec(readFileSync(join(root, "apps/server/src/db/001.sql"), "utf8"))
+        db.exec(readFileSync(new URL("./001.sql", import.meta.url), "utf8"))
       if (version < 2)
-        db.exec(readFileSync(join(root, "apps/server/src/db/002.sql"), "utf8"))
+        db.exec(readFileSync(new URL("./002.sql", import.meta.url), "utf8"))
+      if (version < 3)
+        db.exec(readFileSync(new URL("./003.sql", import.meta.url), "utf8"))
     })
   } catch (error) {
     db.close()

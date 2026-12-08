@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
@@ -128,38 +129,54 @@ type Form = {
 }
 type Values = Record<string, string>
 type Ask = (form: Form) => Promise<Values | null>
-type Pending = Form & { resolve: (v: Values | null) => void }
+type Pending = Form & { id: number; resolve: (v: Values | null) => void }
 const Prompts = createContext<Ask>(async () => null)
 export const usePrompt = () => useContext(Prompts)
 
-/** Both dialogs stay mounted; the last form is kept until the close animation completes. */
+/** Resolve immediately and show the next form only after the current popup exits. */
 export function PromptProvider({ children }: { children: ReactNode }) {
   const [prompt, setPrompt] = useState<Pending | null>(null)
   const [open, setOpen] = useState(false)
   const [values, update] = useState<Values>({})
-  const openRef = useRef(false)
-  const ask: Ask = (form) =>
-    new Promise((resolve) => {
-      update(
-        Object.fromEntries(
-          (form.fields ?? []).map((f) => [
-            f.key,
-            f.value ?? f.options?.[0]?.[0] ?? "",
-          ]),
-        ),
-      )
-      setPrompt({ ...form, resolve })
+  const nextId = useRef(0)
+  const queue = useRef<Pending[]>([])
+  const active = useRef<Pending | null>(null)
+  const closing = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (!closing.current) active.current?.resolve(null)
+      active.current = null
+      for (const pending of queue.current.splice(0)) pending.resolve(null)
+    }
+  }, [])
+
+  function show(next: Pending | undefined) {
+    active.current = next ?? null
+    setPrompt(active.current)
+    closing.current = false
+    if (next) {
+      update(Object.fromEntries((next.fields ?? []).map((f) => [f.key, f.value ?? f.options?.[0]?.[0] ?? ""])))
       setOpen(true)
-      openRef.current = true
-    })
+    }
+  }
+  const ask: Ask = (form) => new Promise((resolve) => {
+    if (!mounted.current) return resolve(null)
+    const next = { ...form, id: ++nextId.current, resolve }
+    if (active.current) queue.current.push(next)
+    else show(next)
+  })
   const close = (v: Values | null) => {
-    if (!openRef.current) return
-    openRef.current = false
-    prompt?.resolve(v)
+    if (!prompt || prompt.id !== active.current?.id || closing.current) return
+    closing.current = true
+    prompt.resolve(v)
     setOpen(false)
   }
   const settle = (isOpen: boolean) => {
-    if (!isOpen && !openRef.current) setPrompt(null)
+    if (!isOpen && closing.current && prompt?.id === active.current?.id)
+      show(queue.current.shift())
   }
   const set = (key: string, value: string) =>
     update((old) => ({ ...old, [key]: value }))
@@ -198,8 +215,8 @@ export function PromptProvider({ children }: { children: ReactNode }) {
   return (
     <Prompts.Provider value={ask}>
       {children}
-      <AlertDialog
-        open={open && !!prompt?.confirm}
+      {prompt?.confirm && <AlertDialog key={prompt.id}
+        open={open}
         onOpenChange={(v) => {
           if (!v) close(null)
         }}
@@ -223,9 +240,9 @@ export function PromptProvider({ children }: { children: ReactNode }) {
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
-      </AlertDialog>
-      <Dialog
-        open={open && !!prompt && !prompt.confirm}
+      </AlertDialog>}
+      {prompt && !prompt.confirm && <Dialog key={prompt.id}
+        open={open}
         onOpenChange={(v) => {
           if (!v) close(null)
         }}
@@ -260,7 +277,7 @@ export function PromptProvider({ children }: { children: ReactNode }) {
             </DialogFooter>
           </form>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
     </Prompts.Provider>
   )
 }

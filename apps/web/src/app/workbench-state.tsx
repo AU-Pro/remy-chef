@@ -34,6 +34,7 @@ export function boardPath(track: Track, filter: string, requirementId?: string) 
 }
 
 function useWorkbenchValue(projects: Project[]) {
+  const [headerHeight, setHeaderHeight] = useState(80)
   const { settings } = useTheme()
   const [choice, choose] = useState(
     () => localStorage.getItem("remy.space") ?? projects[0]?.id ?? "none",
@@ -177,6 +178,8 @@ function useWorkbenchValue(projects: Project[]) {
     (settings.navDock === "left" && scratchpad.open)
 
   return {
+    headerHeight,
+    setHeaderHeight,
     projects,
     project,
     space,
@@ -227,7 +230,7 @@ export type Workbench = ReturnType<typeof useWorkbenchValue>
 export const PANEL = {
   left: () => Math.min(Math.max(420, innerWidth * 0.38), 640),
   right: () => Math.min(440, innerWidth - 24),
-  dock: { expanded: 256, rail: 52 },
+  dock: { expanded: 272, rail: 64 },
   gap: 12,
 } as const
 

@@ -47,7 +47,7 @@ export function InspectorHeader({
               onClick={() => p.locate(node)}
             >
               <LocateFixed />
-              定位菜单设计台
+              定位菜品设计台
             </Button>
           )}
           <Button

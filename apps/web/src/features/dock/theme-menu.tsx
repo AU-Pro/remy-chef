@@ -1,6 +1,5 @@
 import { Monitor, Moon, Sun } from "lucide-react"
 import type { Settings } from "@remy/shared"
-import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,30 +18,35 @@ export const themes = [
   ["dark", "深色", Moon],
 ] as const
 
-export function ThemeMenu({ side }: { side: "left" | "right" }) {
+export function ThemeMenu({
+  side,
+  tipSide,
+  collapsed,
+}: {
+  side: "left" | "right"
+  tipSide: "left" | "right"
+  collapsed?: boolean
+}) {
   const { settings, resolvedTheme, change } = useTheme()
   const Icon = resolvedTheme === "dark" ? Moon : Sun
+  const trigger = (
+    <DropdownMenuTrigger
+      render={<button type="button" className="dock-row" aria-label="主题" />}
+    >
+      <span className="dock-axis"><span className="dock-icon"><Icon /></span></span>
+      <span className="dock-label">主题</span>
+    </DropdownMenuTrigger>
+  )
   return (
     <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label="主题"
-                />
-              }
-            />
-          }
-        >
-          <Icon />
-        </TooltipTrigger>
-        <TooltipContent side="top">主题</TooltipContent>
-      </Tooltip>
+      {collapsed ? (
+        <Tooltip>
+          <TooltipTrigger delay={300} render={trigger} />
+          <TooltipContent side={tipSide} sideOffset={8}>主题</TooltipContent>
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <DropdownMenuContent
         side="top"
         align={side === "right" ? "end" : "start"}

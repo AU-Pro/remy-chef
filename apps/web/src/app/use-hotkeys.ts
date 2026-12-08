@@ -15,7 +15,7 @@ export function useHotkeys(handlers: {
   ref.current = handlers
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return
+      if (e.isComposing || e.defaultPrevented || document.querySelector(layers)) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
         e.preventDefault()
         ref.current.toggleScratchpad()
@@ -23,8 +23,6 @@ export function useHotkeys(handlers: {
       }
       if (
         e.key === "Escape" &&
-        !e.defaultPrevented &&
-        !document.querySelector(layers) &&
         ref.current.closeTopmost()
       )
         e.preventDefault()

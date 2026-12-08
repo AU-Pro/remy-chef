@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useTheme } from "@/components/theme"
-import { Failure, usePrompt } from "@/components/common"
+import { Failure, PromptProvider, usePrompt } from "@/components/common"
 import { useWorkbench } from "@/app/workbench-state"
 import { themes } from "@/features/dock/theme-menu"
 
@@ -41,6 +41,17 @@ function Row({
 
 /** Always mounted; `open` drives it so Base UI can play the close animation. */
 export function PreferencesDialog() {
+  const wb = useWorkbench()
+  return (
+    <Dialog open={wb.prefsOpen} onOpenChange={wb.setPrefsOpen}>
+      <DialogContent>
+        <PromptProvider><PreferencesBody /></PromptProvider>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function PreferencesBody() {
   const wb = useWorkbench()
   const { settings, change } = useTheme()
   const ask = usePrompt()
@@ -78,8 +89,7 @@ export function PreferencesDialog() {
       await refresh()
     })
   return (
-    <Dialog open={wb.prefsOpen} onOpenChange={wb.setPrefsOpen}>
-      <DialogContent className="sm:max-w-md">
+    <>
         <DialogHeader>
           <DialogTitle>工作台设置</DialogTitle>
           <DialogDescription>外观和数据偏好保存在这台电脑。</DialogDescription>
@@ -153,7 +163,6 @@ export function PreferencesDialog() {
             )}
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+    </>
   )
 }

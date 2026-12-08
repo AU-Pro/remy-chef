@@ -2,6 +2,20 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { setup, snapshot } from "./support"
 describe("6 · 双轨投影、筛选排序、模板往返与删列", () => {
+  it("详情、画布、主板、迷你板和 Task 流程共享卡片颜色", async (t) => {
+    const { req, make } = setup(t)
+    const parent = await make("requirement", "小组")
+    const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
+    await req("PATCH", "/nodes/" + child.id, { cardColor: "warning" })
+    const board = "/board?track=global&filter=all"
+    for (const n of [
+      (await req("GET", "/nodes/" + child.id)).node,
+      (await req("GET", "/canvas?space=none")).nodes.find((n: any) => n.id === child.id),
+      (await req("GET", board)).tasks[0],
+      (await req("GET", board + "&requirementId=" + parent.id)).tasks[0],
+      (await req("GET", "/tasks/" + child.id + "/process")).node,
+    ]) assert.equal(n.cardColor, "warning")
+  })
   it("隐藏卡相对顺序、无项目及项目投影、归档压紧双轨", async (t) => {
     const { db, make, req } = setup(t),
       p = await req("POST", "/projects", { name: "本机" }, 201)

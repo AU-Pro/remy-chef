@@ -1,10 +1,10 @@
 import type { Dispatch, SetStateAction } from "react"
-import type { Board, BoardMove, BoardView, WorkNode } from "@remy/shared"
+import type { Board, BoardMove, BoardView } from "@remy/shared"
 import type { KanbanCommitMeta } from "@/components/reui/kanban"
 import { act, refresh, write } from "@/lib/api"
 import { usePrompt } from "@/components/common"
 
-export type Columns = Record<string, WorkNode[]>
+export type Columns = Record<string, string[]>
 
 /** Persists a finished kanban gesture; any refusal or failure restores the pre-drag columns. */
 export function useBoardCommit({
@@ -19,7 +19,7 @@ export function useBoardCommit({
   setGroups: Dispatch<SetStateAction<Columns>>
 }) {
   const ask = usePrompt()
-  return (next: Columns, meta: KanbanCommitMeta<WorkNode>) =>
+  return (next: Columns, meta: KanbanCommitMeta<string>) =>
     void act(async () => {
       const before = meta.previousValue
       try {
@@ -40,14 +40,14 @@ export function useBoardCommit({
           task = data.tasks.find((n) => n.id === id)!,
           dest = data.columns.find((c) => c.id === meta.overContainer)!,
           list = next[dest.id],
-          i = list.findIndex((t) => t.id === id)
+          i = list.indexOf(id)
         const cmd: BoardMove = {
           view,
           taskId: id,
           fromColumnId: meta.activeContainer,
           toColumnId: dest.id,
-          beforeTaskId: list[i + 1]?.id,
-          afterTaskId: list[i - 1]?.id,
+          beforeTaskId: list[i + 1],
+          afterTaskId: list[i - 1],
           expectedStageRevision: task.stageRevision!,
         }
         if (cmd.fromColumnId !== cmd.toColumnId && task.stage === "human_accept") {

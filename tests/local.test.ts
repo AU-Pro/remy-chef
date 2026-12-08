@@ -2,6 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { request } from "node:http"
 import {
+  copyFileSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -259,6 +260,9 @@ describe("1 · 本机访问与静态隔离", () => {
       target: "node22",
       outfile: bundle,
     })
+    const migrations = join(root, "apps/server/src/db")
+    for (const name of readdirSync(migrations).filter((name) => name.endsWith(".sql")))
+      copyFileSync(join(migrations, name), join(dir, name))
     for (const [production, useDefaultPort] of [
       [false, true],
       [false, false],

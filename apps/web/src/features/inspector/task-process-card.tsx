@@ -37,6 +37,7 @@ import {
 } from "@/components/reui/timeline"
 import { Dot, relativeTime, usePrompt } from "@/components/common"
 import { StageBadge } from "@/components/node-meta"
+import { CardColorPicker } from "@/features/board/card-color-picker"
 import { BodyEditor } from "./body-editor"
 import { LineageBreadcrumb } from "./lineage-breadcrumb"
 import { StageStepper } from "./stage-stepper"
@@ -243,6 +244,7 @@ export function TaskProcessCard({ d, p }: { d: Process; p: InspectorActions }) {
                   <SourceList sources={d.sources} label="追溯" open={p.open} />
                 </div>
               )}
+              <CardColorPicker n={n} />
               <BodyEditor n={n} />
             </Scroll>
           </TabsContent>

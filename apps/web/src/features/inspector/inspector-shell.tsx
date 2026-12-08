@@ -30,7 +30,7 @@ export function Inspector(props: InspectorProps) {
   return (
     <motion.aside
       aria-label={p.task ? "Task 详情" : "节点详情"}
-      className="inspector absolute top-3 right-3 bottom-3 z-20 flex w-[min(440px,calc(100vw-24px))] flex-col"
+      className="inspector absolute top-(--panel-top) right-3 bottom-3 z-20 flex w-[min(440px,calc(100vw-24px))] max-w-(--panel-max-width) flex-col"
       {...reveal(reduced, { x: 8 })}
     >
       <Frame spacing="sm" className="h-full min-h-0 bg-float">
