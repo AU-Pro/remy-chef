@@ -1,16 +1,18 @@
 import type { WorkNode } from "@remy/shared"
 import { toast } from "sonner"
 import { ApiFailure, write } from "./api"
+import { currentScope } from "./history"
 export type Body = { title: string; bodyMd: string }
 type Draft = {
   value: Body
   base: Body
   revision: number
   conflict: boolean
+  scope: string
   pending?: Promise<void>
   closed?: boolean
 }
-type Save = (id: string, body: Body, revision: number) => Promise<WorkNode>
+type Save = (id: string, body: Body, revision: number, scope: string) => Promise<WorkNode>
 export class Drafts {
   entries = new Map<string, Draft>()
   constructor(
@@ -32,10 +34,9 @@ export class Drafts {
   }
   private fresh(n: WorkNode): Draft {
     const value = { title: n.title, bodyMd: n.bodyMd }
-    return { value, base: value, revision: n.bodyRevision, conflict: false }
+    return { value, base: value, revision: n.bodyRevision, conflict: false, scope: currentScope }
   }
-  receive(n: WorkNode) {
-    const draft = this.read(n)
+  receive(n: WorkNode, draft = this.read(n)) {
     draft.closed = false
     this.entries.set(n.id, draft)
     return draft
@@ -56,8 +57,9 @@ export class Drafts {
     this.entries.clear()
     this.changed()
   }
-  edit(n: WorkNode, change: Partial<Body>) {
-    const d = this.receive(n)
+  edit(n: WorkNode, change: Partial<Body>, source?: Draft) {
+    const d = this.receive(n, source)
+    d.scope = currentScope
     d.value = { ...d.value, ...change }
     this.changed()
   }
@@ -74,7 +76,7 @@ export class Drafts {
       ) {
         const value = d.value
         try {
-          const n = await this.save(id, value, d.revision)
+          const n = await this.save(id, value, d.revision, d.scope)
           d.revision = n.bodyRevision
           d.base = value
         } catch (e) {
@@ -117,11 +119,11 @@ export const subscribeToDrafts = (fn: () => void) => {
   }
 }
 export const drafts = new Drafts(
-  (id, body, revision) =>
+  (id, body, revision, scope) =>
     write<WorkNode>("/nodes/" + id, "PATCH", {
       ...body,
       expectedBodyRevision: revision,
-    }),
+    }, scope),
   notify,
   (e) => toast.error(e instanceof Error ? e.message : "正文保存失败"),
 )

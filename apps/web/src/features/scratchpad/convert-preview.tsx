@@ -36,7 +36,7 @@ export function ConvertPreview({
   return (
     <section
       aria-label="转换结果预览"
-      className="convert-preview flex min-h-0 flex-col gap-1 rounded-xl px-3 py-2"
+      className="convert-preview flex shrink-0 flex-col gap-1 rounded-xl px-3 py-2"
     >
       <Button
         type="button"
@@ -58,7 +58,7 @@ export function ConvertPreview({
       {open && (
         <div
           id={id}
-          className="convert-preview-list flex min-h-0 flex-col gap-1.5 overflow-y-auto overscroll-contain p-1"
+          className="flex flex-col gap-1.5 p-1"
         >
           {parentTitle && <strong className="text-sm">{parentTitle}</strong>}
           {items.map((item, i) => (

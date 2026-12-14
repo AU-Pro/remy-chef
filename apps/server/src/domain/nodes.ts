@@ -17,6 +17,7 @@ import {
 } from "./model"
 import { compact, custom, matching, nextPosition } from "./placement"
 import { writeHistory } from "./stages"
+import { cryoNode } from "./cryo"
 
 export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
   const {
@@ -104,6 +105,7 @@ export function duplicate(c: Context, id: string) {
   })
 }
 export function archive(c: Context, id: string) {
+  if (c.actor.actorKind !== "human") conflict("归档需要人工确认")
   const n = node(c.db, id)
   run(
     c.db,
@@ -123,6 +125,7 @@ function source(db: DB, id: string) {
   return n
 }
 export function merge(c: Context, v: z.infer<typeof S.merge>) {
+  if (c.actor.actorKind !== "human") conflict("正式合并需要人工确认")
   const sources = v.sourceIds.map((id) => source(c.db, id)),
     first = sources[0]
   if (sources.some((n) => n.projectId !== first.projectId))
@@ -134,7 +137,7 @@ export function merge(c: Context, v: z.infer<typeof S.merge>) {
     bodyMd: sources
       .map((n) => "## " + n.title + "\n\n" + n.bodyMd)
       .join("\n\n"),
-    x: first.x + 300,
+    x: Math.max(...sources.map((n) => n.x)) + S.CARD_WIDTH + 32,
     y: first.y + 80,
   })
   for (const n of sources) {
@@ -151,8 +154,8 @@ export function split(c: Context, v: z.infer<typeof S.split>) {
         ...child,
         projectId: n.projectId,
         nodeKind: child.nodeKind ?? "proposal",
-        x: n.x + 310,
-        y: n.y + i * 150,
+        x: n.x + S.CARD_WIDTH + 40,
+        y: n.y + i * S.CARD_ROW_HEIGHT,
       })
       recordEdge(c, n.id, result.id, "split")
       return result
@@ -169,31 +172,33 @@ export function derive(
   if (requirement && n.nodeKind !== "requirement") invalid("请选择需求")
   if (n.status !== "open") conflict("当前状态不能新增子 Task")
   const siblings = children(c.db, id)
+  const x = n.x + S.CARD_WIDTH + 40
+  let row = 0
+  while (siblings.some((s) => Math.abs(s.x - x) < S.CARD_WIDTH && Math.abs(s.y - (n.y + row * S.CARD_ROW_HEIGHT)) < S.CARD_ROW_HEIGHT))
+    row++
   const result = createNode(c, {
     ...v,
     nodeKind: "task",
     projectId: n.projectId,
-    x: n.x + 310,
-    y: n.y + siblings.length * 150,
+    x,
+    y: n.y + row * S.CARD_ROW_HEIGHT,
   })
   recordEdge(c, n.id, result.id, "derive")
   return result
 }
 export function freeze(c: Context, ids: string[], thaw: boolean) {
+  if (c.actor.actorKind !== "human") conflict("冻结和解冻需要人工确认")
   for (const id of ids) {
-    const n = node(c.db, id)
-    if (
-      thaw
-        ? n.status !== "snoozed" || n.cryoOverride !== "frozen"
-        : n.status !== "open"
-    )
+    const n = cryoNode(c.db, id)
+    const frozen = n.status === "snoozed" && n.cryoOverride === "frozen"
+    const cooled = n.status === "open" && n.level !== "dry"
+    if (thaw ? !frozen && !cooled : n.status !== "open")
       conflict("所选节点的状态不允许此次操作")
     run(
       c.db,
-      "UPDATE nodes SET status=?,cryo_override=?,updated_at=?,last_progress_at=? WHERE id=?",
+      "UPDATE nodes SET status=?,cryo_override=?,updated_at=? WHERE id=?",
       thaw ? "open" : "snoozed",
       thaw ? "thawed" : "frozen",
-      now(),
       now(),
       id,
     )

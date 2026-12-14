@@ -10,6 +10,7 @@ export function PipelineHeader({ sceneSlot }: { sceneSlot?: ReactNode }) {
   const wb = useWorkbench()
   const header = useRef<HTMLElement>(null)
   const scene = useRef<HTMLDivElement>(null)
+  const lastView = useRef(wb.view)
   const hasScene = sceneSlot != null && sceneSlot !== false
   const scope =
     wb.view === "board"
@@ -20,7 +21,7 @@ export function PipelineHeader({ sceneSlot }: { sceneSlot?: ReactNode }) {
 
   useLayoutEffect(() => {
     const el = header.current!
-    const parts = [el, ...(hasScene && scene.current ? [scene.current, ...scene.current.children] : [])]
+    const parts = [el, ...(hasScene && scene.current ? [scene.current] : [])]
     const sync = () =>
       wb.setHeaderHeight(
         Math.ceil(Math.max(...parts.map((part) => part.getBoundingClientRect().bottom))) + 12,
@@ -29,23 +30,34 @@ export function PipelineHeader({ sceneSlot }: { sceneSlot?: ReactNode }) {
     parts.forEach((part) => observer.observe(part))
     sync()
     return () => observer.disconnect()
-  }, [hasScene, sceneSlot, wb.setHeaderHeight])
+  }, [hasScene, wb.setHeaderHeight])
+
+  useLayoutEffect(() => {
+    if (lastView.current === wb.view) return
+    lastView.current = wb.view
+    const art = scene.current?.firstElementChild
+    if (!art || matchMedia("(prefers-reduced-motion: reduce)").matches) return
+    const direction = wb.view === "board" ? 1 : -1
+    const animation = art.animate([
+      { transform: `translateX(${direction * 8}px) rotate(${direction * 3}deg) scale(.95)`, opacity: 0 },
+      { transform: "none", opacity: 1 },
+    ], { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" })
+    return () => animation.cancel()
+  }, [wb.view])
 
   return (
     <header ref={header} className="pipeline-header">
-      <div className="flex h-full items-center gap-3 px-3">
+      <div className="flex h-full items-center gap-3 px-4 py-px">
         {hasScene && (
-          <div ref={scene} className="relative z-10 shrink-0 self-start">
-            {sceneSlot}
+          <div ref={scene} className="header-scene-slot">
+            <span className="absolute inset-0">{sceneSlot}</span>
           </div>
         )}
         <div
           title={descriptions[wb.view]}
           className="flex shrink-0 items-center gap-2 whitespace-nowrap"
         >
-          <img src="/brand/remy-icon.png" width="32" height="32" alt="" />
           <span className="pipeline-prefix flex items-center gap-1 text-xs text-muted-foreground">
-            Remy <ChevronRight className="size-3" />{" "}
             <span className="max-w-32 truncate">{scope ?? "无项目"}</span>{" "}
             <ChevronRight className="size-3" />
           </span>

@@ -3,6 +3,15 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { root } from "../apps/server/src/db"
+import { coveredInsets, panelWidths, type Workbench } from "../apps/web/src/app/workbench-state"
+import { edgeFlows, isExecuting } from "../apps/web/src/features/canvas/kitchen-edge"
+import type { Canvas, Edge, Frame, WorkNode } from "../packages/shared/src"
+import { publishCanvasSelection } from "../apps/web/src/lib/canvas-selection"
+import { beginLayoutSave, canvasPath, canvasQuery, saveFrameEdit } from "../apps/web/src/lib/use-canvas"
+import { resolveFocus } from "../apps/web/src/features/canvas/menu-design-canvas"
+import { createGestureOverlay } from "../apps/web/src/features/canvas/use-canvas-gestures"
+import { groupCanvasLayers, readLayerExpansion } from "../apps/web/src/features/dock/canvas-layers"
+import { freezeAction, SelectionBar } from "../apps/web/src/features/canvas/selection-bar"
 import { MarkdownPreview } from "../apps/web/src/components/markdown"
 import { Drafts } from "../apps/web/src/lib/drafts"
 import { Inspector } from "../apps/web/src/features/inspector/inspector-shell"
@@ -11,6 +20,30 @@ import { hitFrame, movedMembers } from "../apps/web/src/lib/geometry"
 import { setup, snapshot } from "./support"
 const web = createRequire(join(root, "apps/web/package.json"))
 describe("5 · 画布布局、正文并发与 Markdown", () => {
+  it("仅开放未归档的执行阶段 Task 点火，选中边及指向执行 Task 的派生边流动", () => {
+    const task = { nodeKind: "task", stage: "coding", status: "open", archivedAt: null } as const
+    for (const stage of ["coding", "review", "testing"] as const) assert.ok(isExecuting({ ...task, stage }))
+    for (const change of [{ stage: "plan" }, { stage: "clarify" }, { status: "completed" }, { nodeKind: "note" }, { archivedAt: "yesterday" }] as const)
+      assert.equal(isExecuting({ ...task, ...change }), false)
+    const active = new Set(["target"])
+    const edge = { relation: "derive", targetNodeId: "target" } as Edge
+    assert.ok(edgeFlows(edge, false, active))
+    assert.equal(edgeFlows({ ...edge, targetNodeId: "other" }, false, active), false)
+    assert.equal(edgeFlows({ ...edge, relation: "reference" }, false, active), false)
+    assert.ok(edgeFlows({ ...edge, relation: "reference" }, true, active))
+  })
+  it("左右面板实际宽度遵守单开和双开上限", () => {
+    assert.deepEqual(panelWidths(800, true), { left: 382, right: 382, cap: 382 })
+    assert.deepEqual(panelWidths(768, false), { left: 540, right: 440, cap: 744 })
+    assert.equal(panelWidths(1440, false).left, 667.2)
+    assert.equal(panelWidths(2000, false).left, 760)
+    assert.equal(panelWidths(510, false).left, 486)
+  })
+  it("卡旁详情保留 Dock 和画布宽度，抽屉按真实表面避让", () => {
+    const wb = { dock: { side: "right", collapsed: true }, scratchpad: { open: false } } as Workbench
+    assert.equal(coveredInsets(wb, false, 1440, false).right, 88)
+    assert.equal(coveredInsets(wb, false, 1440, true).right, 464)
+  })
   it("重叠命中、框和成员共同拖动、缩放保留世界坐标、混合冲突整批回滚", async (t) => {
     const { req, make, db } = setup(t)
     const makeFrame = (title: string) =>
@@ -196,5 +229,261 @@ describe("5 · 画布布局、正文并发与 Markdown", () => {
     )
     assert.doesNotMatch(html, /<script|<img|javascript:|onerror=/i)
     assert.match(html, /<strong>保留格式<\/strong>/)
+  })
+})
+
+describe("图层选择与框内联编辑", () => {
+  it("数量为零的分类结束聚焦，显式 ID 和有匹配的分类等待卡片挂载", () => {
+    const focus = { space: "none", seq: 1 }
+    const data = { frames: [], nodes: [{ id: "a", nodeKind: "idea" }] } as unknown as Canvas
+    const mounted = new Set<string>()
+    assert.deepEqual(resolveFocus({ ...focus, kind: "requirement" }, data, mounted), [])
+    assert.equal(resolveFocus({ ...focus, ids: ["later"] }, data, mounted), null)
+    assert.equal(resolveFocus({ ...focus, kind: "topic" }, data, mounted), null)
+    mounted.add("a")
+    assert.deepEqual(resolveFocus({ ...focus, ids: ["a"] }, data, mounted), ["a"])
+    assert.equal(resolveFocus({ ...focus, ids: ["a", "later"] }, data, mounted), null)
+  })
+
+  it("相同 ID 集合复用快照，清除与删除已选项更新订阅值", () => {
+    const empty = publishCanvasSelection([])
+    const both = publishCanvasSelection(["a", "b", "a"])
+    assert.deepEqual([...both], ["a", "b"])
+    assert.equal(publishCanvasSelection(["b", "a"]), both)
+    const remaining = publishCanvasSelection(["b"])
+    assert.notEqual(remaining, both)
+    assert.deepEqual([...remaining], ["b"])
+    assert.equal(publishCanvasSelection([]), empty)
+  })
+
+  it("框、成员与无框卡片均按纵坐标、横坐标、ID 排序", () => {
+    const item = (id: string, x: number, y: number) => ({ id, x, y })
+    const frames = [item("c", 1, 1), item("b", 1, 1), item("a", 2, 0)] as Frame[]
+    const nodes = [
+      { ...item("z", 0, 1), canvasFrameId: "b" },
+      { ...item("y", 0, 1), canvasFrameId: "b" },
+      { ...item("x", 8, 0), canvasFrameId: "b" },
+      { ...item("d", 2, 0), canvasFrameId: null },
+      { ...item("e", 1, 0), canvasFrameId: "removed" },
+    ] as WorkNode[]
+    const { groups, unframed } = groupCanvasLayers({ frames, nodes })
+    assert.deepEqual(groups.map(({ frame, members }) => [frame.id, members.map((n) => n.id)]),
+      [["a", []], ["b", ["x", "y", "z"]], ["c", []]])
+    assert.deepEqual(unframed.map((n) => n.id), ["e", "d"])
+  })
+
+  it("损坏或不可读的展开记忆回退到默认，正常对象仅采纳布尔值", (t) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous)
+      else Reflect.deleteProperty(globalThis, "localStorage")
+    })
+    let stored: string | null = null
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+      getItem(key: string) {
+        assert.equal(key, "remy.layers.test")
+        if (stored === "denied") throw new Error("Storage unavailable")
+        return stored
+      },
+    } })
+    for (stored of [null, "{", "null", "[]", "42", "denied"]) assert.deepEqual(readLayerExpansion("test"), {})
+    stored = '{"open":true,"closed":false,"invalid":"false","nested":{}}'
+    assert.deepEqual(readLayerExpansion("test"), { open: true, closed: false })
+  })
+
+  it("冻结只接受全部开放，解冻只接受全部显式冻结的节点", () => {
+    const open = { status: "open", cryoOverride: "none" } as WorkNode
+    const frozen = { ...open, status: "snoozed", cryoOverride: "frozen" } as WorkNode
+    assert.equal(freezeAction([open, open]), "freeze")
+    assert.equal(freezeAction([frozen]), "unfreeze")
+    for (const group of [[], [open, frozen], [{ ...frozen, cryoOverride: "none" }], [{ ...open, status: "merged" }]] as WorkNode[][])
+      assert.equal(freezeAction(group), null)
+  })
+
+  it("单卡、多卡、框卡混选、空框和多框提供各自的内联操作", () => {
+    const node = { id: "a", projectId: "p", status: "open", nodeKind: "idea" } as WorkNode
+    const frame = { id: "f", title: "框", styleVariant: "default" } as Frame
+    const noop = () => {}
+    const render = (nodes: WorkNode[], frames: Frame[], members: WorkNode[] = []) => {
+      const props = { space: "p", nodes, frames, members, focusTitle: 0, titleFocused: noop,
+        edit: noop, focus: noop, duplicate: noop, kitchen: noop, evolve: async () => {}, archive: async () => {} }
+      return web("react-dom/server").renderToStaticMarkup(web("react").createElement(SelectionBar, props)) as string
+    }
+    const actions = (html: string, present: string[], absent: string[]) => {
+      for (const label of present) assert.ok(html.includes(label), label)
+      for (const label of absent) assert.ok(!html.includes(label), label)
+    }
+    const single = ["编辑", "聚焦", "复制", "归档"]
+    actions(render([node], []), [...single, "冻结", "拆分", "快捷 Task"], ["删除框", "更多操作"])
+    actions(render([{ ...node, nodeKind: "requirement" }], []), single, ["执行浮窗", "拆分"])
+    actions(render([{ ...node, nodeKind: "task" }], []), [...single, "去后厨看板"], ["快捷 Task"])
+    actions(render([node, { ...node, id: "b" }], [frame]), ["2 张卡片", "合并为需求", "冻结"], ["归档", "删除框", "矩形框标题"])
+    actions(render([node, { ...node, id: "b", projectId: null }], []), ["2 张卡片"], ["合并为需求"])
+    actions(render([node], [frame]), ["1 张卡片", "编辑", "冻结"], ["归档", "删除框", "矩形框标题"])
+    actions(render([], [frame]), ["矩形框标题", "标准", "反转", "轻量", "删除框"], ["冻结", "解冻"])
+    actions(render([], [frame], [node]), ["矩形框标题", "冻结"], ["归档"])
+    actions(render([], [frame, { ...frame, id: "g" }]), ["2 个框"], ["冻结", "删除框", "矩形框标题"])
+  })
+
+  it("延迟的框改名不会打断冻结后的画布刷新，旧 GET 仍合并新框名", async (t) => {
+    const { req, make } = setup(t)
+    const frame: Frame = await req("POST", "/frames", { title: "原名", x: 0, y: 0, width: 360, height: 240 }, 201)
+    const member = await make("idea", "待冻结")
+    const original: Canvas = await req("PATCH", "/canvas/layout", { space: "none", frames: [], nodes: [
+      { id: member.id, x: 10, y: 20, frameId: frame.id, expectedLayoutRevision: member.layoutRevision },
+    ] })
+    const query = canvasQuery("none")
+    client.setQueryData(query.queryKey, original)
+    t.after(() => client.clear())
+    const rename = Promise.withResolvers<Response>()
+    const refresh = Promise.withResolvers<Response>()
+    t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+      if (url === "/api/frames/" + frame.id && init.method === "PATCH") return rename.promise
+      assert.equal(url, "/api" + canvasPath("none"))
+      assert.equal(init.method, "GET")
+      return refresh.promise
+    })
+    const saving = saveFrameEdit("none", frame, { title: "定稿" })
+    await req("POST", "/evolution/freeze", { nodeIds: [member.id] })
+    const reading = client.fetchQuery(query)
+    const frozen = await req("GET", canvasPath("none"))
+    rename.resolve(Response.json(await req("PATCH", "/frames/" + frame.id, { title: "定稿" })))
+    await saving
+    refresh.resolve(Response.json(frozen))
+    await reading
+    const cached = client.getQueryData<Canvas>(query.queryKey)!
+    assert.equal(cached.frames[0].title, "定稿")
+    assert.equal(cached.nodes[0].status, "snoozed")
+    assert.equal(cached.nodes[0].canvasFrameId, frame.id)
+  })
+
+  it("同框逐项串行保存，布局回包保留待存元数据，失败回滚到最后成功的值", async (t) => {
+    const { req } = setup(t)
+    const frame: Frame = await req("POST", "/frames", { title: "原框", x: 0, y: 0, width: 400, height: 300 }, 201)
+    const original: Canvas = await req("GET", "/canvas?space=none")
+    const key = [canvasPath("none")]
+    const other = [canvasPath("other")]
+    client.setQueryData(key, original)
+    client.setQueryData(other, original)
+    t.after(() => client.clear())
+    const sent: object[] = []
+    const responses: ((response: Response) => void)[] = []
+    t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+      assert.equal(url, "/api/frames/" + frame.id)
+      assert.equal(init.method, "PATCH")
+      sent.push(JSON.parse(String(init.body)))
+      return new Promise<Response>((resolve) => responses.push(resolve))
+    })
+    const read = () => client.getQueryData<Canvas>(key)!.frames[0]
+    const first = saveFrameEdit("none", frame, { title: "一稿" })
+    const style = saveFrameEdit("none", frame, { styleVariant: "inverse" })
+    const second = saveFrameEdit("none", frame, { title: "二稿" })
+    const third = saveFrameEdit("none", frame, { title: "三稿" })
+    await Promise.resolve()
+    assert.deepEqual(sent, [{ title: "一稿" }])
+    const layout = { ...original, frames: [{ ...frame, x: 120, width: 490, layoutRevision: 9 }] }
+    const applyLayout = beginLayoutSave("none")
+    applyLayout(layout)
+    assert.equal(read().title, "三稿")
+    assert.equal(read().styleVariant, "inverse")
+    responses[0](Response.json({ ...frame, title: "一稿" }))
+    await first
+    assert.equal(read().title, "三稿")
+    assert.deepEqual(sent[1], { styleVariant: "inverse" })
+    responses[1](Response.json({ ...frame, styleVariant: "inverse" }))
+    await style
+    assert.deepEqual(sent[2], { title: "二稿" })
+    const reject = () => Response.json({ error: { code: "error", message: "保存失败" } }, { status: 503 })
+    responses[2](reject())
+    await second
+    assert.equal(read().title, "三稿")
+    assert.deepEqual(sent[3], { title: "三稿" })
+    responses[3](reject())
+    await third
+    assert.deepEqual(read(), { ...layout.frames[0], title: "一稿", styleVariant: "inverse" })
+    assert.ok(client.getQueryState(key)?.isInvalidated)
+    applyLayout({ ...original, frames: [{ ...frame, x: 230, layoutRevision: 10 }] })
+    assert.equal(read().title, "一稿")
+    assert.equal(read().styleVariant, "inverse")
+    assert.equal(read().x, 230)
+    const laterLayout = beginLayoutSave("none")
+    laterLayout({ ...layout, frames: [{ ...layout.frames[0], title: "其他客户端改名" }] })
+    assert.equal(read().title, "其他客户端改名")
+    assert.deepEqual(client.getQueryData(other), original)
+  })
+
+  it("冻结刷新期间把框名改走再改回，迟到 GET 不会恢复中间名", async (t) => {
+    const { req, make } = setup(t)
+    const frame: Frame = await req("POST", "/frames", { title: "原名", x: 0, y: 0, width: 360, height: 240 }, 201)
+    const member = await make("idea", "待冻结")
+    const original: Canvas = await req("PATCH", "/canvas/layout", { space: "none", frames: [], nodes: [
+      { id: member.id, x: 10, y: 20, frameId: frame.id, expectedLayoutRevision: member.layoutRevision },
+    ] })
+    const query = canvasQuery("none")
+    client.setQueryData(query.queryKey, original)
+    t.after(() => client.clear())
+    const refresh = Promise.withResolvers<Response>()
+    t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+      if (url === "/api/frames/" + frame.id && init.method === "PATCH") {
+        const body = JSON.parse(String(init.body))
+        return req("PATCH", "/frames/" + frame.id, body).then((saved) => Response.json(saved))
+      }
+      assert.equal(url, "/api" + canvasPath("none"))
+      assert.equal(init.method, "GET")
+      return refresh.promise
+    })
+    const reading = client.fetchQuery(query)
+    await saveFrameEdit("none", frame, { title: "中间名" })
+    await req("POST", "/evolution/freeze", { nodeIds: [member.id] })
+    const midSnapshot = await req("GET", canvasPath("none"))
+    assert.equal(midSnapshot.frames[0].title, "中间名")
+    await saveFrameEdit("none", { ...frame, title: "中间名" }, { title: "原名" })
+    refresh.resolve(Response.json(midSnapshot))
+    await reading
+    const cached = client.getQueryData<Canvas>(query.queryKey)!
+    assert.equal(cached.frames[0].title, "原名")
+    assert.equal(cached.nodes[0].status, "snoozed")
+  })
+
+  it("缩放回包确认后、画布重渲染前开始拖动，仍保留新宽高，失败则立即清除", () => {
+    const base = {
+      nodes: [],
+      edges: [],
+      progress: {},
+      frames: [{ id: "f1", title: "框", styleVariant: "default", x: 10, y: 20, width: 360, height: 240, zIndex: 1, layoutRevision: 1 }],
+    } as unknown as Canvas
+    const overlay = createGestureOverlay()
+    overlay.record({ frames: [{ id: "f1", x: 10, y: 20, width: 480, height: 320, expectedLayoutRevision: 1 }], nodes: [] })
+    // Save resolved before React delivered the updated canvas prop.
+    overlay.settled(true, false)
+    assert.deepEqual(
+      [overlay.apply(base).frames[0].width, overlay.apply(base).frames[0].height],
+      [480, 320],
+    )
+    // Once React delivers updated data with no pending writes, sync clears the overlay.
+    overlay.sync(false)
+    assert.deepEqual(
+      [overlay.apply(base).frames[0].width, overlay.apply(base).frames[0].height],
+      [360, 240],
+    )
+    // Failed saves clear immediately when no writes remain pending.
+    overlay.record({ frames: [{ id: "f1", x: 10, y: 20, width: 520, height: 340, expectedLayoutRevision: 1 }], nodes: [] })
+    overlay.settled(false, false)
+    assert.deepEqual(
+      [overlay.apply(base).frames[0].width, overlay.apply(base).frames[0].height],
+      [360, 240],
+    )
+  })
+
+  it("归档较早的子 Task 后继续派生新卡，会复用空行而不与剩余子卡重叠", async (t) => {
+    const { req } = setup(t)
+    const reqNode = await req("POST", "/nodes", { nodeKind: "requirement", title: "主需求", x: 100, y: 100 }, 201)
+    const childA = await req("POST", `/requirements/${reqNode.id}/tasks`, { title: "子卡 A" }, 201)
+    const childB = await req("POST", `/requirements/${reqNode.id}/tasks`, { title: "子卡 B" }, 201)
+    await req("DELETE", `/nodes/${childA.id}`)
+    const childC = await req("POST", `/requirements/${reqNode.id}/tasks`, { title: "子卡 C" }, 201)
+    assert.notEqual(childC.y, childB.y)
+    assert.equal(childC.y, childA.y)
+    assert.equal(childC.x, childB.x)
   })
 })

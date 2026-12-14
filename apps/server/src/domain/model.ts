@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto"
+import { stages } from "@remy/shared"
+import { t3Status } from "./t3-status"
 import type {
   ActorContext,
   Canvas,
@@ -7,6 +9,7 @@ import type {
   Frame,
   NodeRef,
   Project,
+  T3Link,
   WorkNode,
 } from "@remy/shared"
 import { now, rows, run, type DB, type Value } from "../db"
@@ -61,14 +64,16 @@ export function event(
   nodeId: string | null,
   payload: unknown = {},
   streamId: string | null = null,
+  linkId: string | null = null,
 ) {
   const id = c.newId("event")
   run(
     c.db,
-    "INSERT INTO activity_events(id,node_id,stream_id,actor_kind,actor_id,source,source_event_key,type,payload_json) VALUES(?,?,?,?,?,?,?,?,?)",
+    "INSERT INTO activity_events(id,node_id,stream_id,thread_link_id,actor_kind,actor_id,source,source_event_key,type,payload_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
     id,
     nodeId,
     streamId,
+    linkId,
     c.actor.actorKind,
     c.actor.actorId,
     c.actor.source,
@@ -93,14 +98,36 @@ export function project(db: DB, id: string) {
     )[0] ?? missing("项目不存在")
   )
 }
+// Project the earliest outstanding required stage, but keep the main stream's
+// identity and revision for existing commands. History always uses its own stream.
+const stageOrder = stages.map((name, index) => `WHEN '${name}' THEN ${index}`).join(" ")
+export const taskStageSql = `(SELECT w.stage FROM task_work_streams w
+  WHERE w.task_node_id=n.id AND w.cancelled_at IS NULL AND w.required=1
+    AND (w.kind='main' OR w.handoff_ready_at IS NULL)
+  ORDER BY CASE w.stage ${stageOrder} END LIMIT 1)`
+
 export function allNodes(db: DB, where: string, ...params: Value[]) {
-  return rows<WorkNode>(
+  type Card = WorkNode & Pick<T3Link, "runStatusRaw" | "syncState" | "pendingRequestCount">
+  return rows<Card>(
     db,
-    `SELECT n.*,p.name AS project_name,s.id AS stream_id,s.stage,s.stage_revision,s.round_no FROM nodes n
-   LEFT JOIN projects p ON n.project_id=p.id LEFT JOIN task_work_streams s ON s.task_node_id=n.id AND s.kind='main' AND s.cancelled_at IS NULL
-   WHERE ` + where,
+    `SELECT n.*,p.name AS project_name,s.id AS stream_id,${taskStageSql} AS stage,s.stage_revision,s.round_no,
+       l.deep_link AS t3_deep_link,l.run_status_raw,l.sync_state,l.pending_request_count,
+       (SELECT h.summary FROM task_work_streams w JOIN stage_history h ON h.stream_id=w.id
+          JOIN activity_events a ON a.id=h.activity_event_id
+          WHERE w.task_node_id=n.id AND w.cancelled_at IS NULL AND a.actor_kind='agent'
+          AND h.summary IS NOT NULL ORDER BY h.rowid DESC LIMIT 1) AS t3_summary
+     FROM nodes n LEFT JOIN projects p ON n.project_id=p.id
+     LEFT JOIN task_work_streams s ON s.task_node_id=n.id AND s.kind='main' AND s.cancelled_at IS NULL
+     LEFT JOIN t3_thread_links l ON l.id=(
+       SELECT link.id FROM task_work_streams w JOIN t3_thread_links link ON link.stream_id=w.id
+       WHERE w.task_node_id=n.id AND w.cancelled_at IS NULL AND link.is_stage_writer=1
+       AND link.detached_at IS NULL ORDER BY w.position LIMIT 1)
+     WHERE ` + where,
     ...params,
-  )
+  ).map(({ runStatusRaw, syncState, pendingRequestCount, ...card }): WorkNode => ({
+    ...card,
+    t3Status: syncState ? t3Status({ runStatusRaw, syncState, pendingRequestCount }) : null,
+  }))
 }
 export function nodes(db: DB, where: string, ...params: Value[]) {
   return allNodes(db, "n.archived_at IS NULL AND " + where, ...params)
@@ -146,9 +173,37 @@ export function canvas(db: DB, space: string): Canvas {
      GROUP BY r.id`,
     pid,
   )
+  const items = nodes(db, "n.project_id IS ? ORDER BY n.created_at,n.id", pid)
+  const edges = rows<Edge>(
+    db,
+    `SELECT e.* FROM node_edges e JOIN nodes n ON n.id=e.source_node_id JOIN nodes t ON t.id=e.target_node_id WHERE n.project_id IS ? AND n.archived_at IS NULL AND t.archived_at IS NULL`,
+    pid,
+  )
+  // The earliest outstanding reported stage is a display hint for ancestors.
+  // A visual reference never links two workflows or changes a node's status.
+  const byId = new Map(items.map((n) => [n.id, n]))
+  const parents = new Map<string, WorkNode[]>()
+  for (const edge of edges) {
+    if (edge.isVisualOnly) continue
+    const list = parents.get(edge.targetNodeId) ?? []
+    list.push(byId.get(edge.sourceNodeId)!)
+    parents.set(edge.targetNodeId, list)
+  }
+  const pending = items.filter((n) => n.t3Summary && n.status === "open" && n.stage)
+  pending.sort((a, b) => stages.indexOf(a.stage!) - stages.indexOf(b.stage!))
+  for (const task of pending) {
+    const queue = [task]
+    for (const child of queue) {
+      for (const parent of parents.get(child.id) ?? []) {
+        if (parent.downstreamStage) continue
+        parent.downstreamStage = task.stage!
+        queue.push(parent)
+      }
+    }
+  }
   return {
     space,
-    nodes: nodes(db, "n.project_id IS ? ORDER BY n.created_at,n.id", pid),
+    nodes: items,
     frames: rows<Frame>(
       db,
       "SELECT * FROM canvas_frames WHERE project_id IS ? ORDER BY z_index,sort_key",
@@ -160,11 +215,7 @@ export function canvas(db: DB, space: string): Canvas {
         { total, completed, ratio: total ? completed / total : 0 },
       ]),
     ),
-    edges: rows<Edge>(
-      db,
-      `SELECT e.* FROM node_edges e JOIN nodes n ON n.id=e.source_node_id JOIN nodes t ON t.id=e.target_node_id WHERE n.project_id IS ? AND n.archived_at IS NULL AND t.archived_at IS NULL`,
-      pid,
-    ),
+    edges,
   }
 }
 export function recordEdge(

@@ -17,6 +17,7 @@ import {
 } from "../domain/drafts"
 import {
   canvas,
+  conflict,
   deleteEdge,
   context,
   invalid,
@@ -57,6 +58,9 @@ import { board } from "../domain/placement"
 import { pipeline } from "../domain/pipeline"
 import { getSettings, updateSettings } from "../domain/settings"
 import { transition } from "../domain/stages"
+import { createHistory, type Operation } from "../domain/history"
+import { registerCryo } from "./cryo"
+import { registerT3 } from "./t3"
 
 async function body<T>(h: Http, schema: z.ZodType<T>, optional = false) {
   const raw = await h.req.text()
@@ -68,6 +72,23 @@ async function body<T>(h: Http, schema: z.ZodType<T>, optional = false) {
   }
   return schema.parse(value)
 }
+// This is a view key, not a project filter or an authorization credential.
+function historyKey(h: Http) {
+  const session = h.req.header("X-Remy-Session")
+  const scope = h.req.header("X-Remy-Scope")
+  if (!session && !scope) return
+  if (!z.uuidv4().safeParse(session).success || !scope)
+    return conflict("缺少有效的标签页或工作区标识")
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(scope)
+  } catch {
+    return conflict("工作区标识无效")
+  }
+  if (!decoded.trim()) return conflict("工作区标识无效")
+  return session + ":" + decoded
+}
+
 const allowedOrigins = new Set([
   "http://127.0.0.1:5173",
   "http://localhost:5173",
@@ -128,44 +149,81 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
       500,
     )
   })
+  const history = createHistory(c)
+  for (const direction of ["undo", "redo"] as const)
+    app.post("/api/history/" + direction, async (h) => {
+      const key = historyKey(h) ?? conflict("缺少标签页和工作区标识，无法恢复操作")
+      const { id } = await body(h, z.strictObject({ id: S.id }))
+      const { label, header } = history.replay(key, direction, id)
+      h.header("X-Remy-History", header)
+      return h.json({ label })
+    })
+
   const write = <T>(
     method: "post" | "patch" | "put" | "delete",
     path: string,
     schema: z.ZodType<T>,
     fn: (v: T, id: string) => unknown,
-    created = false,
-    optional = false,
+    options: {
+      created?: boolean
+      optional?: boolean
+      history?: string | ((input: T) => Operation | undefined)
+      resetHistory?: boolean
+    } = {},
   ) => {
     app[method]("/api" + path, async (h) => {
-      const v = await body(h, schema, optional)
-      const result = withTransaction(db, () => fn(v, h.req.param("id") ?? ""))
-      return h.json(result, created ? 201 : 200)
+      const v = await body(h, schema, options.optional)
+      const save = () => fn(v, h.req.param("id") ?? "")
+      const operation = typeof options.history === "string"
+        ? { label: options.history }
+        : options.history?.(v)
+      const key = operation && historyKey(h)
+      const status = options.created ? 201 : 200
+      if (key && operation) {
+        const { result, header } = history.record(key, operation, save)
+        h.header("X-Remy-History", header)
+        return h.json(result, status)
+      }
+      const result = withTransaction(db, save)
+      if (options.resetHistory) history.clear()
+      return h.json(result, status)
     })
   }
   const empty = z.strictObject({})
   const draftListStatus = z
     .enum(["open", "active", "converted", "archived", "all"])
     .default("open")
-  app.get("/api/health", (h) => h.json({ ok: true, version: "0.6.0" }))
+  app.get("/api/health", (h) => h.json({ ok: true, version: "0.8.0" }))
+  // data_version tracks commits by other connections (CLI/MCP). The two
+  // background jobs use this connection, so include their own update stamps.
+  const changes = db.prepare(`
+    SELECT data_version AS external,
+      (SELECT max(updated_at) FROM t3_thread_links) AS threads,
+      (SELECT updated_at FROM app_settings WHERE key='cryoLastScan') AS cryo
+    FROM pragma_data_version
+  `)
+  app.get("/api/changes", (h) => h.json(changes.get()))
+  registerCryo(app, db)
+  registerT3(app, db)
   app.get("/api/drafts", (h) =>
     h.json(listDrafts(db, draftListStatus.parse(h.req.query("status")))),
   )
   app.get("/api/drafts/:id", (h) => h.json(getDraft(db, h.req.param("id"))))
-  write("post", "/drafts", S.draftCreate, (v) => createDraft(c, v), true)
+  write("post", "/drafts", S.draftCreate, (v) => createDraft(c, v), { created: true })
   write("patch", "/drafts/:id", S.draftPatch, (v, id) => updateDraft(c, id, v))
-  write("delete", "/drafts/:id", empty, (_, id) => deleteDraft(c, id), false, true)
+  write("delete", "/drafts/:id", empty, (_, id) => deleteDraft(c, id), { optional: true })
   write(
     "post",
     "/drafts/:id/convert",
     S.draftConvert,
     (v, id) => convertDraft(c, id, v),
-    true,
+    { created: true },
   )
   app.get("/api/pipeline", (h) =>
     h.json(pipeline(db, S.CanvasSpace.parse(h.req.query("space") ?? "all"))),
   )
   app.get("/api/projects", (h) => h.json(projects(db)))
-  write("post", "/projects", S.projectCreate, (v) => saveProject(c, v), true)
+  write("post", "/projects", S.projectCreate, (v) => saveProject(c, v), { created: true })
   write("patch", "/projects/:id", S.projectPatch, (v, id) =>
     saveProject(c, v, id),
   )
@@ -175,112 +233,114 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   app.get("/api/canvas", (h) =>
     h.json(canvas(db, S.CanvasSpace.parse(h.req.query("space")))),
   )
-  write("post", "/frames", S.frameCreate, (v) => createFrame(c, v), true)
-  write("patch", "/frames/:id", S.framePatch, (v, id) => updateFrame(c, id, v))
+  write("post", "/frames", S.frameCreate, (v) => createFrame(c, v), { created: true, history: "新建矩形框" })
+  write("patch", "/frames/:id", S.framePatch, (v, id) => updateFrame(c, id, v), { history: "编辑矩形框" })
   write(
     "delete",
     "/frames/:id",
     empty,
     (_, id) => deleteFrame(c, id),
-    false,
-    true,
+    { optional: true, history: "删除矩形框" },
   )
-  write("patch", "/canvas/layout", S.LayoutPatch, (v) => layout(c, v))
-  write("post", "/nodes", S.nodeCreate, (v) => createNode(c, v), true)
+  write("patch", "/canvas/layout", S.LayoutPatch, (v) => layout(c, v), { history: "调整布局" })
+  write("post", "/nodes", S.nodeCreate, (v) => createNode(c, v), {
+    created: true, history: (v) => ({ label: "新建" + (v.nodeKind === "task" ? " Task" : S.kindNames[v.nodeKind]) }),
+  })
   app.get("/api/nodes/:id", (h) => h.json(detail(db, h.req.param("id"))))
-  write("patch", "/nodes/:id", S.nodePatch, (v, id) => updateNode(c, id, v))
-  write("delete", "/nodes/:id", empty, (_, id) => archive(c, id), false, true)
+  write("patch", "/nodes/:id", S.nodePatch, (v, id) => updateNode(c, id, v), {
+    history: (v) => v.title === undefined && v.bodyMd === undefined && v.targetVersion === undefined
+      ? { label: "调整任务" } : undefined,
+  })
+  write("delete", "/nodes/:id", empty, (_, id) => archive(c, id), { optional: true, history: "归档节点" })
   write(
     "post",
     "/nodes/:id/duplicate",
     empty,
     (_, id) => duplicate(c, id),
-    true,
-    true,
+    { created: true, optional: true, history: "复制节点" },
   )
-  write("post", "/evolution/merge", S.merge, (v) => merge(c, v), true)
-  write("post", "/evolution/split", S.split, (v) => split(c, v), true)
+  write("post", "/evolution/merge", S.merge, (v) => merge(c, v), { created: true, history: "合并节点" })
+  write("post", "/evolution/split", S.split, (v) => split(c, v), { created: true, history: "拆分节点" })
   write(
     "post",
     "/evolution/quick-task",
     S.quickTask,
     (v) => derive(c, v.sourceId, v, false),
-    true,
+    { created: true, history: "派生 Task" },
   )
   for (const op of ["freeze", "unfreeze"] as const)
-    write("post", "/evolution/" + op, S.freeze, (v) =>
-      freeze(c, v.nodeIds, op === "unfreeze"),
-    )
+    write("post", "/evolution/" + op, S.freeze, (v) => freeze(c, v.nodeIds, op === "unfreeze"), {
+      history: (v) => op === "freeze" ? { label: "冻结节点" } : { label: "解冻节点", thaw: v.nodeIds },
+    })
   write(
     "post",
     "/edges",
     S.visualEdge,
     (v) => recordEdge(c, v.sourceNodeId, v.targetNodeId, "reference"),
-    true,
+    { created: true, history: "添加引用" },
   )
   write(
     "delete",
     "/edges/:id",
     empty,
     (_, id) => deleteEdge(c, id),
-    false,
-    true,
+    { optional: true, history: "删除引用" },
   )
   write(
     "post",
     "/requirements/:id/tasks",
     S.content,
     (v, id) => derive(c, id, v, true),
-    true,
+    { created: true, history: "派生 Task" },
   )
   write(
     "post",
     "/requirements/:id/complete",
     empty,
     (_, id) => complete(c, id),
-    false,
-    true,
+    { optional: true },
   )
   app.get("/api/board", (h) =>
     h.json(board(db, S.BoardView.parse(h.req.query()))),
   )
-  write("post", "/board/moves", S.BoardMove, (v) => move(c, v))
+  write("post", "/board/moves", S.BoardMove, (v) => move(c, v), {
+    history: (v) => !v.action || v.action === "advance" ? { label: "移动卡片", taskId: v.taskId } : undefined,
+  })
   write(
     "post",
     "/board/columns",
     S.columnCreate,
     (v) => createColumn(c, v),
-    true,
+    { created: true, history: "新建泳道" },
   )
-  write("put", "/board/columns/order", S.columnOrder, (v) => reorder(c, v))
-  write("patch", "/board/columns/:id", S.columnPatch, (v, id) =>
-    updateColumn(c, id, v),
-  )
+  write("put", "/board/columns/order", S.columnOrder, (v) => reorder(c, v), { history: "调整泳道顺序" })
+  write("patch", "/board/columns/:id", S.columnPatch, (v, id) => updateColumn(c, id, v), {
+    history: "编辑泳道",
+  })
   write(
     "delete",
     "/board/columns/:id",
     S.columnDelete,
     (v, id) => removeColumn(c, id, v),
-    false,
-    true,
+    { optional: true, history: "删除泳道" },
   )
   app.get("/api/tasks/:id/process", (h) =>
     h.json(processDetail(db, h.req.param("id"))),
   )
-  write("post", "/streams/:id/stage", S.StageCommand, (v, id) =>
-    transition(c, id, v),
-  )
+  write("post", "/streams/:id/stage", S.StageCommand, (v, id) => transition(c, id, v), {
+    history: (v) => v.action === "advance" ? { label: "推进阶段" } : undefined,
+  })
   app.get("/api/settings", (h) => h.json(getSettings(db)))
   write("patch", "/settings", S.settingsPatch, (v) => updateSettings(c, v))
   app.get("/api/seed/preview", (h) =>
     h.json(withTransaction(db, () => preview(db))),
   )
   for (const op of ["clear", "reload"] as const)
-    write("post", "/seed/" + op, empty, () => applySeed(db, op), false, true)
+    write("post", "/seed/" + op, empty, () => applySeed(db, op), { optional: true, resetHistory: true })
   app.all("/api/*", () => missing("接口不存在"))
   app.get("*", (h) => {
     const pathname = decodeURIComponent(new URL(h.req.url).pathname)
-    const name = ["/", "/canvas", "/board"].includes(pathname)
+    const name = ["/", "/canvas", "/board", "/guide"].includes(pathname)
       ? "index.html"
       : pathname.slice(1)
     let file: string

@@ -1,0 +1,22 @@
+.dock-row:is(:hover, [aria-expanded="true"]):not([aria-pressed="true"]) {
+  background: var(--muted);
+}
+.dock-row:focus-visible,
+.dock-head .dock-axis button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Keep navigation and its footer reachable in landscape and short sheets. */
+@media (max-height: 600px) {
+  .dock-grid {
+    grid-template-rows: 40px minmax(min-content, 1fr) auto;
+    overflow-y: auto;
+  }
+  .dock-middle {
+    overflow: visible;
+  }
+  .dock-context {
+    min-height: 12rem;
+  }
+}

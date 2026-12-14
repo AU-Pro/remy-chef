@@ -25,6 +25,7 @@ export function CardColorPicker({ n }: { n: WorkNode }) {
             key={label}
             type="radio"
             name={name}
+            data-default={color === null || undefined}
             aria-label={label}
             title={label}
             checked={n.cardColor === color}

@@ -1,4 +1,5 @@
-import { ChevronDown, Frame as FrameIcon, Hand, MousePointer2, NotebookPen, Plus } from "lucide-react"
+import { ChevronDown, Frame as FrameIcon, Hand, MousePointer2 } from "lucide-react"
+import { ScratchpadIcon } from "@/components/scenes/rubber-hose-icons"
 import { kindNames, type NodeKind } from "@remy/shared"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
@@ -32,7 +33,7 @@ export function CreationBar({
   scratchpad: () => void
 }) {
   return (
-    <Frame spacing="xs" className="pointer-events-auto bg-float">
+    <Frame spacing="xs" className="creation-tray pointer-events-auto bg-float" role="group" aria-label="画布创建工具">
       <FramePanel className="flex items-center gap-1">
         <ToggleGroup
           aria-label="画布指针模式"
@@ -60,8 +61,8 @@ export function CreationBar({
           </Tooltip>
         </ToggleGroup>
         <Separator orientation="vertical" className="mx-0.5 my-auto h-4" />
-        <Button type="button" size="sm" onClick={() => create("idea")}>
-          <Plus />
+        <Button type="button" size="sm" className="remy-key-btn" onClick={() => create("idea")}>
+          <kindIcons.idea />
           议题
         </Button>
         <DropdownMenu>
@@ -92,10 +93,10 @@ export function CreationBar({
           </DropdownMenuContent>
         </DropdownMenu>
         <Separator orientation="vertical" className="mx-0.5 my-auto h-4" />
-        <Button type="button" size="sm" variant="ghost" onClick={scratchpad}>
-          <NotebookPen />
-          MD 写入板
-          <Kbd className="max-sm:hidden">{modKey()} J</Kbd>
+        <Button type="button" size="sm" variant="ghost" onClick={scratchpad} aria-keyshortcuts="Control+J Meta+J">
+          <ScratchpadIcon />
+          <span className="@max-[21rem]/tools:sr-only">草稿簿</span>
+          <Kbd className="max-sm:hidden @max-[30rem]/tools:hidden">{modKey()} J</Kbd>
         </Button>
       </FramePanel>
     </Frame>

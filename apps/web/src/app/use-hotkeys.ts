@@ -1,13 +1,38 @@
 import { useEffect, useRef } from "react"
+import type { HistoryDirection } from "@/lib/history"
 
-const layers =
-  '[data-slot="dialog-content"],[data-slot="alert-dialog-content"],[data-slot="sheet-content"],[role="menu"],[role="listbox"]'
+// Base UI keeps some listboxes mounted while closed and during the exit transition.
+const popups = [
+  '[data-slot="dialog-content"][data-open]',
+  '[data-slot="alert-dialog-content"][data-open]',
+  '[data-slot="select-content"][data-open]',
+  '[role="menu"][data-open]',
+].join(",")
+const sheet = '[data-slot="sheet-content"][data-open]'
+const layers = [popups, sheet, '[data-rail-pinned="true"][data-open]'].join(",")
+const historyBlocked = [
+  popups,
+  sheet + ":not(:has([data-cryo-panel]))",
+  '[data-dragging="true"]',
+].join(",")
+
+function editing(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false
+  return target.isContentEditable || target.matches(
+    'textarea, select, input:not([type="radio"]):not([type="checkbox"]), [role="textbox"]',
+  )
+}
 
 export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform)
 export const modKey = () => (isMac() ? "⌘" : "Ctrl")
 
-/** ⌘J toggles the MD 写入板; Esc closes the topmost floating panel unless a Base UI layer owns the key. */
+export function isHistoryShortcut(e: KeyboardEvent) {
+  return (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z"
+}
+
+/** ⌘J toggles the 草稿簿; Esc closes the topmost floating panel unless a Base UI layer owns the key. */
 export function useHotkeys(handlers: {
+  runHistory: (direction: HistoryDirection) => void
   toggleScratchpad: () => void
   closeTopmost: () => boolean
 }) {
@@ -15,7 +40,14 @@ export function useHotkeys(handlers: {
   ref.current = handlers
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented || document.querySelector(layers)) return
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
+      if (isHistoryShortcut(e)) {
+        if (editing(e.target) || document.querySelector(historyBlocked)) return
+        e.preventDefault()
+        ref.current.runHistory(e.shiftKey ? "redo" : "undo")
+        return
+      }
+      if (document.querySelector(layers)) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
         e.preventDefault()
         ref.current.toggleScratchpad()

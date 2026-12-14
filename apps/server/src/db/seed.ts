@@ -3,6 +3,7 @@ import * as S from "@remy/shared"
 import { openDatabase, withTransaction, run, type DB } from "./index"
 import { columns, context, node } from "../domain/model"
 import { createDraft } from "../domain/drafts"
+import { localScan, suggestionType } from "../domain/cryo"
 import { createFrame, saveProject } from "../domain/layout"
 import { createNode, derive, merge } from "../domain/nodes"
 import { transition } from "../domain/stages"
@@ -52,16 +53,16 @@ function fixture() {
     title: "选题与提案",
     x: 24,
     y: 40,
-    width: 580,
+    width: 692,
     height: 470,
     styleVariant: "default",
   })
   const execution = createFrame(c, {
     projectId: ugc.id,
     title: "本周执行",
-    x: 660,
+    x: 772,
     y: 40,
-    width: 640,
+    width: 720,
     height: 532,
     styleVariant: "ghost",
   })
@@ -70,7 +71,7 @@ function fixture() {
     "proposal",
     "从读者评论里找选题",
     "优先整理反复出现的问题，保留原话和上下文。",
-    64,
+    48,
     120,
   )
   const b = make(
@@ -78,7 +79,7 @@ function fixture() {
     "proposal",
     "给选题补一份写作提纲",
     "把读者问题拆成开场、证据和结论。",
-    340,
+    384,
     120,
   )
   const src1 = make(
@@ -86,7 +87,7 @@ function fixture() {
     "proposal",
     "整理高频开场",
     "将上月高互动稿件的前三句话归类。",
-    64,
+    48,
     330,
   )
   const src2 = make(
@@ -94,7 +95,7 @@ function fixture() {
     "proposal",
     "统一案例引用格式",
     "每个案例需要标记出处和使用条件。",
-    340,
+    384,
     330,
   )
   for (const n of [a, b, src1, src2])
@@ -103,7 +104,7 @@ function fixture() {
     sourceIds: [src1.id, src2.id],
     title: "建立可复用的稿件结构",
   })
-  run(db, "UPDATE nodes SET x=700,y=225 WHERE id=?", req.id)
+  run(db, "UPDATE nodes SET x=804,y=225 WHERE id=?", req.id)
   const one = derive(
     c,
     req.id,
@@ -155,7 +156,7 @@ function fixture() {
     "proposal",
     "把高频退稿原因整理成检查表",
     "从最近十份反馈中提炼交稿前能自查的项目。",
-    420,
+    460,
     190,
   )
   make(
@@ -171,7 +172,7 @@ function fixture() {
     "task",
     "准备周五复盘提纲",
     "回顾本周的三个决定，记录一个待验证的问题。",
-    445,
+    485,
     150,
   )
   createDraft(c, {
@@ -233,7 +234,14 @@ function inspect(db: DB) {
   for (const table of tables) {
     const fks = db.prepare("PRAGMA foreign_key_list(" + table + ")").all()
     for (const row of db.prepare("SELECT * FROM " + table).all() as Row[]) {
+      // Automatic housekeeping is not a user's reference to the sample.
+      if (table === "activity_events" && row.source === localScan) continue
       const child = key(table, row.id)
+      // A suggestion's foreign key identifies only its first source.
+      if (table === "activity_events" && row.type === suggestionType) {
+        const suggestion: S.MergeSuggestion = JSON.parse(String(row.payload_json))
+        for (const id of suggestion.nodeIds) link(child, key("nodes", id))
+      }
       if (known.has(child)) {
         present.push({ table, row })
         if (
@@ -342,10 +350,17 @@ export function preview(db: DB) {
 }
 export function applySeed(db: DB, op: "clear" | "reload") {
   const { preview, clearable, removable, loadable } = inspect(db)
-  for (const { table, row } of (op === "clear"
-    ? clearable
-    : removable
-  ).reverse())
+  const removing = op === "clear" ? clearable : removable
+  const nodeIds = removing.filter((e) => e.table === "nodes").map((e) => e.row.id)
+  // A suggestion can contain both a user-created topic and a sample topic.
+  // Retire it before reloading a different sample with the same identifier.
+  run(db, `WITH removed(id) AS (SELECT value FROM json_each(?))
+    DELETE FROM activity_events WHERE source=? AND (
+      node_id IN removed OR EXISTS (
+        SELECT 1 FROM json_each(payload_json, '$.nodeIds') WHERE value IN removed
+      )
+    )`, JSON.stringify(nodeIds), localScan)
+  for (const { table, row } of removing.reverse())
     run(db, "DELETE FROM " + table + " WHERE id=?", row.id)
   if (op === "reload")
     for (const entry of loadable) {
@@ -379,10 +394,56 @@ export function applySeed(db: DB, op: "clear" | "reload") {
   compact(db)
   return preview[op]
 }
+function upgradeSampleLayout(db: DB) {
+  const frame = db.prepare(`UPDATE canvas_frames SET x=?, width=?, layout_revision=layout_revision+1
+    WHERE id=? AND project_id='seed_project_1' AND x=? AND y=40 AND width=? AND height=? AND layout_revision=1`)
+  frame.run(24, 692, "seed_frame_1", 24, 580, 470)
+  frame.run(772, 720, "seed_frame_2", 660, 640, 532)
+
+  const candidates = [
+    [1, 1, 1, 64, 120, 48],
+    [2, 1, 1, 340, 120, 384],
+    [3, 1, 1, 64, 330, 48],
+    [4, 1, 1, 340, 330, 384],
+    [5, 1, 2, 700, 225, 804],
+    [6, 1, 2, 1010, 225, 1152],
+    [7, 1, 2, 1010, 395, 1152],
+    [9, 2, null, 420, 190, 460],
+    [11, null, null, 445, 150, 485],
+  ] as const
+  const match = db.prepare(`SELECT 1 FROM nodes
+    WHERE id=? AND archived_at IS NULL AND project_id IS ? AND canvas_frame_id IS ? AND x=? AND y=? AND layout_revision=1`)
+  const eligible = candidates
+    .map(([id, project, f, oldX, y, newX]) => ({
+      nodeId: "seed_node_" + id,
+      projectId: project ? "seed_project_" + project : null,
+      frameId: f ? "seed_frame_" + f : null,
+      oldX, y, newX,
+    }))
+    .filter((item) => !!match.get(item.nodeId, item.projectId, item.frameId, item.oldX, item.y))
+  const moving = new Set(eligible.map((item) => item.nodeId))
+  const spaceCards = db.prepare(`SELECT id, x, y FROM nodes WHERE archived_at IS NULL AND project_id IS ?`)
+  const card = db.prepare(`UPDATE nodes SET x=?, layout_revision=layout_revision+1
+    WHERE id=? AND project_id IS ? AND canvas_frame_id IS ? AND x=? AND y=? AND layout_revision=1`)
+  for (const item of eligible) {
+    const others = spaceCards.all(item.projectId) as { id: string; x: number; y: number }[]
+    const blocked = others.some(
+      (other) => !moving.has(other.id) && Math.abs(other.x - item.newX) < S.CARD_WIDTH && Math.abs(other.y - item.y) < 160,
+    )
+    if (blocked) {
+      moving.delete(item.nodeId)
+      continue
+    }
+    card.run(item.newX, item.nodeId, item.projectId, item.frameId, item.oldX, item.y)
+  }
+}
+
 export function initializeSeed(db: DB) {
   withTransaction(db, () => {
-    if (db.prepare("SELECT 1 FROM app_settings WHERE key='seeded'").get())
+    if (db.prepare("SELECT 1 FROM app_settings WHERE key='seeded'").get()) {
+      upgradeSampleLayout(db)
       return
+    }
     applySeed(db, "reload")
     run(db, "INSERT INTO app_settings(key,value_json) VALUES('seeded','true')")
   })

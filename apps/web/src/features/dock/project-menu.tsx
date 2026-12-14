@@ -21,7 +21,7 @@ export function ProjectMenu() {
         render={
           <Button
             type="button"
-            size="icon-sm"
+            size="icon-lg"
             variant="outline"
             aria-label="项目操作"
           />

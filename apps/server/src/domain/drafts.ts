@@ -1,3 +1,4 @@
+import { CARD_ROW_HEIGHT, CARD_WIDTH } from "@remy/shared"
 import type * as S from "@remy/shared"
 import type { z } from "zod"
 import { now, patch, rows, run, type DB, type Value } from "../db"
@@ -132,7 +133,6 @@ export function convertDraft(
   )
     conflict("需求与转换目标必须在同一空间")
 
-  const cardWidth = 248
   const baseX =
     rows<{ x: number | null }>(
       db,
@@ -141,7 +141,7 @@ export function convertDraft(
          UNION ALL
          SELECT max(x+width) AS rightmost_x FROM canvas_frames WHERE project_id IS ?
        )`,
-      cardWidth,
+      CARD_WIDTH,
       v.projectId,
       v.projectId,
     )[0].x ?? 80
@@ -173,7 +173,7 @@ export function convertDraft(
             nodeKind: v.nodeKind,
             projectId: v.projectId,
             x: baseX,
-            y: baseY + i * 150,
+            y: baseY + i * CARD_ROW_HEIGHT,
           }),
     )
   }
@@ -189,8 +189,8 @@ export function convertDraft(
       title: "MD · " + draft.title,
       x,
       y,
-      width: Math.max(...xs) + cardWidth + 24 - x,
-      height: Math.max(...ys) + 120 + 24 - y,
+      width: Math.max(...xs) + CARD_WIDTH + 24 - x,
+      height: Math.max(...ys) + CARD_ROW_HEIGHT - y,
       styleVariant: "default",
     }).id
     const assign = db.prepare("UPDATE nodes SET canvas_frame_id=? WHERE id=?")

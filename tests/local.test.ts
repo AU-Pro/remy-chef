@@ -138,6 +138,9 @@ describe("1 · 本机访问与静态隔离", () => {
     )
     const vite = await createServer({
       root: webRoot,
+      // These tests turn off dependency discovery. Sharing the running
+      // workbench cache makes its optimized modules return HTTP 504.
+      cacheDir: join(dir, "vite-cache"),
       configFile: join(webRoot, "vite.config.ts"),
       logLevel: "silent",
       server: { port: 0, strictPort: false },
@@ -200,6 +203,7 @@ describe("1 · 本机访问与静态隔离", () => {
       "vite",
     ).createServer({
       root: webRoot,
+      cacheDir: join(staging, "vite-cache"),
       publicDir: dir,
       configFile: join(webRoot, "vite.config.ts"),
       server: { port: 0, strictPort: false },

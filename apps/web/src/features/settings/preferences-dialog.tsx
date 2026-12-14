@@ -17,6 +17,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useTheme } from "@/components/theme"
 import { Failure, PromptProvider, usePrompt } from "@/components/common"
 import { useWorkbench } from "@/app/workbench-state"
+import { CryoSettings } from "./cryo-settings"
 import { themes } from "@/features/dock/theme-menu"
 
 function Row({
@@ -94,7 +95,7 @@ function PreferencesBody() {
           <DialogTitle>工作台设置</DialogTitle>
           <DialogDescription>外观和数据偏好保存在这台电脑。</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-4">
+        <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
           <Row title="主题" description="跟随系统或固定浅色、深色">
             <ToggleGroup
               aria-label="主题"
@@ -113,7 +114,7 @@ function PreferencesBody() {
               ))}
             </ToggleGroup>
           </Row>
-          <Row title="浮栏停靠" description="检视器在右，MD 写入板在左">
+          <Row title="浮栏停靠" description="检视器在右，草稿簿在左">
             <ToggleGroup
               aria-label="浮栏停靠"
               variant="outline"
@@ -134,6 +135,8 @@ function PreferencesBody() {
               </ToggleGroupItem>
             </ToggleGroup>
           </Row>
+          <Separator />
+          <CryoSettings />
           <Separator />
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-0.5">

@@ -1,13 +1,17 @@
+import { RemyAvatar } from "@/components/common"
 import type { ReactNode } from "react"
+import type { CryoSpace } from "@remy/shared"
+import { useResource } from "@/lib/api"
+import { CryoPanel } from "@/features/cryo/cryo-panel"
+import { Badge } from "@/components/reui/badge"
+import { ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react"
 import {
-  ArrowLeftRight,
-  ChevronLeft,
-  ChevronRight,
-  Columns3,
-  NotebookPen,
-  PanelsTopLeft,
-  Settings2,
-} from "lucide-react"
+  FridgeIcon,
+  KitchenBoardIcon,
+  MenuCanvasIcon,
+  MiniMapIcon,
+  ScratchpadIcon,
+} from "@/components/scenes/rubber-hose-icons"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip"
 import { useTheme } from "@/components/theme"
@@ -16,17 +20,26 @@ import { modKey } from "@/app/use-hotkeys"
 import { useScratchpad } from "@/features/scratchpad/use-scratchpad"
 import { WorkspacePicker } from "./workspace-picker"
 import { ProjectMenu } from "./project-menu"
-import { ThemeMenu } from "./theme-menu"
+import { DockMoreMenu } from "./theme-menu"
 import { FrameNavigator, RequirementFocusList } from "./frame-navigator"
 
 export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismiss?: () => void }) {
   const wb = useWorkbench()
   const { change } = useTheme()
   const store = useScratchpad()
+  const cryo = useResource<CryoSpace>("/cryo")
+  if (wb.cryoOpen) return (
+    <>
+      <CryoPanel query={cryo} dismiss={dismiss} />
+      <div className="dock-footer mx-4 mb-3">
+        <DockMoreMenu collapsed={false} mobile={mobile} />
+      </div>
+    </>
+  )
+  const notices = cryo.data ? cryo.data.suggestions.length + cryo.data.nodes.filter((item) => item.reminder).length : 0
   const right = !mobile && wb.dock.side === "right"
   const collapsed = !mobile && wb.dock.collapsed
   const tipSide = right ? "left" : "right"
-  const switchLabel = right ? "停靠到左侧" : "停靠到右侧"
 
   function row(
     label: string,
@@ -64,7 +77,7 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
       </Tooltip>
     )
   }
-  const avatar = <img src="/brand/remy-icon.png" alt="" width="32" height="32" />
+  const avatar = <RemyAvatar size={40} />
   return (
     <div className="dock-grid" data-side={right ? "right" : "left"} data-collapsed={collapsed}>
       <div className="dock-head">
@@ -93,11 +106,12 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
         </span>
         <div
           inert={collapsed}
-          className="dock-label flex flex-1 items-center justify-between gap-2 px-2"
+          className="dock-label flex flex-1 items-center justify-between gap-2"
         >
           <strong>Remy</strong>
           {!mobile && (
             <Button
+              type="button"
               size="icon-sm"
               variant="ghost"
               aria-label="折叠浮栏"
@@ -111,7 +125,7 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
       <div className="dock-middle">
         {row(
           "菜品设计台",
-          <PanelsTopLeft />,
+          <MenuCanvasIcon />,
           () => {
             dismiss?.()
             wb.setView("canvas")
@@ -120,7 +134,7 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
         )}
         {row(
           "后厨看板",
-          <Columns3 />,
+          <KitchenBoardIcon />,
           () => {
             dismiss?.()
             wb.setView("board")
@@ -128,8 +142,8 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
           wb.view === "board",
         )}
         {row(
-          "MD 写入板",
-          <NotebookPen />,
+          "草稿簿",
+          <ScratchpadIcon />,
           () => {
             dismiss?.()
             wb.toggleScratchpad()
@@ -139,10 +153,18 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
             {store.list().filter((d) => d.status === "active").length} · {modKey()} J
           </small>,
         )}
-        <div inert={collapsed} className="dock-context dock-label flex flex-col gap-3 p-4">
+        {row(
+          "冷藏室",
+          <FridgeIcon />,
+          () => wb.setCryoOpen(true),
+          false,
+          notices ? <Badge variant="info-light">{notices}</Badge> : null,
+        )}
+        <div inert={collapsed} className="dock-context dock-label flex flex-col gap-3">
           <span className="text-xs text-muted-foreground">工作空间</span>
           <div className="flex items-center gap-1">
             <WorkspacePicker
+              size="default"
               projects={wb.projects}
               value={wb.space}
               onValueChange={wb.switchSpace}
@@ -150,14 +172,31 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
             />
             <ProjectMenu />
           </div>
-          {wb.view === "canvas" ? <FrameNavigator /> : <RequirementFocusList />}
+          {wb.view === "canvas" ? <FrameNavigator key={wb.space} dismiss={dismiss} /> : <RequirementFocusList dismiss={dismiss} />}
         </div>
       </div>
       <div className="dock-footer">
-        <ThemeMenu side={wb.dock.side} tipSide={tipSide} collapsed={collapsed} />
-        {!mobile &&
-          row(switchLabel, <ArrowLeftRight />, () => change({ navDock: right ? "left" : "right" }))}
-        {row("工作台设置", <Settings2 />, () => wb.setPrefsOpen(true))}
+        {wb.view === "canvas" && row("小地图", <MiniMapIcon />, () => wb.setMiniMap(!wb.miniMap), wb.miniMap)}
+        <Tooltip>
+          <TooltipTrigger
+            delay={300}
+            render={
+              <a className="dock-row" href="/guide" target="_blank" rel="noopener noreferrer"
+                aria-label="操作指南" aria-description="在新标签页打开" />
+            }
+          >
+            <span className="dock-axis">
+              <span className="dock-icon">
+                <img className="rh-art" src="/scenes/stage/plan.png" alt="" />
+              </span>
+            </span>
+            <span className="dock-label flex items-center gap-1">
+              操作指南 <ArrowUpRight className="size-4 text-muted-foreground" aria-hidden />
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side={tipSide} sideOffset={8}>在新标签页打开操作指南</TooltipContent>
+        </Tooltip>
+        <DockMoreMenu collapsed={collapsed} mobile={mobile} />
       </div>
     </div>
   )

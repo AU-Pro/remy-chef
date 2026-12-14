@@ -1,3 +1,4 @@
+import { artAssets } from "./art-assets.mjs"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
@@ -41,14 +42,19 @@ try {
   )
   for (const [path, status, type] of [
     ["/", 200, "text/html"],
-    ["/brand/remy-icon.png", 200, "image/png"],
-    ["/brand/remy-mascot.png", 200, "image/png"],
+    ["/board", 200, "text/html"],
+    ["/canvas", 200, "text/html"],
+    ["/guide", 200, "text/html"],
+    ...artAssets.map(([path]) => ["/" + path, 200, "image/png"]),
     ["/assets/" + font, 200, "font/woff2"],
     ["/api/health", 200, "application/json"],
     ["/api/canvas?space=none", 200, "application/json"],
     ["/api/board?track=global&filter=all", 200, "application/json"],
     ["/api/drafts/seed_draft_1", 200, "application/json"],
     ["/api/pipeline?space=all", 200, "application/json"],
+    ["/api/changes", 200, "application/json"],
+    ["/api/cryo", 200, "application/json"],
+    ["/api/tasks/seed_node_6/t3", 200, "application/json"],
     ["/api/nope", 404, "application/json"],
     ["/assets/missing.js", 404, "application/json"],
     ["/%2e%2e/%2e%2e/.remy-data/remy.sqlite", 404, "application/json"],
@@ -73,7 +79,7 @@ try {
     assert.ok(res.body.length)
     if (path === "/") assert.match(res.body.toString(), /<title>Remy/)
     if (path === "/api/health")
-      assert.deepEqual(JSON.parse(res.body), { ok: true, version: "0.6.0" })
+      assert.deepEqual(JSON.parse(res.body), { ok: true, version: "0.8.0" })
     if (path.startsWith("/api/canvas"))
       assert.ok(JSON.parse(res.body).nodes.length)
     if (path.startsWith("/api/board"))
@@ -82,6 +88,18 @@ try {
       assert.equal(JSON.parse(res.body).title, "下周选题脑暴 · 读者痛点")
     if (path.startsWith("/api/pipeline"))
       assert.equal(JSON.parse(res.body).space, "all")
+    if (path === "/api/changes")
+      assert.equal(typeof JSON.parse(res.body).external, "number")
+    if (path === "/api/cryo") {
+      const cryo = JSON.parse(res.body)
+      assert.ok(cryo.lastScanAt)
+      assert.ok(cryo.nodes.length)
+    }
+    if (path === "/api/tasks/seed_node_6/t3") {
+      const execution = JSON.parse(res.body)
+      assert.equal(execution.streams[0].kind, "main")
+      assert.deepEqual(execution.links, [])
+    }
     if (status === 404)
       assert.equal(JSON.parse(res.body).error.code, "not_found")
     console.log("GET " + path + " → " + res.status + " " + res.type)

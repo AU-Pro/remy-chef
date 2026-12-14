@@ -1,17 +1,17 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { motion, useReducedMotion } from "motion/react"
+import { SPRING } from "@/app/motion"
 import { Check, Wand2 } from "lucide-react"
 import { toast } from "sonner"
 import {
   detectStrategy,
   kindNames,
   splitDraft,
-  type Canvas,
   type ConvertResult,
   type MdDraft,
   type SplitStrategy,
 } from "@remy/shared"
-import { ApiFailure, api, refresh, useResource } from "@/lib/api"
+import { ApiFailure, api, refresh } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -27,7 +27,7 @@ import { Field, OptionSelect, type Option } from "@/components/common"
 import { useWorkbench } from "@/app/workbench-state"
 import { kindIcons, kindTones } from "@/components/node-meta"
 import { WorkspacePicker } from "@/features/dock/workspace-picker"
-import { replaceDraft } from "./draft-actions"
+import { useCanvas } from "@/lib/use-canvas"
 import { useScratchpad } from "./use-scratchpad"
 import { ConvertPreview, type PreviewItem } from "./convert-preview"
 
@@ -44,8 +44,6 @@ const strategyLabels: Record<SplitStrategy, string> = {
   checklist: "按清单",
   bullets: "按列表项",
 }
-const afterLabels = { mark_converted: "标记已转换", archive: "归档草稿", keep: "继续编辑" }
-type After = keyof typeof afterLabels
 type Source = Pick<MdDraft, "title" | "bodyMd" | "revision"> & { pending: boolean }
 
 function preview(source: Source, shape: Shape, strategy: SplitStrategy): PreviewItem[] {
@@ -86,7 +84,7 @@ function Segmented<T extends string>({
           {value === v && (
             <motion.span
               layoutId={id}
-              transition={{ type: "spring", stiffness: 420, damping: 32 }}
+              transition={SPRING}
               className="absolute inset-0 -z-10 rounded-md bg-card shadow-xs"
             />
           )}
@@ -104,6 +102,10 @@ export function ConvertDialog() {
   const id = wb.convertId ?? last
   if (wb.convertId && wb.convertId !== last) setLast(wb.convertId)
   const draft = id ? store.server.get(id) : undefined
+  const { convertId, setConvertId } = wb
+  useEffect(() => {
+    if (convertId && !draft) setConvertId((current) => current === convertId ? null : current)
+  }, [convertId, draft, setConvertId])
   if (!draft) return null
   return (
     <ConvertForm
@@ -140,8 +142,7 @@ function ConvertForm({
   const [items, setItems] = useState(() => preview(source, shape, strategy))
   const [projectId, setProjectId] = useState(draft.projectId ?? wb.space)
   const [parentId, setParentId] = useState("")
-  const [after, setAfter] = useState<After>("mark_converted")
-  const [wrap, setWrap] = useState(true)
+  const [wrap, setWrap] = useState(false)
   const [locate, setLocate] = useState(true)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState<MdDraft | null>(null)
@@ -152,7 +153,7 @@ function ConvertForm({
     return () => {
       ++request.current
     }
-  }, [open])
+  }, [open, wb.space, wb.view])
   const counts = useMemo(
     () =>
       (Object.keys(strategyLabels) as SplitStrategy[]).map((s): Option => [
@@ -168,7 +169,7 @@ function ConvertForm({
     setReviewNotice("")
   }
   const pid = projectId === "none" ? null : projectId
-  const canvas = useResource<Canvas>("/canvas?space=" + encodeURIComponent(projectId), {
+  const canvas = useCanvas(projectId, {
     enabled: open && kind === "task",
   })
   const requirements: Option[] = [
@@ -253,16 +254,30 @@ function ConvertForm({
     )
   }
 
+  const converted = draft.status === "converted"
+  const [unconfirmed, setUnconfirmed] = useState(false)
+
   async function submit() {
-    if (busy || error || conflict) return
+    if (busy || error || conflict || converted) return
     const token = ++request.current
     const current = () => request.current === token
     setBusy(true)
     try {
+      // When the POST and its receipt were both lost, read the result before allowing a retry.
+      if (unconfirmed) {
+        const latest = await api<MdDraft>("/drafts/" + draft.id)
+        if (!current()) return
+        store.replace(latest)
+        setUnconfirmed(false)
+        if (latest.status === "converted") await refresh()
+        else if (latest.revision !== source.revision) setConflict(latest)
+        return
+      }
       await store.flush(draft.id)
       if (!current()) return
-      if (store.state(draft.id) !== "saved") throw Error("草稿尚未同步，请先在写入板核对并保存。")
+      if (store.state(draft.id) !== "saved") throw Error("草稿尚未同步，请先在草稿簿核对并保存。")
       const saved = store.server.get(draft.id)!
+      if (saved.status === "converted") return
       // A pending local save may acknowledge the same preview at the next revision.
       const revisionMatches =
         saved.revision === source.revision ||
@@ -280,16 +295,31 @@ function ConvertForm({
         items: included.map(({ title, bodyMd }) => ({ title: title.trim(), bodyMd })),
         parentRequirementId: kind === "task" && parentId ? parentId : undefined,
         wrapInFrame: wrap,
-        after,
+        after: "mark_converted",
+      }).catch(async (error) => {
+        if (error instanceof ApiFailure && error.status < 500) throw error
+        if (current()) setUnconfirmed(true)
+        const latest = await api<MdDraft>("/drafts/" + draft.id)
+        if (current()) setUnconfirmed(false)
+        if (latest.status !== "converted" || latest.revision <= saved.revision) throw error
+        return { draft: latest, created: [], frameId: null } satisfies ConvertResult
       })
-      replaceDraft(res.draft)
+      try {
+        await store.finishConversion(res.draft, saved)
+      } catch {
+        if (current()) {
+          wb.setConvertId((id) => id === draft.id ? null : id)
+          toast.error("节点已生成，新建空白稿失败，可在草稿簿重试")
+        }
+        await refresh()
+        return
+      }
       await refresh()
       if (!current()) return
       const target = res.frameId ?? res.created[0]?.id
       const task = res.created.find((n) => n.nodeKind === "task")
-      wb.setActiveDraft(draft.id)
-      wb.setConvertId(null)
-      toast.success(`已创建 ${res.created.length} 个节点`, {
+      wb.setConvertId((id) => id === draft.id ? null : id)
+      toast.success(res.created.length ? `已创建 ${res.created.length} 个节点` : "草稿已转换", {
         description: res.frameId ? "已收进「MD · " + source.title + "」矩形框" : undefined,
         action: task
           ? {
@@ -306,7 +336,10 @@ function ConvertForm({
             ? { label: "定位", onClick: () => wb.locateOnCanvas({ id: target, projectId: pid }) }
             : undefined,
       })
-      if (locate && target) wb.locateOnCanvas({ id: target, projectId: pid })
+      if (locate && target) {
+        wb.locateOnCanvas({ id: target, projectId: pid })
+        wb.nodesCreated(res.created, pid ?? "none")
+      } else wb.nodesCreated(res.created)
     } catch (e) {
       if (!current()) return
       if (e instanceof ApiFailure && e.code === "revision_conflict") {
@@ -323,13 +356,13 @@ function ConvertForm({
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (!v) wb.setConvertId(null)
+        if (!v) wb.setConvertId((id) => id === draft.id ? null : id)
       }}
       onOpenChangeComplete={(v) => {
         if (!v && !open) closed()
       }}
     >
-      <DialogContent size="lg" className="convert-dialog flex min-h-0 flex-col gap-3">
+      <DialogContent size="lg" className="h-[calc(100vh-200px)] min-h-[min(360px,calc(100dvh-2rem))] gap-3">
         <DialogHeader className="shrink-0 flex-row items-center gap-3">
           <span className="grid size-10 place-items-center rounded-xl bg-brand/10 text-brand">
             <Wand2 className="size-5" />
@@ -341,7 +374,7 @@ function ConvertForm({
             </DialogDescription>
           </div>
         </DialogHeader>
-        <div className="convert-body flex min-h-0 flex-col gap-2.5">
+        <div className="convert-body -mx-1 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain p-1 [scrollbar-gutter:stable]">
           <fieldset className="shrink-0">
             <legend className="mb-1 text-sm font-semibold">1 选择类型</legend>
             <div role="radiogroup" aria-label="目标类型" className="grid grid-cols-2 gap-1.5">
@@ -382,7 +415,7 @@ function ConvertForm({
                         aria-hidden
                         initial={{ scale: reduced ? 1 : 0.6 }}
                         animate={{ scale: 1 }}
-                        transition={{ type: "spring", stiffness: 480, damping: 20 }}
+                        transition={SPRING}
                         className="absolute top-1 right-1 grid size-4 place-items-center rounded-full bg-brand text-primary-foreground"
                       >
                         <Check className="size-3" />
@@ -448,7 +481,15 @@ function ConvertForm({
             error={error}
             parentTitle={tree ? source.title : undefined}
           />
-          {conflict && (
+          {converted && (
+            <div role="alert" className="shrink-0 text-sm">
+              {conflict ? "另一处已转换此草稿。" : "此草稿已转换。"}当前预览已保留。
+            </div>
+          )}
+          {unconfirmed && !converted && (
+            <div role="status" className="shrink-0 text-sm">转换结果尚未确认，请在联网后核对。</div>
+          )}
+          {conflict && !converted && (
             <div role="alert" className="flex shrink-0 flex-wrap items-center gap-1 text-xs">
               草稿版本已变化，请核对预览。
               <Button type="button" size="xs" variant="outline" onClick={() => review(conflict)}>
@@ -462,12 +503,6 @@ function ConvertForm({
             </div>
           )}
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <OptionSelect
-              label="转换后处理"
-              options={Object.entries(afterLabels) as Option[]}
-              value={after}
-              onValueChange={(v) => setAfter(v as After)}
-            />
             <label className="flex items-center gap-1 text-xs">
               <Checkbox checked={wrap} onCheckedChange={setWrap} />
               多项收进矩形框
@@ -478,20 +513,23 @@ function ConvertForm({
             </label>
           </div>
         </div>
-        <DialogFooter className="shrink-0 flex-row flex-wrap items-center">
-          <span className="mr-auto text-xs text-muted-foreground">
-            {result} · {afterLabels[after]}
+        <DialogFooter className="shrink-0 flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+          <span className="text-xs text-muted-foreground sm:mr-auto">
+            仅生成勾选条目，整篇草稿随后清空
           </span>
-          <Button type="button" variant="ghost" onClick={() => wb.setConvertId(null)}>
-            取消
-          </Button>
-          <Button
-            type="button"
-            disabled={!!error || !!conflict || busy}
-            onClick={() => void submit()}
-          >
-            生成 {result}
-          </Button>
+          <div className="flex shrink-0 items-center justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={() => wb.setConvertId((id) => id === draft.id ? null : id)}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              className="remy-key-btn"
+              disabled={!!error || !!conflict || busy || converted}
+              onClick={() => void submit()}
+            >
+              {unconfirmed ? "核对转换结果" : "生成 " + result}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

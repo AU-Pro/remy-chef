@@ -1,4 +1,6 @@
 import { z } from "zod"
+export * from "./cryo"
+export * from "./t3"
 export { detectStrategy, splitDraft, type SplitStrategy } from "./draft-split"
 
 export const stages = [
@@ -61,6 +63,10 @@ export const id = z.string().trim().min(1)
 const title = z.string().trim().min(1)
 const optionalText = z.string().nullable().optional()
 const point = { x: z.number(), y: z.number() }
+export const CARD_WIDTH = 308
+// A two-line title, two-line summary and Task footer fit in 200px, plus a 24px gap.
+export const CARD_ROW_HEIGHT = 224
+
 const size = { width: z.number().positive(), height: z.number().positive() }
 const distinct = <T>(values: T[]) => new Set(values).size === values.length
 const ids = z.array(id).min(1).refine(distinct, "请选择不同的记录")
@@ -281,6 +287,10 @@ export const WorkNode = obj({
   stageRevision: Revision.nullable(),
   roundNo: z.number().nullable(),
   streamId: id.nullable(),
+  t3DeepLink: z.string().nullish(),
+  t3Status: z.string().nullish(),
+  t3Summary: z.string().nullish(),
+  downstreamStage: Stage.optional(),
   projectName: z.string().nullable(),
 })
 export type WorkNode = z.infer<typeof WorkNode>
@@ -314,6 +324,8 @@ export const NodeRef = obj({
   stage: Stage.nullable(),
 })
 export type NodeRef = z.infer<typeof NodeRef>
+export const DraftLink = NodeRef.extend({ exists: z.boolean() })
+export type DraftLink = z.infer<typeof DraftLink>
 export const MdDraft = obj({
   ...common,
   title: z.string(),
@@ -325,7 +337,7 @@ export const MdDraft = obj({
   pinned: z.boolean(),
   convertedAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
-  links: z.array(NodeRef.extend({ exists: z.boolean() })),
+  links: z.array(DraftLink),
 })
 export type MdDraft = z.infer<typeof MdDraft>
 const convertItem = obj({ title, bodyMd: z.string().default("") })
@@ -337,7 +349,7 @@ export const draftConvert = obj({
   title: title.optional(),
   items: z.array(convertItem).min(1).max(50),
   parentRequirementId: id.optional(),
-  wrapInFrame: z.boolean().default(true),
+  wrapInFrame: z.boolean().default(false),
   after: z
     .enum(["mark_converted", "archive", "keep"])
     .default("mark_converted"),

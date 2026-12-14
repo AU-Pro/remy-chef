@@ -33,7 +33,7 @@ export function openDatabase(path = databasePath()) {
   try {
     withTransaction(db, () => {
       const version = db.prepare("PRAGMA user_version").get()!.user_version
-      if (version !== 0 && version !== 1 && version !== 2 && version !== 3)
+      if (typeof version !== "number" || version < 0 || version > 4)
         throw new Error("不支持此数据库版本")
       if (version === 0)
         db.exec(readFileSync(new URL("./001.sql", import.meta.url), "utf8"))
@@ -41,6 +41,8 @@ export function openDatabase(path = databasePath()) {
         db.exec(readFileSync(new URL("./002.sql", import.meta.url), "utf8"))
       if (version < 3)
         db.exec(readFileSync(new URL("./003.sql", import.meta.url), "utf8"))
+      if (version < 4)
+        db.exec(readFileSync(new URL("./004.sql", import.meta.url), "utf8"))
     })
   } catch (error) {
     db.close()

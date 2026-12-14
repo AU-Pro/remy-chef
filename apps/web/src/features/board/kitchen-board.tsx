@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { Layers, Plus } from "lucide-react"
+import { kindIcons } from "@/components/node-meta"
+import { NewTaskIcon } from "@/components/scenes/rubber-hose-icons"
 import { cn } from "cn"
 import {
   ColumnType,
@@ -13,7 +14,7 @@ import {
 } from "@remy/shared"
 import { act, useResource, write } from "@/lib/api"
 import { Button } from "@/components/ui/button"
-import { Frame, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame"
+import { Frame, FrameHeader, FramePanel } from "@/components/reui/frame"
 import { Alert, AlertAction, AlertTitle } from "@/components/reui/alert"
 import {
   Kanban,
@@ -28,7 +29,7 @@ import { reveal } from "@/app/motion"
 import { boardPath, useWorkbench, type Track } from "@/app/workbench-state"
 import { BoardToolbar } from "./board-toolbar"
 import { BoardLane } from "./board-lane"
-import { boardColors, colorLabels, laneStyle } from "./board-colors"
+import { boardColors, colorLabels } from "./board-colors"
 import { TaskCard } from "./task-card"
 import { useBoardCommit, type Columns } from "./use-board-commit"
 
@@ -82,6 +83,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
               nodeKind: "task",
               projectId: fields.projectId === "none" ? null : fields.projectId,
             })
+            wb.nodesCreated([n])
             wb.openInspector(n)
           }
         })
@@ -107,7 +109,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           {
             key: "colorToken",
             label: "标识颜色",
-            options: boardColors.map((t) => [t, colorLabels[t]]),
+            swatches: boardColors.map((t) => [t, colorLabels[t], `var(--board-tone-${t}-border-strong)`]),
             value: col?.colorToken ?? "muted",
           },
           {
@@ -194,7 +196,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
       view={view}
       mini={!!mini}
       canEdit={canEdit}
-      dimFor={hoverReq ?? focusId}
+      dimFor={focusId ?? hoverReq}
       edit={edit}
       remove={remove}
       add={mini?.completed ? undefined : createTask}
@@ -218,11 +220,11 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
             className="self-start"
             onClick={createTask}
           >
-            <Plus />
+            <NewTaskIcon />
             新增子 Task
           </Button>
         )}
-        <div className="min-h-0 overflow-auto overscroll-x-contain">{body}</div>
+        <div className="board-scroll flex min-h-0 flex-col overflow-auto overscroll-x-contain">{body}</div>
       </div>
     )
 
@@ -231,7 +233,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
       aria-label="后厨看板"
       className="flex h-full min-h-0 flex-col gap-3 pt-(--header-h) pb-4"
     >
-      <div className="board-inset-padding flex flex-col gap-3 pr-(--inset-r) pl-(--inset-l)">
+      <div className="@container flex flex-col gap-3 pr-(--inset-r) pl-(--inset-l)">
         <BoardToolbar
           data={q.data}
           canEdit={canEdit}
@@ -242,7 +244,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           {focusId && (
             <motion.div key="focus" {...alert}>
               <Alert variant="info">
-                <Layers />
+                <kindIcons.requirement />
                 <AlertTitle className="text-foreground">
                   正在聚焦：{focusTitle ?? "所选需求"}
                   <span className="text-muted-foreground tabular-nums">
@@ -275,7 +277,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           )}
         </AnimatePresence>
       </div>
-      <div className="board-inset-margin mr-(--inset-r) ml-(--inset-l) min-h-0 flex-1 overflow-auto overscroll-x-contain">
+      <div data-board-scroll className="board-scroll mr-(--inset-r) ml-(--inset-l) flex min-h-0 flex-1 flex-col overflow-auto overscroll-x-contain">
         {body}
       </div>
     </section>
@@ -290,7 +292,7 @@ function BoardSkeleton({ mini }: { mini: boolean }) {
       className="flex w-max gap-3"
     >
       {Array.from({ length: mini ? 3 : 5 }, (_, i) => (
-        <Frame key={i} spacing="sm" className={mini ? "w-56" : "w-72"}>
+        <Frame key={i} spacing="sm" className={mini ? "w-56" : "w-76"}>
           <FrameHeader>
             <Skeleton className="h-5 w-24" />
           </FrameHeader>
@@ -343,7 +345,12 @@ function BoardContent({
     )
   const tasksById = new Map(data.tasks.map((n) => [n.id, n]))
   const [groups, setGroups] = useState<Columns>(grouped)
-  const [drag, setDrag] = useState(false)
+  const [drag, setDrag] = useState<{ scrollTop: number } | null>(null)
+  const { highlight, transfer } = wb
+  // TaskCard has scrolled the highlighted lane into view by this point.
+  useEffect(() => {
+    if (!mini && highlight) transfer.forTask("board", highlight.id)?.ready()
+  }, [mini, highlight, transfer, groups])
   useEffect(() => setGroups(grouped()), [data, view.track])
   const commit = useBoardCommit({ data, view, canEdit, setGroups })
   const focusRequirement = (id: string) => {
@@ -353,21 +360,25 @@ function BoardContent({
   }
   return (
     <>
+      {/* Columns stretch to the tallest lane, capped by the board viewport. */}
       <Kanban
+        className={cn("pointer-events-none flex min-h-0 w-max flex-col", !mini && "flex-1")}
         value={groups}
         onValueChange={setGroups}
         onValueCommit={commit}
         getItemValue={(id) => id}
         restoreOnCancel
-        onDragStart={() => {
-          setDrag(true)
+        onDragStart={({ activatorEvent }) => {
+          const source = activatorEvent.target
+          const list = source instanceof Element ? source.closest(".board-lane")?.querySelector(".lane") : null
+          setDrag({ scrollTop: list?.scrollTop ?? 0 })
           setHoverReq(null)
         }}
-        onDragEnd={() => setDrag(false)}
-        onDragCancel={() => setDrag(false)}
+        onDragEnd={() => setDrag(null)}
+        onDragCancel={() => setDrag(null)}
       >
         <KanbanBoard
-          className={cn("flex w-max items-start", mini ? "gap-2" : "gap-3 pb-2")}
+          className={cn("flex min-h-0 w-max", mini ? "gap-2" : "gap-4 pb-2")}
         >
           {Object.entries(groups).map(([id, tasks]) => {
             const c = data.columns.find((k) => k.id === id)
@@ -398,11 +409,12 @@ function BoardContent({
                     >
                       <TaskCard
                         n={n}
+                        mini={mini}
                         dimmed={dimmed}
                         laneColor={c.colorToken}
                         lineage={lineage}
-                        isDragging={drag}
-                        highlight={wb.highlight}
+                        isDragging={!!drag}
+                        highlight={highlight}
                         open={wb.openInspector}
                         locate={
                           mini
@@ -427,21 +439,24 @@ function BoardContent({
           {({ value, variant }) => {
             const column = data.columns.find((c) => variant === "column" ? c.id === value : groups[c.id]?.includes(String(value)))
             if (!column) return null
-            if (variant === "column") return <Frame spacing="sm" style={laneStyle(column.colorToken)} className={mini ? "w-56" : "w-72"}>
-              <FrameHeader><FrameTitle className="text-(--lane-title)">{column.name}</FrameTitle></FrameHeader>
-              {groups[column.id]?.map((id) => {
-                const task = tasksById.get(id)
-                return task && <TaskCard key={id} preview n={task} laneColor={column.colorToken} lineage={data.lineage[id]} isDragging highlight={null} />
-              })}
-            </Frame>
+            if (variant === "column") {
+              const cards = groups[column.id] ?? []
+              return <BoardLane preview previewScrollTop={drag?.scrollTop} column={column} count={cards.length} mini={mini}
+                canEdit={canEdit} edit={edit} remove={remove} add={add}>
+                {cards.map((id) => {
+                  const task = tasksById.get(id)
+                  return task && <TaskCard key={id} preview mini={mini} n={task} laneColor={column.colorToken}
+                    lineage={data.lineage[id]} isDragging highlight={null} />
+                })}
+              </BoardLane>
+            }
             const task = tasksById.get(String(value))
-            return task && <TaskCard preview n={task} laneColor={column.colorToken} lineage={data.lineage[task.id]} isDragging highlight={null} />
+            return task && <TaskCard preview mini={mini} n={task} laneColor={column.colorToken} lineage={data.lineage[task.id]} isDragging highlight={null} />
           }}
         </KanbanOverlay>
       </Kanban>
       {mini && !data.tasks.length && (
         <Blank
-          mascot={false}
           title="这里还没有子 Task"
           description={
             emptyAction.label === "查看需求"
@@ -449,6 +464,7 @@ function BoardContent({
               : "派生第一条子 Task，开始跟进执行。"
           }
           action={emptyAction.label}
+          actionIcon={add && <NewTaskIcon />}
           onClick={emptyAction.run}
         />
       )}

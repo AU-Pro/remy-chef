@@ -1,10 +1,12 @@
 import {
   stages,
+  type ExecutionStream,
   type Stage,
   type StageCommand,
+  type StageReport,
   type WorkNode,
 } from "@remy/shared"
-import { now, run } from "../db"
+import { now, rows, run, type DB } from "../db"
 import { conflict, event, missing, node, stale, type Context } from "./model"
 import { mapStage } from "./placement"
 
@@ -26,23 +28,44 @@ const transitions = new Map<Stage, Transition[]>(
         : [{ action: "advance", target: stages[index + 1], history: "passed" }],
   ]),
 )
+
+export function getStream(db: DB, id: string) {
+  return (
+    rows<ExecutionStream>(
+      db,
+      "SELECT * FROM task_work_streams WHERE id=? AND cancelled_at IS NULL",
+      id,
+    )[0] ?? missing("执行线不存在")
+  )
+}
+
+type HistoryTarget = Pick<WorkNode, "id" | "streamId" | "stage" | "stageRevision" | "roundNo">
+
 export function writeHistory(
   c: Context,
-  task: WorkNode,
+  task: HistoryTarget,
   from: Stage | null,
   action: string,
   summary: string | null,
+  report?: StageReport,
 ) {
+  const link = c.db
+    .prepare(
+      "SELECT id FROM t3_thread_links WHERE stream_id=? AND is_stage_writer=1 AND detached_at IS NULL",
+    )
+    .get(task.streamId)
   const eventId = event(
     c,
     "stage." + action,
     task.id,
-    { from, to: task.stage, roundNo: task.roundNo, summary },
+    { from, to: task.stage, roundNo: task.roundNo, summary, report },
     task.streamId,
+    link ? String(link.id) : null,
   )
   run(
     c.db,
-    "INSERT INTO stage_history(id,stream_id,round_no,stage_revision,from_stage,to_stage,action,summary,activity_event_id) VALUES(?,?,?,?,?,?,?,?,?)",
+    `INSERT INTO stage_history(id,stream_id,round_no,stage_revision,from_stage,to_stage,action,summary,evidence_json,activity_event_id)
+     VALUES(?,?,?,?,?,?,?,?,?,?)`,
     c.newId("history"),
     task.streamId,
     task.roundNo,
@@ -51,35 +74,63 @@ export function writeHistory(
     task.stage,
     action,
     summary,
+    report?.evidence === undefined ? null : JSON.stringify(report.evidence),
     eventId,
   )
-}
-export function transition(c: Context, stream: string, cmd: StageCommand) {
-  const owner = c.db
-    .prepare(
-      "SELECT task_node_id FROM task_work_streams WHERE id=? AND kind='main' AND cancelled_at IS NULL",
+  // An entered event can also describe a local undo/redo. It never acknowledges a T3 run.
+  if (link && action !== "entered") {
+    run(
+      c.db,
+      `UPDATE t3_thread_links SET awaiting_report=0,
+        sync_state=CASE WHEN sync_state='stage_pending' THEN 'synced' ELSE sync_state END,
+        last_summary=coalesce(?,last_summary), updated_at=? WHERE id=?`,
+      report?.summary ?? null,
+      now(),
+      link.id,
     )
-    .get(stream)
-  if (!owner) return missing("活动主线不存在")
-  const task = node(c.db, String(owner.task_node_id))
-  if (task.stageRevision !== cmd.expectedStageRevision) stale(task)
+  }
+}
+
+export function transition(c: Context, streamId: string, cmd: StageCommand, report?: StageReport) {
+  const stream = getStream(c.db, streamId)
+  const task = node(c.db, stream.taskNodeId)
+  if (report && report.taskId !== task.id) conflict("执行线不属于该 Task")
+  if (
+    stream.stageRevision !== cmd.expectedStageRevision ||
+    (report && report.roundNo !== stream.roundNo)
+  )
+    stale(stream)
   if (task.status === "snoozed") conflict("请先解冻 Task")
-  const rule = transitions
-    .get(task.stage!)
-    ?.find((t) => t.action === cmd.action)
+  if (task.status !== "open" || stream.handoffReadyAt) conflict("任务已完成或批次已交付")
+  const rule = transitions.get(stream.stage)?.find((t) => t.action === cmd.action)
   if (!rule || (cmd.toStage && cmd.toStage !== rule.target))
     return conflict("当前阶段不能执行此操作")
-  if (cmd.action !== "advance" && c.actor.actorKind !== "human")
-    conflict("此操作需要人工确认")
+  if (cmd.action !== "advance" && (c.actor.actorKind !== "human" || stream.kind !== "main"))
+    conflict("此操作需要在主线人工确认")
   if (cmd.action === "return" && !cmd.reason?.trim()) conflict("请填写退回原因")
+
+  const ready = stream.kind === "batch" && rule.target === "human_accept"
+  if (stream.kind === "main" && ["human_accept", "completed"].includes(rule.target)) {
+    const pending = c.db
+      .prepare(
+        `SELECT title FROM task_work_streams WHERE task_node_id=? AND kind='batch'
+       AND required=1 AND cancelled_at IS NULL AND handoff_ready_at IS NULL LIMIT 1`,
+      )
+      .get(task.id)
+    if (pending) conflict(`请先交付必需批次「${pending.title}」，再完成主线整合测试`)
+  }
+
   const clock = now()
+  const roundNo = stream.roundNo + Number(cmd.action === "return")
   run(
     c.db,
-    "UPDATE task_work_streams SET stage=?,stage_revision=stage_revision+1,round_no=round_no+?,updated_at=? WHERE id=?",
+    `UPDATE task_work_streams SET stage=?,stage_revision=stage_revision+1,round_no=?,
+       handoff_ready_at=?,updated_at=? WHERE id=?`,
     rule.target,
-    Number(cmd.action === "return"),
+    roundNo,
+    ready ? clock : null,
     clock,
-    stream,
+    stream.id,
   )
   run(
     c.db,
@@ -90,8 +141,16 @@ export function transition(c: Context, stream: string, cmd: StageCommand) {
     clock,
     task.id,
   )
-  mapStage(c.db, task, rule.target)
+  writeHistory(
+    c,
+    { id: task.id, streamId, roundNo, stageRevision: stream.stageRevision + 1, stage: rule.target },
+    stream.stage,
+    ready ? "batch_ready" : rule.history,
+    cmd.reason?.trim() || null,
+    report,
+  )
   const updated = node(c.db, task.id)
-  writeHistory(c, updated, task.stage, rule.history, cmd.reason?.trim() || null)
-  return updated
+  if (updated.stage === task.stage) return updated
+  mapStage(c.db, task, updated.stage!)
+  return node(c.db, task.id)
 }

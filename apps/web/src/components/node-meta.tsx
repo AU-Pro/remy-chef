@@ -1,22 +1,9 @@
-import {
-  FileText,
-  Layers,
-  Lightbulb,
-  SquareCheck,
-  StickyNote,
-  type LucideIcon,
-} from "lucide-react"
+import { kindIcons } from "./scenes/rubber-hose-icons"
 import { stageNames, type NodeKind, type WorkNode } from "@remy/shared"
 import { Badge } from "@/components/reui/badge"
 import { IconTile } from "@/components/reui/icon-tile"
 
-export const kindIcons: Record<NodeKind, LucideIcon> = {
-  idea: Lightbulb,
-  proposal: FileText,
-  requirement: Layers,
-  task: SquareCheck,
-  note: StickyNote,
-}
+export { kindIcons }
 /** Categorical identity per node kind (not state), so raw palette with dark pairs. */
 export const kindTones: Record<NodeKind, string> = {
   idea: "text-amber-600 dark:text-amber-400",
@@ -29,7 +16,7 @@ export const kindTones: Record<NodeKind, string> = {
 export function KindTile({ kind }: { kind: NodeKind }) {
   const Icon = kindIcons[kind]
   return (
-    <IconTile size="xs" variant="soft" className={kindTones[kind]}>
+    <IconTile size="card" variant="sticker" className={kindTones[kind]}>
       <Icon />
     </IconTile>
   )

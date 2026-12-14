@@ -1,0 +1,104 @@
+/* The steam and small highlights move independently of the painted silhouettes. */
+.steam-curl {
+  opacity: .72;
+  animation: steam-curl 4s linear infinite;
+}
+.steam-curl + .steam-curl { animation-delay: -2s; }
+
+@keyframes steam-curl {
+  0%, 100% { transform: translateY(6px); opacity: 0; }
+  16% { transform: translate(-2px, 1px); opacity: .74; }
+  38% { transform: translate(2px, -6px); opacity: .82; }
+  73% { transform: translate(6px, -21px); opacity: 0; }
+}
+
+.table-glint {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: table-glint 6s infinite;
+}
+.back .table-glint { animation-delay: -4s; }
+
+@keyframes table-glint {
+  0%, 15%, 31%, 100% { transform: scale(.4) rotate(-20deg); opacity: 0; }
+  23% { transform: scale(1) rotate(8deg); opacity: 1; }
+}
+
+/* Move the pencil and the right side of its ink window together, never the ink itself. */
+.recipe-write {
+  transform-origin: 134px 222px;
+  animation: recipe-write 6s infinite;
+}
+.recipe-ink { animation: recipe-ink 6s infinite; }
+
+@keyframes recipe-write {
+  0%, 100% { transform: translate(-39px, -7px) rotate(-8deg); }
+  7% { transform: translate(-38px, 3px) rotate(-5deg); }
+  14% { transform: translate(-30px, -3px) rotate(-8deg); }
+  18% { transform: translate(-27px, -2px) rotate(-6deg); }
+  22% { transform: translate(-26px, 4px) rotate(-4deg); }
+  25% { transform: translate(-23px, 4px) rotate(-4deg); }
+  31% { transform: translate(-15px, 1px) rotate(-7deg); }
+  36% { transform: translate(-10px, 4px) rotate(-4deg); }
+  43% { transform: none; }
+  51%, 76% { transform: translate(4px, -10px) rotate(-6deg); }
+  88% { transform: translate(-15px, -18px) rotate(-12deg); }
+}
+
+@keyframes recipe-ink {
+  0%, 5%, 84%, 100% { opacity: 0; }
+  7%, 77% { opacity: 1; }
+}
+
+.broth-bubble { animation: broth-bubble 4s infinite; }
+.broth-pop { opacity: 0; animation: broth-pop 4s infinite; }
+.simmer > g + g > * { animation-delay: -2s; }
+
+@keyframes broth-bubble {
+  0%, 46%, 100% { opacity: 0; }
+  5% { transform: scale(.4); opacity: 0; }
+  19% { transform: translateY(-3px) scale(.88); opacity: 1; }
+  38% { transform: translate(-3px, -24px); opacity: 1; }
+  44% { transform: translate(0, -34px) scale(1.16); opacity: 1; }
+  46% { transform: translate(0, -36px) scale(1.22); }
+}
+
+@keyframes broth-pop {
+  0%, 43%, 58%, 100% { opacity: 0; }
+  43% { transform: translateY(8px) scale(.8); }
+  46% { opacity: 1; }
+  58% { transform: translateY(-6px) scale(1.14); }
+}
+
+.burner path {
+  opacity: .5;
+  animation: firelight 2s infinite;
+}
+.burner g:nth-child(even) path { animation-delay: -1s; }
+
+@keyframes firelight {
+  0%, 48%, 73%, 100% { transform: scale(.85, .68); opacity: .35; }
+  17%, 58%, 84% { transform: scale(1, 1.18); opacity: 1; }
+  32% { transform: scale(.9, .82); opacity: .6; }
+}
+
+/* The bowl rests on the cloth while the wooden handle tilts above its fixed shadow. */
+.spoon-lift {
+  transform-origin: -16px 12px;
+  animation: spoon-lift 6s infinite;
+}
+.spoon-glint {
+  opacity: 0;
+  transform-origin: -19px -7px;
+  animation: spoon-glint 6s infinite;
+}
+
+@keyframes spoon-lift {
+  0%, 42%, 68%, 100% { transform: none; }
+  54% { transform: rotate(-6deg); }
+}
+
+@keyframes spoon-glint {
+  0%, 48%, 62%, 100% { transform: scale(.4); opacity: 0; }
+  54% { transform: scale(1) rotate(15deg); opacity: 1; }
+}

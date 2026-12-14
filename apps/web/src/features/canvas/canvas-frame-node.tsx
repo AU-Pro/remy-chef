@@ -10,6 +10,7 @@ export type FrameNode = Node<
   {
     frame: FrameData
     members: number
+    resizeStart: () => void
     resize: (f: FrameData, g: FrameGeometry) => void
   },
   "frame"
@@ -23,6 +24,7 @@ export function CanvasFrameNode({ data, selected }: NodeProps<FrameNode>) {
         isVisible={selected}
         minWidth={160}
         minHeight={96}
+        onResizeStart={data.resizeStart}
         onResizeEnd={(_, g) => data.resize(f, g)}
       />
       <Frame

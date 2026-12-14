@@ -1,0 +1,90 @@
+import { createContext, useContext, useRef, useState, type ComponentProps, type ReactNode, type SyntheticEvent } from "react"
+import type { ExecutionStream, T3Link } from "@remy/shared"
+import { isHistoryShortcut } from "@/app/use-hotkeys"
+import { SendT3Icon } from "@/components/scenes/rubber-hose-icons"
+import { Button } from "@/components/ui/button"
+import { LaunchDialog } from "./launch-dialog"
+
+type LaunchProps = {
+  taskId: string
+  title: string
+  historyScope?: string
+  label?: string
+  cardSize?: "xs" | "sm"
+  disabled?: boolean
+  stream?: ExecutionStream
+  link?: T3Link
+}
+
+function stopPropagation(event: SyntheticEvent) {
+  event.stopPropagation()
+}
+
+type Request = Omit<ComponentProps<typeof LaunchDialog>, "onClosed">
+const LaunchContext = createContext<((request: Request) => void) | null>(null)
+
+function useLaunchDialog() {
+  const [request, open] = useState<Request>()
+  return {
+    open,
+    dialog: request && <LaunchDialog {...request} onClosed={() => open(undefined)} />,
+  }
+}
+
+// A live update can move a card to a different column or temperature group.
+// Keep the reviewed snapshot and the user's message on the stable surface.
+export function TaskLaunchHost({ children }: { children: ReactNode }) {
+  const { open, dialog } = useLaunchDialog()
+  return (
+    <LaunchContext.Provider value={open}>
+      {children}
+      {dialog}
+    </LaunchContext.Provider>
+  )
+}
+
+// A card always resolves the main stream, even if its status came from a batch.
+export function TaskLaunch({ taskId, title, historyScope, label = "T3", cardSize, disabled, stream, link }: LaunchProps) {
+  const local = useLaunchDialog()
+  const open = useContext(LaunchContext) ?? local.open
+  const trigger = useRef<HTMLButtonElement>(null)
+  const retryMessage = useRef("")
+  if (stream) {
+    if (!link) label = "派发到 T3"
+    else if (link.t3ThreadId) label = link.syncState === "stage_pending" ? "请 T3 补报" : "续发"
+    else label = link.syncState === "error" ? "重试派发" : "核对派发"
+  }
+
+  return (
+    <span className="contents" onPointerDown={stopPropagation} onClick={stopPropagation} onDoubleClick={stopPropagation}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" && !isHistoryShortcut(event.nativeEvent)) event.stopPropagation()
+      }}>
+      <Button
+        ref={trigger}
+        type="button"
+        size={cardSize ?? (stream ? "sm" : "xs")}
+        variant={cardSize || (stream?.kind === "main" && !link) ? "default" : "outline"}
+        title={cardSize ? "发送到 T3 推进" : undefined}
+        className="nodrag nopan nokey relative z-10"
+        aria-label={stream ? undefined : "发送到 T3 · " + title}
+        aria-haspopup="dialog"
+        disabled={disabled}
+        data-launch-task={taskId}
+        onClick={(event) => {
+          const surface = event.currentTarget.closest("[data-launch-surface]")
+          open({
+            taskId, streamId: stream?.id, historyScope, retryMessage,
+            finalFocus: () => trigger.current
+              ?? surface?.querySelector<HTMLButtonElement>(`[data-launch-task="${CSS.escape(taskId)}"]`)
+              ?? surface?.querySelector<HTMLInputElement>('input[type="search"]'),
+          })
+        }}
+      >
+        <SendT3Icon />
+        {label}
+      </Button>
+      {local.dialog}
+    </span>
+  )
+}

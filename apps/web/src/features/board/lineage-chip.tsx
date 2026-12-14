@@ -1,11 +1,11 @@
-import { Layers, Lightbulb } from "lucide-react"
-import type { Board } from "@remy/shared"
+import { kindIcons } from "@/components/node-meta"
+import { ChevronRight } from "lucide-react"
+import { kindNames, type Board } from "@remy/shared"
 import { Button } from "@/components/ui/button"
-import { Dot } from "@/components/common"
 
 type Lineage = Board["lineage"][string]
 
-/** Upstream of a Task: its requirement (focusable) or, for quick Tasks, the topic it came from. */
+/** Keep the source next to the requirement, including on the moving card. */
 export function LineageChip({
   lineage,
   onFocus,
@@ -17,36 +17,41 @@ export function LineageChip({
 }) {
   const r = lineage?.requirement
   const origin = lineage?.origin
-  if (r)
-    return (
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        title={"按需求聚焦 · " + r.title}
-        className="relative z-10 -ml-2 max-w-[calc(100%+0.5rem)] min-w-0 justify-start text-muted-foreground"
-        onClick={() => onFocus?.(r.id)}
-        onPointerEnter={() => onHover?.(r.id)}
-        onPointerLeave={() => onHover?.(null)}
-        onFocus={() => onHover?.(r.id)}
-        onBlur={() => onHover?.(null)}
-      >
-        <Layers />
-        <span className="shrink-0">所属需求</span>
-        <Dot />
-        <span className="truncate text-foreground">
-          {r.title}
-          {r.archived && "（已归档）"}
-        </span>
-      </Button>
-    )
-  if (!origin) return null
+  if (!r && !origin) return null
+  const Icon = origin && kindIcons[origin.nodeKind]
   return (
-    <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
-      <Lightbulb />
-      <span className="shrink-0">来源议题</span>
-      <Dot />
-      <span className="truncate text-foreground">{origin.title}</span>
-    </span>
+    <div className="flex min-w-0 items-center gap-0.5 text-xs text-muted-foreground">
+      {origin && Icon && (
+        <span className="relative flex min-w-0 items-center gap-1"
+          title={kindNames[origin.nodeKind] + " · " + origin.title + (lineage.sourceCount > 1 ? ` 等 ${lineage.sourceCount} 项` : "")}>
+          <Icon />
+          <span className="sr-only">来源{kindNames[origin.nodeKind]}</span>
+          <span className="truncate">{origin.title}</span>
+          {lineage.sourceCount > 1 && <span className="sr-only">等 {lineage.sourceCount} 项</span>}
+        </span>
+      )}
+      {origin && r && <ChevronRight className="size-3 shrink-0" aria-hidden />}
+      {r && (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          title={"按需求聚焦 · " + r.title}
+          className="relative z-10 min-w-0 shrink justify-start text-muted-foreground"
+          onClick={() => onFocus?.(r.id)}
+          onPointerEnter={() => onHover?.(r.id)}
+          onPointerLeave={() => onHover?.(null)}
+          onFocus={() => onHover?.(r.id)}
+          onBlur={() => onHover?.(null)}
+        >
+          <kindIcons.requirement />
+          <span className="sr-only">所属需求</span>
+          <span className="truncate">
+            {r.title}
+            {r.archived && "（已归档）"}
+          </span>
+        </Button>
+      )}
+    </div>
   )
 }

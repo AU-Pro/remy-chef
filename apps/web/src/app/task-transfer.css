@@ -1,0 +1,54 @@
+/* Keep the real controls and card measurements intact until touchdown. */
+[data-departing],
+[data-flying-to=canvas] [data-work-view=canvas] .react-flow__node:has(.remy-highlight),
+[data-flying-to=board] [data-board-scroll] [data-slot=kanban-item]:has(.remy-highlight) {
+  opacity: 0;
+}
+
+[data-flying-to] [data-work-view] .remy-highlight {
+  animation-play-state: paused;
+}
+
+.task-transfer {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 15;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.transfer-face {
+  position: absolute;
+  inset: 0 auto auto 0;
+}
+.transfer-face::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-xl);
+  box-shadow: 0 6px 0 var(--rh-shadow), var(--elevation-lg);
+  opacity: 0;
+  animation: task-lift var(--flight-duration) both;
+}
+.transfer-face:has(.task-card)::after {
+  content: "";
+  position: absolute;
+  bottom: calc(100% - 6px);
+  right: 12%;
+  width: 32px;
+  height: 32px;
+  background: url("/scenes/fx/steam-puff.png") center / contain no-repeat;
+  opacity: 0;
+  animation: task-steam var(--flight-duration) both;
+}
+@keyframes task-lift {
+  0%, 100% { opacity: 0; }
+  30%, 65% { opacity: 1; }
+}
+@keyframes task-steam {
+  0%, 20% { transform: translateY(4px) scale(.65); opacity: 0; }
+  42% { opacity: 1; }
+  80%, 100% { transform: translate(9px, -22px) rotate(12deg); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .transfer-face::before, .transfer-face:has(.task-card)::after { animation: none; }
+}

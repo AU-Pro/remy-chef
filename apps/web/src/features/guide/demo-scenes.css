@@ -1,0 +1,121 @@
+.guide-demo-scene {
+  container: guide-scene / inline-size;
+  min-block-size: 18rem;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* scene.css freezes the whole illustration via data-scene-playing, including
+   the notebook artwork. Only animated playback exposes the earlier states. */
+.guide-demo-scene .gd-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+.guide-demo-scene .gd-change > span {
+  grid-area: 1 / 1;
+  display: grid;
+  align-items: center;
+}
+.guide-demo-scene .gd-change > .gd-before { display: none; }
+.guide-demo-scene .gd-change strong {
+  font-weight: 600;
+  color: var(--board-tone-primary-title);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.guide-demo-scene .gd-pointer {
+  position: absolute;
+  z-index: 1;
+  right: -8px;
+  bottom: -11px;
+  filter: drop-shadow(0 1px 1px var(--rh-shadow));
+}
+.guide-demo-scene .task-card .gd-pointer {
+  right: -17px;
+  bottom: -7px;
+}
+.guide-demo-scene .gd-line {
+  position: relative;
+  width: max-content;
+  white-space: pre;
+}
+.guide-demo-scene .gd-pen {
+  position: absolute;
+  inset: 0 0 2px;
+  transform: translateX(100%);
+  background: var(--paper);
+}
+.guide-demo-scene .gd-pen img {
+  position: absolute;
+  bottom: 0;
+}
+.guide-demo-scene .gd-line:first-child .gd-pen { opacity: 0; }
+.guide-demo-scene .gd-sketch {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: clamp(6rem, 34cqi, 9rem);
+}
+
+@container guide-scene (width < 27rem) {
+  .guide-demo-scene .gd-generate { flex-direction: column; }
+}
+@container guide-scene (width < 20rem) {
+  .guide-demo-scene .gd-filter { flex-direction: column; gap: 0.25rem; }
+}
+@container guide-scene (width < 18rem) {
+  .guide-demo-scene .gd-wide { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .guide-demo-scene[data-scene-static="false"] {
+    .gd-change > .gd-before {
+      display: grid;
+      animation: gd-hide 200ms var(--lift-ease) var(--gd-at) both;
+    }
+    .gd-after {
+      animation: gd-show 200ms var(--lift-ease) var(--gd-at) both;
+    }
+    .gd-pointer { animation: gd-show 200ms var(--lift-ease) calc(var(--gd-at) - 300ms) both; }
+    .gd-pointer svg { animation: gd-click 200ms var(--lift-ease) var(--gd-at); }
+    .gd-pointer[data-repeat="true"] svg {
+      animation: gd-click 200ms var(--lift-ease) var(--gd-at),
+        gd-click 200ms var(--lift-ease) var(--gd-again);
+    }
+    .gd-line:first-child .gd-pen {
+      animation: gd-first-line 5s linear both;
+    }
+    .gd-line:nth-child(2) .gd-pen {
+      animation: gd-second-line 5s linear both;
+    }
+    .gd-line:nth-child(2) .gd-pen img {
+      animation: gd-pencil 5s var(--lift-ease) both;
+    }
+  }
+}
+
+@keyframes gd-show {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes gd-hide {
+  to { opacity: 0; }
+}
+@keyframes gd-click {
+  50% { transform: translate(-2px, -2px) scale(0.96); }
+}
+/* One five-second shot. Each 4% fade takes 200ms. */
+@keyframes gd-first-line {
+  0%, 6% { transform: none; opacity: 1; }
+  26% { transform: translateX(100%); opacity: 1; }
+  30%, 100% { transform: translateX(100%); opacity: 0; }
+}
+@keyframes gd-second-line {
+  0%, 32% { transform: none; }
+  52%, 100% { transform: translateX(100%); }
+}
+@keyframes gd-pencil {
+  0%, 28%, 62%, 100% { opacity: 0; }
+  32%, 58% { opacity: 1; }
+}

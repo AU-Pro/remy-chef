@@ -42,12 +42,14 @@ export function WorkspacePicker({
   label = "切换工作空间",
   className,
   includeAll,
+  size = "sm",
 }: {
   projects: Project[]
   value: string
   onValueChange: (id: string) => void
   label?: string
   className?: string
+  size?: "sm" | "default"
   includeAll?: boolean
 }) {
   const items = [
@@ -64,17 +66,16 @@ export function WorkspacePicker({
       }}
     >
       <SelectTrigger
-        size="sm"
+        size={size}
         aria-label={label}
         className={cn("min-w-0", className)}
       >
         <SelectValue />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className={includeAll ? "[--select-min-width:13rem]" : undefined}>
         <SelectGroup>
           {includeAll && <SelectItem value="all">全部项目</SelectItem>}
-          <SelectItem value="none">
-            <ProjectGlyph />
+          <SelectItem value="none" icon={<ProjectGlyph />}>
             无项目
           </SelectItem>
         </SelectGroup>
@@ -84,8 +85,7 @@ export function WorkspacePicker({
             <SelectGroup>
               <SelectLabel>项目</SelectLabel>
               {projects.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  <ProjectGlyph project={p} />
+                <SelectItem key={p.id} value={p.id} icon={<ProjectGlyph project={p} />}>
                   {p.name}
                 </SelectItem>
               ))}

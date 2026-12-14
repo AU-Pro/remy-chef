@@ -115,7 +115,8 @@ export function OptionSelect({
 type PromptField = {
   key: string
   label: string
-  value?: string
+  value?: string | null
+  swatches?: [value: string, label: string, color: string][]
   options?: Option[]
   long?: boolean
   optional?: boolean
@@ -158,7 +159,7 @@ export function PromptProvider({ children }: { children: ReactNode }) {
     setPrompt(active.current)
     closing.current = false
     if (next) {
-      update(Object.fromEntries((next.fields ?? []).map((f) => [f.key, f.value ?? f.options?.[0]?.[0] ?? ""])))
+      update(Object.fromEntries((next.fields ?? []).map((f) => [f.key, f.value ?? f.swatches?.[0]?.[0] ?? f.options?.[0]?.[0] ?? ""])))
       setOpen(true)
     }
   }
@@ -181,8 +182,22 @@ export function PromptProvider({ children }: { children: ReactNode }) {
   const set = (key: string, value: string) =>
     update((old) => ({ ...old, [key]: value }))
   const fields = prompt?.fields?.length ? (
-    <div className="flex flex-col gap-3">
-      {prompt.fields.map((f) => (
+    <div className="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain p-1">
+      {prompt.fields.map((f) => f.swatches ? (
+        <fieldset key={f.key} role="radiogroup" aria-label={f.label} className="flex items-center gap-3">
+          <legend className="mb-2 text-xs font-medium text-muted-foreground">{f.label}</legend>
+          {f.swatches.map(([value, label, color]) => (
+            <input key={value} name={f.key} type="radio" value={value} aria-label={label} title={label}
+              className="card-swatch" style={{ backgroundColor: color }} checked={values[f.key] === value}
+              onChange={() => set(f.key, value)} onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  e.currentTarget.form?.requestSubmit()
+                }
+              }} />
+          ))}
+        </fieldset>
+      ) : (
         <Field key={f.key} label={f.label}>
           {f.options ? (
             <OptionSelect
@@ -195,6 +210,7 @@ export function PromptProvider({ children }: { children: ReactNode }) {
             />
           ) : f.long ? (
             <Textarea
+              className="h-24 resize-none field-sizing-fixed"
               value={values[f.key] ?? ""}
               required={!f.optional}
               onChange={(e) => set(f.key, e.target.value)}
@@ -256,7 +272,7 @@ export function PromptProvider({ children }: { children: ReactNode }) {
             </DialogDescription>
           </DialogHeader>
           <form
-            className="flex flex-col gap-4"
+            className="flex min-h-0 flex-col gap-4"
             onSubmit={(e) => {
               e.preventDefault()
               if (valid) close(values)
@@ -317,7 +333,7 @@ export function Failure({
       <AlertTitle>暂时无法载入</AlertTitle>
       <AlertDescription className="flex flex-col items-start gap-2">
         {error.message}
-        <Button size="sm" variant="outline" onClick={retry}>
+        <Button type="button" size="sm" variant="outline" onClick={retry}>
           <RotateCw />
           重试
         </Button>
@@ -331,23 +347,32 @@ export function Blank({
   description,
   action,
   onClick,
+  actionClassName,
+  actionIcon = <Plus />,
   mascot = true,
+  media,
 }: {
   title: string
   description: string
   action?: string
   onClick?: () => void
+  media?: ReactNode
+  actionClassName?: string
+  actionIcon?: ReactNode
   mascot?: boolean
 }) {
   return (
     <Empty>
       <EmptyHeader>
-        {mascot && (
+        {media ? <EmptyMedia>{media}</EmptyMedia> : mascot && (
           <EmptyMedia>
             <img
-              src="/brand/remy-mascot.png"
+              src="/brand/remy-mascot-384.png"
+              srcSet="/brand/remy-mascot-384.png 1x, /brand/remy-mascot.png 2x"
+              className="rh-art object-contain"
+              aria-hidden="true" draggable={false}
               width="64"
-              height="64"
+              height="96"
               alt=""
             />
           </EmptyMedia>
@@ -357,14 +382,19 @@ export function Blank({
       </EmptyHeader>
       {action && onClick && (
         <EmptyContent>
-          <Button size="sm" onClick={onClick}>
-            <Plus />
+          <Button type="button" size="sm" className={actionClassName} onClick={onClick}>
+            {actionIcon}
             {action}
           </Button>
         </EmptyContent>
       )}
     </Empty>
   )
+}
+
+export function RemyAvatar({ size }: { size: number }) {
+  return <img src="/brand/remy-icon-64.png" srcSet="/brand/remy-icon-64.png 1x, /brand/remy-icon-128.png 2x"
+    width={size} height={size} className="rh-art object-contain" alt="" aria-hidden="true" draggable={false} />
 }
 
 /** Brand mark shown inside a panel header while that panel occupies the Dock's side. */
@@ -382,7 +412,7 @@ export function BrandButton({ onClick }: { onClick: () => void }) {
           />
         }
       >
-        <img src="/brand/remy-icon.png" alt="" width="20" height="20" />
+        <RemyAvatar size={24} />
       </TooltipTrigger>
       <TooltipContent>收起面板，显示 Remy 导航</TooltipContent>
     </Tooltip>

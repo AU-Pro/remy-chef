@@ -39,7 +39,7 @@ export function DialogShell({
         data-slot={slot + "-content"}
         data-size={size}
         className={cn(
-          "dialog-shell fixed top-1/2 left-1/2 z-50 grid -translate-x-1/2 -translate-y-1/2 gap-4 border p-4 text-sm text-popover-foreground outline-none data-closed:pointer-events-none",
+          "dialog-shell fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-hidden border p-4 text-sm text-popover-foreground outline-none data-closed:pointer-events-none",
           alert && "group/alert-dialog-content",
           className,
         )}

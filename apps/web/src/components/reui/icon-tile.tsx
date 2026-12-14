@@ -28,12 +28,13 @@ const iconTileVariants = cva(
   [
     "relative inline-flex shrink-0 items-center justify-center align-middle",
     "size-(--icon-tile-size) rounded-[var(--icon-tile-radius,min(var(--radius-md),calc(var(--icon-tile-size)/3)))]",
-    "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*=size-])]:size-(--icon-tile-icon-size)",
+    "[&_img]:size-(--icon-tile-icon-size) [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*=size-])]:size-(--icon-tile-icon-size)",
   ],
   {
     variants: {
       variant: {
         /** Plain bordered surface. The quiet default for list rows and toolbars. */
+        sticker: "border border-[rgb(35_25_23_/_0.12)] bg-[var(--rh-cream)]/70 dark:bg-[var(--rh-cream)]/8",
         outline: "border border-border bg-background dark:bg-input/32",
         /** Raised muted fill with a background-colored ring. Reads as a physical chip. */
         elevated:
@@ -60,6 +61,7 @@ const iconTileVariants = cva(
         ],
       },
       size: {
+        card: "[--icon-tile-size:--spacing(7)] [--icon-tile-icon-size:--spacing(5)]",
         xs: "[--icon-tile-size:--spacing(6)] [--icon-tile-icon-size:--spacing(3.5)] [--icon-tile-inset:--spacing(0.5)]",
         sm: "[--icon-tile-size:--spacing(8)] [--icon-tile-icon-size:--spacing(4)] [--icon-tile-inset:--spacing(0.5)]",
         default:

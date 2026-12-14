@@ -9,7 +9,7 @@ import { setup, snapshot, temp } from "./support"
 describe("2 · 迁移、索引、参数绑定与事务", () => {
   it("STRICT、CHECK、部分唯一索引与先派发后绑定", async (t) => {
     const { db, make, req } = setup(t)
-    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 3)
+    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 4)
     for (const table of db
       .prepare("PRAGMA table_list")
       .all()
@@ -99,17 +99,17 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     assert.deepEqual(snapshot(b), s)
     b.close()
   })
-  for (const version of [0, 1, 2]) it(`真实 v${version} 文件升级到 v3，可重复打开`, (t) => {
+  for (const version of [0, 1, 2, 3]) it(`真实 v${version} 文件升级到 v4，可重复打开`, (t) => {
     const dir = temp(), path = join(dir, "old.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
     const old = new DatabaseSync(path)
-    for (const migration of ["001", "002"].slice(0, version))
+    for (const migration of ["001", "002", "003"].slice(0, version))
       old.exec(readFileSync(new URL(`../apps/server/src/db/${migration}.sql`, import.meta.url), "utf8"))
     if (version) old.exec("INSERT INTO nodes(id,node_kind,title,x,y) VALUES('old','idea','迁移前',0,0)")
     old.close()
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path)
-      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 3)
+      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 4)
       if (version) {
         const row = db.prepare("SELECT * FROM nodes WHERE id='old'").get()!
         assert.equal(row.title, "迁移前")
@@ -143,7 +143,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     const after = new DatabaseSync(path)
     assert.equal(after.prepare("PRAGMA user_version").get()!.user_version, 0)
     assert.deepEqual(Object.keys(snapshot(after)), ["md_drafts"])
-    after.exec("PRAGMA user_version=4")
+    after.exec("PRAGMA user_version=5")
     after.close()
     assert.throws(() => openDatabase(path), /不支持此数据库版本/)
   })

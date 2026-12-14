@@ -1,8 +1,8 @@
-import { Columns3, LayoutTemplate, MoreHorizontal, Plus } from "lucide-react"
+import { Columns3, LayoutTemplate, MoreHorizontal } from "lucide-react"
+import { NewTaskIcon } from "@/components/scenes/rubber-hose-icons"
 import type { Board, Project } from "@remy/shared"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { OptionSelect } from "@/components/common"
-import { useWorkbench, type Track } from "@/app/workbench-state"
+import { useWorkbench } from "@/app/workbench-state"
 import { WorkspacePicker } from "@/features/dock/workspace-picker"
 import { requirementOptions } from "@/features/dock/frame-navigator"
 import { useProjectActions } from "@/features/dock/use-project-actions"
@@ -39,60 +39,35 @@ export function BoardToolbar({
   if (wb.boardFocus && !requirements.some((r) => r.id === wb.boardFocus))
     focusOptions.push([wb.boardFocus, "当前需求"])
   return (
-    <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+    <div className="pointer-events-auto flex min-w-0 items-center gap-2">
       <WorkspacePicker
         includeAll
         label="项目筛选"
         projects={wb.projects}
         value={wb.boardFilter}
         onValueChange={wb.setBoardFilter}
-        className="w-40"
+        className="w-[190px] max-w-[54%]"
       />
-      <ToggleGroup
-        aria-label="看板轨道"
-        variant="outline"
-        size="sm"
-        spacing={0}
-        value={[wb.boardTrack]}
-        onValueChange={(v) => {
-          if (v[0]) wb.setBoardTrack(v[0] as Track)
-        }}
-      >
-        <ToggleGroupItem value="global">全局模板</ToggleGroupItem>
-        <ToggleGroupItem value="project" disabled={!project}>
-          项目模板
-        </ToggleGroupItem>
-      </ToggleGroup>
-      <Separator orientation="vertical" className="my-auto h-4 max-sm:hidden" />
+      <Separator orientation="vertical" className="my-auto hidden h-4 @xl:block" />
       <OptionSelect
         label="按需求聚焦"
-        className="w-44"
+        className="min-w-0 flex-1 @xl:w-44 @xl:flex-none"
         value={wb.boardFocus ?? ALL}
         options={focusOptions}
         disabled={!data}
         onValueChange={(v) => wb.setBoardFocus(v === ALL ? null : v)}
       />
       <div className="ml-auto flex items-center gap-1">
-        <Button type="button" size="sm" onClick={createTask}>
-          <Plus />
-          新建 Task
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!canEdit}
-          onClick={addColumn}
-        >
-          <Columns3 />
-          新增泳道列
+        <Button type="button" size="default" aria-label="新建 Task" className="remy-key-btn" onClick={createTask}>
+          <NewTaskIcon />
+          <span className="hidden @xl:inline">新建 Task</span>
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
               <Button
                 type="button"
-                size="icon-sm"
+                size="icon"
                 variant="outline"
                 aria-label="看板模板操作"
               />
@@ -101,6 +76,10 @@ export function BoardToolbar({
             <MoreHorizontal />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuItem disabled={!canEdit} onClick={addColumn}>
+              <Columns3 aria-hidden />
+              新增泳道列
+            </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!project}
               onClick={() => project && toggleBoardMode(project)}

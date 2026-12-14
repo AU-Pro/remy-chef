@@ -1,7 +1,10 @@
+import type { WorkNode } from "@remy/shared"
+import { useOptionalWorkbench } from "@/app/workbench-state"
 import { act, write } from "@/lib/api"
 import { usePrompt } from "./common"
 
 export function useChildTask(id: string) {
+  const wb = useOptionalWorkbench()
   const ask = usePrompt()
   return () =>
     act(async () => {
@@ -13,6 +16,9 @@ export function useChildTask(id: string) {
         ],
         submit: "创建 Task",
       })
-      if (v) await write("/requirements/" + id + "/tasks", "POST", v)
+      if (v) {
+        const node = await write<WorkNode>("/requirements/" + id + "/tasks", "POST", v)
+        wb?.nodesCreated([node])
+      }
     })
 }

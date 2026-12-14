@@ -1,7 +1,7 @@
 {
   "name": "remy-chef",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.8.0",
   "packageManager": "pnpm@11.9.0",
   "engines": {
     "node": "22.22.0"
@@ -9,6 +9,8 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @remy/web --filter @remy/server dev",
     "start": "node --disable-warning=ExperimentalWarning apps/server/dist/index.mjs",
+    "remy": "node --disable-warning=ExperimentalWarning --import tsx apps/server/src/agent.ts",
+    "backup": "node --disable-warning=ExperimentalWarning --import tsx apps/server/src/backup.ts",
     "typecheck": "pnpm -r typecheck",
     "test": "tsx --tsconfig apps/web/tsconfig.json --test tests/*.test.ts tests/*.test.tsx",
     "build": "pnpm typecheck && pnpm --filter @remy/web build && pnpm --filter @remy/server build"

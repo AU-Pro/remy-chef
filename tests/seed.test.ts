@@ -6,6 +6,8 @@ import { applySeed, initializeSeed, preview } from "../apps/server/src/db/seed"
 import { openDatabase, withTransaction, type DB } from "../apps/server/src/db"
 import { Canvas, MdDraft, splitDraft } from "../packages/shared/src"
 import { setup, snapshot, temp } from "./support"
+import { recordReminder, scanCryo, suggestMerge } from "../apps/server/src/domain/cryo"
+import { context } from "../apps/server/src/domain/model"
 
 // Capture exact fixture identities from the pristine test database, before adding user data.
 function fixtureCounter(db: DB) {
@@ -23,6 +25,55 @@ function fixtureCounter(db: DB) {
 }
 
 describe("7 · 示例预览、清空、重载与故障恢复", () => {
+  for (const sampleFirst of [false, true]) {
+    it(`人工提交的合并建议保留全部引用，示例排在第${sampleFirst ? 1 : 2}位`, async (t) => {
+      const { db, req, make } = setup(t, true)
+      const real = await make("idea", "一条真实的工作记录", "seed_project_1")
+      const sample = "seed_node_1"
+      const nodeIds = sampleFirst ? [sample, real.id] : [real.id, sample]
+      const agent = context(db, { actorKind: "agent", actorId: "test", source: "remy-agent" })
+      const suggestion = withTransaction(db, () =>
+        suggestMerge(agent, { nodeIds, summary: "一起整理" }),
+      )
+      for (const operation of ["clear", "reload"]) {
+        await req("POST", "/seed/" + operation)
+        assert.deepEqual((await req("GET", "/cryo")).suggestions, [suggestion])
+        assert.equal((await req("GET", "/nodes/" + sample)).node.status, "open")
+        assert.equal((await req("GET", "/nodes/" + real.id)).node.status, "open")
+      }
+    })
+  }
+
+  it("冷冻巡检不阻止清空示例，示例重载后也不会继承旧提醒", async (t) => {
+    const { db, req } = setup(t, true)
+    const original = preview(db)
+    db.exec("UPDATE nodes SET last_progress_at = '2020-01-01T00:00:00.000Z'")
+    assert.ok(scanCryo(db).reminders > 0)
+    assert.deepEqual(preview(db), original)
+    await req("POST", "/seed/clear")
+    assert.equal(db.prepare("SELECT count(*) n FROM nodes").get()!.n, 0)
+    assert.equal(db.prepare("SELECT count(*) n FROM activity_events").get()!.n, 0)
+    assert.deepEqual(await req("GET", "/projects"), [])
+    await req("POST", "/seed/reload")
+    assert.equal((await req("GET", "/cryo")).nodes.some((n: { reminder: string }) => n.reminder), false)
+  })
+
+  it("清空示例只移除相关自动建议，保留真实提醒与用户主动引用的示例", async (t) => {
+    const { db, req, make } = setup(t, true)
+    const real = await make("proposal", "从读者评论里找选题", "seed_project_1")
+    db.exec("UPDATE nodes SET last_progress_at='2020-01-01T00:00:00.000Z'")
+    scanCryo(db)
+    assert.ok((await req("GET", "/cryo")).suggestions.length)
+    const agent = context(db, { actorKind: "agent", actorId: "test", source: "remy-agent" })
+    recordReminder(agent, { nodeId: "seed_node_2", summary: "请保留此提案" })
+    await req("POST", "/seed/clear")
+    const cryo = await req("GET", "/cryo")
+    const reminder = (id: string) => cryo.nodes.find((n: { id: string }) => n.id === id)?.reminder
+    assert.ok(reminder(real.id))
+    assert.equal(reminder("seed_node_2"), "请保留此提案")
+    assert.equal(db.prepare("SELECT count(*) n FROM activity_events WHERE type='cryo.merge_suggested'").get()!.n, 0)
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+  })
   it("示例框互不重叠，成员位置正确，示例草稿可按标题或清单拆分", async (t) => {
     const { req } = setup(t, true)
     const [ugc, koc] = await req("GET", "/projects")
@@ -35,17 +86,17 @@ describe("7 · 示例预览、清空、重载与故障恢复", () => {
     const { frames, nodes } = Canvas.parse(await req("GET", "/canvas?space=" + ugc.id))
     const proposals = frames.find((f) => f.title === "选题与提案")!
     const execution = frames.find((f) => f.title === "本周执行")!
-    assert.deepEqual([proposals.x, proposals.y, proposals.width, proposals.height], [24, 40, 580, 470])
-    assert.deepEqual([execution.x, execution.y, execution.width, execution.height, execution.styleVariant], [660, 40, 640, 532, "ghost"])
+    assert.deepEqual([proposals.x, proposals.y, proposals.width, proposals.height], [24, 40, 692, 470])
+    assert.deepEqual([execution.x, execution.y, execution.width, execution.height, execution.styleVariant], [772, 40, 720, 532, "ghost"])
     const positions = (selected: typeof nodes) => selected
       .sort((a, b) => a.y - b.y || a.x - b.x)
       .map(({ nodeKind, x, y }) => [nodeKind, x, y])
-    assert.deepEqual(positions(nodes.filter((n) => n.nodeKind === "proposal")), [
-      ["proposal", 64, 120], ["proposal", 340, 120],
-      ["proposal", 64, 330], ["proposal", 340, 330],
+    assert.deepEqual(positions(nodes.filter((n) => n.canvasFrameId === proposals.id)), [
+      ["proposal", 48, 120], ["proposal", 384, 120],
+      ["proposal", 48, 330], ["proposal", 384, 330],
     ])
     assert.deepEqual(positions(nodes.filter((n) => n.canvasFrameId === execution.id)), [
-      ["requirement", 700, 225], ["task", 1010, 225], ["task", 1010, 395],
+      ["requirement", 804, 225], ["task", 1152, 225], ["task", 1152, 395],
     ])
     const draft = MdDraft.parse(await req("GET", "/drafts/seed_draft_1"))
     assert.equal(draft.title, "下周选题脑暴 · 读者痛点")
@@ -53,6 +104,51 @@ describe("7 · 示例预览、清空、重载与故障恢复", () => {
     assert.match(draft.bodyMd, /^# 下周选题脑暴\n/)
     assert.equal(splitDraft(draft.bodyMd, "headings").length, 3)
     assert.equal(splitDraft(draft.bodyMd, "checklist").length, 2)
+  })
+  for (const customized of [false, true]) {
+    it(`已初始化的旧示例库升级布局，${customized ? "保留手调过的卡片和框" : "默认坐标与全新示例一致"}，重启幂等`, (t) => {
+      const { db } = setup(t, true)
+      const cards = () => db.prepare("SELECT id,x,y,layout_revision FROM nodes ORDER BY rowid").all()
+      const frames = () => db.prepare("SELECT id,x,y,width,height,layout_revision FROM canvas_frames ORDER BY rowid").all()
+      const expectedCards = cards()
+      const expectedFrames = frames()
+      const legacyX = [64, 340, 64, 340, 700, 1010, 1010, 100, 420, 120, 445]
+      for (const [i, x] of legacyX.entries()) {
+        db.prepare("UPDATE nodes SET x=? WHERE id=?").run(x, expectedCards[i].id)
+        if (x !== expectedCards[i].x) expectedCards[i].layout_revision = 2
+      }
+      db.exec(`UPDATE canvas_frames SET width=580 WHERE id='seed_frame_1';
+        UPDATE canvas_frames SET x=660,width=640 WHERE id='seed_frame_2'`)
+      for (const frame of expectedFrames) frame.layout_revision = 2
+      if (customized) {
+        db.exec(`UPDATE nodes SET y=135 WHERE id='seed_node_1';
+          UPDATE nodes SET layout_revision=3 WHERE id='seed_node_2';
+          UPDATE canvas_frames SET height=480 WHERE id='seed_frame_1';
+          UPDATE canvas_frames SET layout_revision=4 WHERE id='seed_frame_2'`)
+        expectedCards.splice(0, 2, ...cards().slice(0, 2))
+        expectedFrames.splice(0, 2, ...frames())
+      }
+      for (let restart = 0; restart < 2; restart++) {
+        initializeSeed(db)
+        assert.deepEqual(cards(), expectedCards)
+        assert.deepEqual(frames(), expectedFrames)
+      }
+    })
+  }
+  it("旧示例升级目标位置已被手调卡占用时跳过移动，避免引入重叠", (t) => {
+    const { db, req } = setup(t, true)
+    db.prepare("UPDATE nodes SET x=420, layout_revision=1 WHERE id='seed_node_9'").run()
+    return req("POST", "/nodes", {
+      nodeKind: "note",
+      projectId: "seed_project_2",
+      title: "同行手调卡",
+      x: 750,
+      y: 190,
+    }, 201).then(() => {
+      initializeSeed(db)
+      const row = db.prepare("SELECT x, layout_revision FROM nodes WHERE id='seed_node_9'").get() as { x: number; layout_revision: number }
+      assert.deepEqual({ ...row }, { x: 420, layout_revision: 1 })
+    })
   })
   for (const samplePatch of [
     { bodyMd: "用户编辑过的正文", expectedRevision: 1 },

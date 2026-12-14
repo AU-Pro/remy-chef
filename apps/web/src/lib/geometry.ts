@@ -1,4 +1,5 @@
-import type { Frame, WorkNode } from "@remy/shared"
+import { CARD_WIDTH, type Frame, type WorkNode } from "@remy/shared"
+export const CARD = { width: CARD_WIDTH, height: 120 } as const
 export type Point = { x: number; y: number }
 export function hitFrame(frames: Frame[], center: Point) {
   return (

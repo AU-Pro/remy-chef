@@ -1,0 +1,131 @@
+@import "./header-scene.css";
+
+.corner-scene {
+  display: block;
+  pointer-events: none;
+}
+
+.corner-scene > svg {
+  display: block;
+  height: auto;
+}
+
+/* Each short story shares one clock. Scene pauses all descendants together. */
+.corner-scene :where(g[class], path[class], rect[class], ellipse[class]) {
+  animation: var(--corner-cycle) infinite;
+}
+
+.corner-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-name: corner-blink;
+}
+
+@keyframes corner-blink {
+  0%, 47%, 51%, 100% { transform: none; }
+  49% { transform: scaleY(.07); }
+}
+
+.corner-scene[data-corner="cryo"] { --corner-cycle: 4.8s; }
+.corner-fridge { transform-origin: 67px 84px; animation-name: corner-fridge; }
+.corner-catch { transform-origin: 107px 57px; animation-name: corner-catch; }
+.corner-ice-gaze { transform: translate(1.5px, 1.2px); animation-name: corner-ice-gaze; }
+.corner-cube { transform-origin: 165px 107px; animation-name: corner-cube; }
+.corner-cube-shadow { transform-origin: 166px 104px; animation-name: corner-cube-shadow; }
+.corner-cube-eyes { transform-box: fill-box; transform-origin: center; animation-name: corner-cube-eyes; }
+.corner-frost { animation-name: corner-frost; }
+
+@keyframes corner-fridge {
+  0%, 16%, 64%, 100% { transform: none; }
+  25% { transform: rotate(3deg); }
+  40% { transform: rotate(-3deg); }
+  53% { transform: rotate(1deg); }
+}
+
+@keyframes corner-catch {
+  0%, 15%, 66%, 100% { transform: rotate(11deg); }
+  28% { transform: rotate(1deg); }
+  40% { transform: translate(-2px, -2px) rotate(-8deg); }
+  52% { transform: rotate(5deg); }
+}
+
+@keyframes corner-ice-gaze {
+  0%, 23%, 54%, 100% { transform: translate(1.5px, 1.2px); }
+  36%, 43% { transform: translate(1.5px, -1.8px); }
+}
+
+@keyframes corner-cube {
+  0%, 21%, 60%, 100% { transform: none; }
+  27% { transform: scale(1.09, .82); }
+  30% { transform: scale(.98, 1.04); animation-timing-function: cubic-bezier(.333, .667, .667, 1); }
+  40% { transform: translate(-4px, -36px) rotate(6deg); animation-timing-function: cubic-bezier(.333, 0, .667, .333); }
+  51% { transform: scale(.98, 1.04); }
+  54% { transform: scale(1.1, .83); }
+}
+
+@keyframes corner-cube-shadow {
+  0%, 28%, 52%, 100% { transform: none; opacity: .45; }
+  40% { transform: scaleX(.56); opacity: .2; }
+}
+
+@keyframes corner-cube-eyes {
+  0%, 37%, 45%, 100% { transform: none; }
+  39%, 42% { transform: scaleY(.18); }
+}
+
+@keyframes corner-frost {
+  0%, 34%, 60%, 100% { transform: translateY(6px); opacity: 0; }
+  39%, 45% { transform: none; opacity: 1; }
+}
+
+.corner-scene[data-corner="scratchpad"] { --corner-cycle: 5.2s; }
+.corner-pencil { animation-name: corner-pencil; }
+.corner-kick { transform-origin: 128px 68px; animation-name: corner-kick; }
+.corner-thumbs { transform-origin: 17px -50px; animation-name: corner-thumbs; }
+.corner-scribble { animation-name: corner-scribble; }
+.corner-sketch-gaze { transform: translate(-1px, 1px); animation-name: corner-sketch-gaze; }
+.corner-pencil-sparks { animation-name: corner-pencil-sparks; }
+
+@keyframes corner-pencil {
+  0%, 8%, 47%, 100% { transform: none; }
+  16% { transform: translate(-12px, -8px) rotate(9deg); }
+  23% { transform: translate(-29px, -3px) rotate(19deg); }
+  28% { transform: translate(-21px, -10px) rotate(12deg); }
+  32% { transform: translate(-20px, -4px) rotate(10deg); }
+  37% { transform: translate(-11px, -4px) rotate(8deg); }
+  42% { transform: translate(-4px, -7px) rotate(5deg); }
+  56%, 73% { transform: translate(2px, -4px) rotate(4deg); }
+}
+
+@keyframes corner-scribble {
+  0%, 8%, 47%, 100% { transform: none; }
+  17%, 23% { transform: translateX(-33px); }
+  28% { transform: translateX(-23px); }
+  32% { transform: translateX(-22px); }
+  37% { transform: translateX(-13px); }
+  42% { transform: translateX(-6px); }
+}
+
+@keyframes corner-kick {
+  0%, 12%, 50%, 85%, 100% { transform: none; }
+  23% { transform: translate(-12px, -6px) rotate(9deg); }
+  35% { transform: translate(-6px, -3px) rotate(2deg); }
+  65% { transform: rotate(-12deg); }
+}
+
+@keyframes corner-thumbs {
+  0%, 8%, 47%, 76%, 100% { transform: none; }
+  23% { transform: rotate(-21deg); }
+  36% { transform: rotate(-8deg); }
+  57%, 68% { transform: rotate(-10deg); }
+}
+
+@keyframes corner-sketch-gaze {
+  0%, 48%, 80%, 100% { transform: translate(-1px, 1px); }
+  53%, 73% { transform: translate(1px, -1px); }
+}
+
+@keyframes corner-pencil-sparks {
+  0%, 48%, 84%, 100% { transform: translateY(4px); opacity: 0; }
+  56%, 69% { transform: none; opacity: 1; }
+}

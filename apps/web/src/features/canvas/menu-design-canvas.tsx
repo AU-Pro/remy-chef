@@ -1,13 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { toast } from "sonner"
+import { LayoutGrid } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { arrangeCanvas } from "@/lib/arrange"
+import { publishCanvasSelection } from "@/lib/canvas-selection"
+import { historyState, trackWrite, useHistoryState } from "@/lib/history"
+import { useCanvas, canvasPath, beginLayoutSave } from "@/lib/use-canvas"
+import { CanvasInspector } from "./canvas-inspector"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   Background,
   BackgroundVariant,
+  getViewportForBounds,
   MarkerType,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
   useReactFlow,
+  useStore,
+  useNodesInitialized,
   type Edge as FlowEdge,
   type Viewport,
 } from "@xyflow/react"
@@ -16,19 +27,18 @@ import {
   kindNames,
   type Canvas,
   type Edge,
-  type Frame as FrameData,
   type LayoutPatch,
   type NodeKind,
   type WorkNode,
 } from "@remy/shared"
-import { act, useResource, write } from "@/lib/api"
+import { act, api, ApiFailure, client, write } from "@/lib/api"
 import { Blank, Failure, Loading, usePrompt } from "@/components/common"
 import { reveal } from "@/app/motion"
 import {
   coveredInsets,
   useNarrow,
   useWorkbench,
-  type CanvasFocus,
+  type CanvasFocus, type NodeLink,
 } from "@/app/workbench-state"
 import {
   CARD,
@@ -37,20 +47,27 @@ import {
   type CanvasActions,
   type TileNode,
 } from "./flow-node-card"
-import { CanvasFrameNode, type FrameGeometry, type FrameNode } from "./canvas-frame-node"
+import { CanvasFrameNode, type FrameNode } from "./canvas-frame-node"
 import { CreationBar } from "./creation-bar"
+import { MergePreview, canMerge } from "./merge-preview"
 import { SelectionBar, type EvolutionOp } from "./selection-bar"
 import { CanvasControls } from "./canvas-controls"
+import { useMotionAllowed } from "@/components/scenes/scene"
+import { CanvasEffects, RecipeRemy, type Burst } from "./canvas-effects"
+import { KitchenEdge, edgeFlows, isExecuting } from "./kitchen-edge"
 import { useCanvasGestures } from "./use-canvas-gestures"
 
 type Item = TileNode | FrameNode
 const nodeTypes = { tile: FlowNodeCard, frame: CanvasFrameNode }
+const layoutWrites = new Map<string, Promise<Canvas>>()
+const edgeTypes = { kitchen: KitchenEdge }
 const defaultZoom = 0.9
 const px = (n: number) => `${Math.round(n)}px` as const
 
-export function MenuDesignCanvas() {
-  const { space } = useWorkbench()
-  const q = useResource<Canvas>("/canvas?space=" + encodeURIComponent(space))
+type SurfaceProps = { inspector: NodeLink | null; drawerOpen: boolean; onCrowded: (id: string | null) => void }
+export function MenuDesignCanvas(props: SurfaceProps) {
+  const { space, view } = useWorkbench()
+  const q = useCanvas(space, { enabled: view === "canvas" })
   return q.error ? (
     <div className="grid h-full place-items-center p-6">
       <div className="w-full max-w-md">
@@ -63,7 +80,7 @@ export function MenuDesignCanvas() {
     </div>
   ) : (
     <ReactFlowProvider>
-      <Surface data={q.data} />
+      <Surface data={q.data} {...props} />
     </ReactFlowProvider>
   )
 }
@@ -85,64 +102,216 @@ function edgeStyle(e: Edge): Partial<FlowEdge> {
 }
 
 const topicKinds: NodeKind[] = ["idea", "proposal"]
-function resolveFocus(f: CanvasFocus, data: Canvas) {
-  if (f.ids) return f.ids
-  return data.nodes
+export function resolveFocus(f: CanvasFocus, data: Canvas, mounted: ReadonlySet<string>) {
+  const available = new Set([...data.frames, ...data.nodes].map((item) => item.id))
+  const ids = f.ids ?? data.nodes
     .filter((n) =>
       f.kind === "topic"
         ? topicKinds.includes(n.nodeKind)
         : n.nodeKind === "requirement",
     )
     .map((n) => n.id)
+  return ids.every((id) => available.has(id) && mounted.has(id)) ? ids : null
 }
 
-function Surface({ data }: { data: Canvas }) {
+function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & SurfaceProps) {
   const wb = useWorkbench()
   const narrow = useNarrow()
   const { space } = wb
   const ask = usePrompt()
   const reduced = useReducedMotion()
   const flow = useReactFlow<Item>()
+  const width = useStore((s) => s.width)
+  const height = useStore((s) => s.height)
+  const zoomAllowsFx = useStore((s) => s.transform[2] >= 0.6)
+  const measured = useNodesInitialized()
+  const [moving, setMoving] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  // fitView also triggers onMoveStart and a delayed onMoveEnd. It isn't a drag.
+  const paneGesture = useStore((s) => s.userSelectionActive || s.paneDragging)
+  const connecting = useStore((s) => s.connection.inProgress || s.connectionClickStartHandle !== null)
+  const motionAllowed = useMotionAllowed()
+  const fxEnabled = zoomAllowsFx && motionAllowed && !moving && !dragging && !connecting
+  const epoch = useRef(0)
+  const burstId = useRef(0)
+  const [plopping, setPlopping] = useState(() => new Set<string>())
+  const [bursts, setBursts] = useState<Burst[]>([])
+  const [edgeSelection, setEdgeSelection] = useState(() => new Set<string>())
+  const executing = useMemo(() => new Set(data.nodes.filter(isExecuting).map((n) => n.id)), [data.nodes])
+  useLayoutEffect(() => {
+    if (!fxEnabled) {
+      epoch.current++
+      setBursts([])
+      setPlopping(new Set())
+    }
+  }, [fxEnabled])
   const [hand, setHand] = useState(false)
   const [items, setItems] = useState<Item[]>([])
-  const [selection, setSelection] = useState<string[]>([])
+  const selection = useMemo(() => new Set(items.filter((item) => item.selected).map((item) => item.id)), [items])
+  const [titleRequest, setTitleRequest] = useState<{ id: string; seq: number } | null>(null)
   const surface = useRef<HTMLDivElement>(null)
   const [resetLayout, resetPreview] = useState(0)
-  const selected = data.nodes.filter((n) => selection.includes(n.id))
-  const selectedFrame = data.frames.find((f) => selection.includes(f.id))
+  useLayoutEffect(() => {
+    if (!wb.arrivals.length) return
+    const ready = new Set(items.map((item) => item.id))
+    const ids = wb.arrivals.filter((id) => ready.has(id))
+    if (!ids.length) return
+    if (fxEnabled) setPlopping((old) => new Set([...old, ...ids]))
+    wb.consumeArrivals(ids)
+  }, [wb.arrivals, wb.consumeArrivals, items, fxEnabled])
+  const burst = (kind: Burst["kind"], point: { x: number; y: number }, token: number) => {
+    if (surface.current?.dataset.fxEnabled !== "true" || token !== epoch.current) return
+    const rect = surface.current.getBoundingClientRect()
+    const effect = { id: ++burstId.current, kind, x: point.x - rect.x, y: point.y - rect.y }
+    setBursts((old) => [...old, effect])
+  }
+  const selected = data.nodes.filter((n) => selection.has(n.id))
+  const selectedFrames = data.frames.filter((f) => selection.has(f.id))
+  const onlyFrame = !selected.length && selectedFrames.length === 1 ? selectedFrames[0] : null
+  useLayoutEffect(() => {
+    if (wb.view === "canvas") {
+      publishCanvasSelection([...data.nodes, ...data.frames].filter((n) => selection.has(n.id)).map((n) => n.id))
+    }
+  }, [selection, data, wb.view])
+  useLayoutEffect(() => () => { publishCanvasSelection([]) }, [space, wb.view])
+
+  const selectOnly = useCallback((ids: string[]) => {
+    const next = new Set(ids)
+    setItems((old) => old.map((item) => ({ ...item, selected: next.has(item.id) })))
+    setEdgeSelection(new Set())
+  }, [])
   const pid = space === "none" ? null : space
 
-  const layout = useCallback(
-    (v: Omit<LayoutPatch, "space">) =>
-      act(async () => {
-        try {
-          await write("/canvas/layout", "PATCH", { space, ...v })
-        } catch (e) {
-          resetPreview((k) => k + 1)
-          throw e
+  const generation = useRef(0)
+  const undoId = useHistoryState(space)?.undo?.id
+  const arrangeId = useRef<string | undefined>(undefined)
+  const undoRevisions = useRef<Map<string, number> | null>(null)
+  const undoToast = useRef<string | number | undefined>(undefined)
+  const busy = useRef(false)
+  const pending = useRef(new Set<Promise<Canvas>>()).current
+  const invalidateUndo = useCallback(() => {
+    generation.current++
+    arrangeId.current = undefined
+    undoRevisions.current = null
+    if (undoToast.current !== undefined) toast.dismiss(undoToast.current)
+    undoToast.current = undefined
+  }, [])
+  useLayoutEffect(() => invalidateUndo, [invalidateUndo, space, wb.view, wb.historyScope])
+  useEffect(() => {
+    const undo = undoRevisions.current
+    if (!undo) return
+    if (arrangeId.current !== undoId) return invalidateUndo()
+    const revisions = new Map([...data.nodes, ...data.frames].map((item) => [item.id, item.layoutRevision]))
+    if ([...undo].some(([id, revision]) => revisions.get(id) !== revision)) invalidateUndo()
+  }, [data, invalidateUndo, undoId])
+  const ownRevisions = useRef(new Map<string, { from: number; to: number }>())
+  const commitLayout = useCallback((
+    patch: Omit<LayoutPatch, "space">,
+    ticket?: number,
+  ) => {
+    const key = [canvasPath(space)]
+    const latest = () => layoutWrites.get(space) === save
+    const rebase = <T extends { id: string; expectedLayoutRevision: number }>(item: T) => {
+      const own = ownRevisions.current.get(item.id)
+      if (ticket === undefined && own && item.expectedLayoutRevision >= own.from && item.expectedLayoutRevision < own.to)
+        return { ...item, expectedLayoutRevision: own.to }
+      return item
+    }
+    const run = async () => {
+      await client.cancelQueries({ queryKey: key, exact: true })
+      const nodes = patch.nodes.map(rebase)
+      const frames = patch.frames.map(rebase)
+      const before = client.getQueryData(key)
+      const applySnapshot = beginLayoutSave(space)
+      const needsSnapshot = () =>
+        (ticket !== undefined && generation.current !== ticket) || client.getQueryData(key) !== before
+      let saved: Canvas
+      try {
+        saved = await api<Canvas>("/canvas/layout", "PATCH", { space, nodes, frames }, {
+          scope: space,
+          onHistory: (state) => {
+            if (ticket === generation.current) arrangeId.current = state.undo?.id
+          },
+        })
+      } catch (error) {
+        if (latest()) {
+          try {
+            const snapshot = error instanceof ApiFailure && error.code === "revision_conflict" && !needsSnapshot()
+              ? error.details as Canvas : await api<Canvas>(key[0])
+            if (latest()) applySnapshot(snapshot)
+          } finally {
+            if (latest()) resetPreview((k) => k + 1)
+          }
         }
-      }),
-    [space],
-  )
-  const resize = useCallback(
-    (f: FrameData, g: FrameGeometry) =>
-      void layout({
-        frames: [{ id: f.id, ...g, expectedLayoutRevision: f.layoutRevision }],
-        nodes: [],
-      }),
-    [layout],
-  )
-
+        throw error
+      }
+      for (const item of [...nodes, ...frames]) {
+        const own = ownRevisions.current.get(item.id)
+        const from = own?.to === item.expectedLayoutRevision ? own.from : item.expectedLayoutRevision
+        ownRevisions.current.set(item.id, { from, to: item.expectedLayoutRevision + 1 })
+      }
+      if (latest()) {
+        await client.cancelQueries({ queryKey: key, exact: true })
+        // A superseded arrange may have landed before another writer moved the same cards.
+        const snapshot = needsSnapshot() ? await api<Canvas>(key[0]) : saved
+        if (latest()) applySnapshot(snapshot)
+      }
+      return saved
+    }
+    const previous = layoutWrites.get(space)
+    const save: Promise<Canvas> = (previous ?? Promise.resolve()).then(run, run).finally(() => {
+      if (latest()) layoutWrites.delete(space)
+    })
+    layoutWrites.set(space, save)
+    return trackWrite(space, save)
+  }, [space])
+  const layout = useCallback(async (patch: Omit<LayoutPatch, "space">) => {
+    invalidateUndo()
+    const save = commitLayout(patch)
+    pending.add(save)
+    try {
+      await save
+      return true
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "布局保存失败")
+      return false
+    } finally {
+      pending.delete(save)
+    }
+  }, [commitLayout, invalidateUndo, pending])
+  const gesturePositions = useRef(new Map<string, { x: number; y: number }>())
+  const restored = useRef(wb.historyRevision)
+  useLayoutEffect(() => {
+    if (restored.current === wb.historyRevision) return
+    restored.current = wb.historyRevision
+    invalidateUndo()
+    ownRevisions.current.clear()
+    gesturePositions.current.clear()
+    selectOnly([])
+    setTitleRequest(null)
+    resetPreview((k) => k + 1)
+  }, [wb.historyRevision, invalidateUndo, selectOnly])
+  const gestures = useCanvasGestures<Item>({
+    data, flow, setItems, layout, pending, resetLayout, invalidateUndo, gesturePositions,
+    flushNudges: wb.flushNudges,
+    onSelect: () => cancelFocus(),
+  })
+  const { resize, inFlightFrames } = gestures
   useEffect(() => {
     setItems((old) => {
-      const kept = new Set(old.filter((i) => i.selected).map((i) => i.id))
+      const previous = new Map(old.map((i) => [i.id, i]))
+      const memberCounts = new Map<string, number>()
+      for (const { canvasFrameId } of data.nodes) {
+        if (canvasFrameId) memberCounts.set(canvasFrameId, (memberCounts.get(canvasFrameId) ?? 0) + 1)
+      }
       const top = Math.max(0, ...data.frames.map((f) => f.zIndex)) + 1
       return [
-        ...data.frames.map(
-          (f): FrameNode => ({
+        ...data.frames.map((frame): FrameNode => {
+          const f = { ...frame, ...inFlightFrames.current.get(frame.id) }
+          return {
             id: f.id,
             type: "frame",
-            position: { x: f.x, y: f.y },
+            position: gesturePositions.current.get(f.id) ?? { x: f.x, y: f.y },
             width: f.width,
             height: f.height,
             style: { width: f.width, height: f.height, pointerEvents: "none" },
@@ -150,39 +319,69 @@ function Surface({ data }: { data: Canvas }) {
             dragHandle: ".frame-handle",
             data: {
               frame: f,
-              members: data.nodes.filter((n) => n.canvasFrameId === f.id)
-                .length,
-              resize,
+              members: memberCounts.get(f.id) ?? 0,
+              resize, resizeStart: invalidateUndo,
             },
-            selected: kept.has(f.id),
-          }),
-        ),
+            selected: previous.get(f.id)?.selected,
+          }
+        }),
         ...data.nodes.map(
           (n): TileNode => ({
             id: n.id,
             type: "tile",
-            position: { x: n.x, y: n.y },
+            position: gesturePositions.current.get(n.id) ?? { x: n.x, y: n.y },
             style: { width: CARD.width },
             zIndex: top,
-            data: { n, progress: data.progress[n.id] },
-            selected: kept.has(n.id),
+            data: { n, progress: data.progress[n.id], executing: executing.has(n.id) },
+            measured: previous.get(n.id)?.measured,
+            selected: previous.get(n.id)?.selected,
           }),
         ),
       ]
     })
-  }, [data, resize, resetLayout])
+  }, [data, resize, inFlightFrames, resetLayout, executing, invalidateUndo])
 
+  const side = coveredInsets(wb, narrow, width || window.innerWidth, drawerOpen)
   const focused = useRef<number | null>(null)
+  const applied = useRef<number | null>(null)
+  const cancelFocus = () => {
+    if (wb.focus && wb.focus.space === space && focused.current !== wb.focus.seq) {
+      focused.current = wb.focus.seq
+      wb.finishCanvasFocus(wb.focus.seq)
+    }
+  }
   useEffect(() => {
     const f = wb.focus
-    if (!f || focused.current === f.seq || !items.length) return
-    const ids = resolveFocus(f, data).filter((id) =>
-      items.some((i) => i.id === id),
-    )
-    if (f.ids && !ids.length) return
+    if (wb.view !== "canvas" || !f || f.space !== space || focused.current === f.seq) return
+    const ids = resolveFocus(f, data, new Set(items.map((item) => item.id)))
+    if (!ids) return
+    if (!ids.length) {
+      wb.finishCanvasFocus(f.seq)
+      return
+    }
+    if (f.select && applied.current !== f.seq) {
+      applied.current = f.seq
+      selectOnly(ids)
+    }
+    if (!measured || width <= side.left + side.right + 48 || height <= wb.headerHeight + 96) return
+    if (ids.some((id) => {
+      const size = flow.getInternalNode(id)?.measured
+      return !size?.width || !size.height
+    })) return
     focused.current = f.seq
-    if (!ids.length) return
-    const side = coveredInsets(wb, narrow)
+    wb.finishCanvasFocus(f.seq)
+    const transfer = ids.length === 1 ? wb.transfer.forTask("canvas", ids[0]) : null
+    const duration = reduced || transfer ? 0 : 300
+    if (f.mergePreview) {
+      const bounds = flow.getNodesBounds(ids)
+      const preview = { ...bounds, width: bounds.width + CARD.width + 32, height: bounds.height + 80 }
+      const viewport = getViewportForBounds(preview, width, height, 0.15, 1, {
+        top: px(wb.headerHeight), bottom: px(narrow ? 176 : 136),
+        left: px(side.left + 24), right: px(side.right + 24),
+      })
+      void flow.setViewport(viewport, { duration })
+      return
+    }
     void flow.fitView({
       nodes: ids.map((id) => ({ id })),
       maxZoom: ids.length > 1 ? 1 : 1.1,
@@ -192,10 +391,9 @@ function Surface({ data }: { data: Canvas }) {
         left: px(side.left + 24),
         right: px(side.right + 24),
       },
-      duration: reduced ? 0 : 300,
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wb.focus, items, data, flow, reduced])
+      duration,
+    }).then(() => transfer?.ready())
+  }, [space, wb.view, wb.transfer, wb.focus, wb.finishCanvasFocus, wb.headerHeight, selectOnly, items, measured, width, height, side.left, side.right, data, flow, reduced, narrow])
 
   const initialViewport = useMemo(() => {
     try {
@@ -206,8 +404,32 @@ function Surface({ data }: { data: Canvas }) {
       return null
     }
   }, [space])
-  const side = coveredInsets(wb, narrow)
+  function rememberViewport(viewport: Viewport) {
+    localStorage.setItem("remy.viewport." + space, JSON.stringify(viewport))
+  }
+  async function fitCanvas() {
+    await flow.fitView({ padding: fitPadding, maxZoom: 1.1 })
+    // Programmatic fits do not emit the gesture's onMoveEnd event.
+    rememberViewport(flow.getViewport())
+  }
+  const [fitOnOpen] = useState(() => !initialViewport && !wb.focus)
   const fitPadding = { top: px(wb.headerHeight), bottom: px(96), left: px(side.left + 24), right: px(side.right + 24) }
+  // React Flow copies a changed prop over the options of any queued, targeted fit.
+  const [initialFitOptions] = useState(() => {
+    // For a dense workspace, start with one readable group. The fit control
+    // still zooms out to the full map and a saved viewport always wins.
+    const first = data.frames.length > 2 && data.frames.find((frame) =>
+      data.nodes.some((n) => n.canvasFrameId === frame.id && n.nodeKind === "task" && n.status === "open"),
+    )
+    const target = first && narrow
+      ? data.nodes.find((n) => n.canvasFrameId === first.id && n.nodeKind === "task" && n.status === "open")
+      : first
+    return {
+      maxZoom: defaultZoom,
+      padding: fitPadding,
+      nodes: target ? [{ id: target.id }] : undefined,
+    }
+  })
 
   const center = () => {
     const r = surface.current!.getBoundingClientRect()
@@ -248,34 +470,14 @@ function Surface({ data }: { data: Canvas }) {
           projectId: pid,
           ...position,
         })
+        wb.nodesCreated([n])
         wb.openInspector(n)
       }
     })
 
-  const editFrame = (f: FrameData) =>
+  const evolve = (op: EvolutionOp, targets: WorkNode[]) =>
     act(async () => {
-      const v = await ask({
-        title: "编辑矩形框",
-        fields: [
-          { key: "title", label: "标题", value: f.title },
-          {
-            key: "styleVariant",
-            label: "样式",
-            value: f.styleVariant,
-            options: [
-              ["default", "标准"],
-              ["inverse", "反转"],
-              ["ghost", "轻量"],
-            ],
-          },
-        ],
-      })
-      if (v) await write("/frames/" + f.id, "PATCH", v)
-    })
-
-  const evolve = (op: EvolutionOp) =>
-    act(async () => {
-      const ids = selected.map((n) => n.id)
+      const ids = targets.map((n) => n.id)
       if (op === "freeze" || op === "unfreeze") {
         await write("/evolution/" + op, "POST", { nodeIds: ids })
         return
@@ -287,6 +489,10 @@ function Surface({ data }: { data: Canvas }) {
             : op === "split"
               ? "拆分为提案"
               : "快捷创建 Task",
+        description: op === "merge"
+          ? `将「${targets.map((item) => item.title).join("」、「")}」汇总成新需求，并保留全部来源。`
+          : undefined,
+        submit: op === "merge" ? "确认合并" : undefined,
         fields:
           op === "split"
             ? [
@@ -300,13 +506,13 @@ function Surface({ data }: { data: Canvas }) {
                 {
                   key: "title",
                   label: "标题",
-                  value: op === "quick-task" ? selected[0].title : "",
+                  value: op === "quick-task" ? targets[0].title : "",
                 },
               ],
       })
       if (!v) return
-      if (op === "split")
-        await write("/evolution/split", "POST", {
+      if (op === "split") {
+        const result = await write<{ children: WorkNode[] }>("/evolution/split", "POST", {
           sourceId: ids[0],
           children: v.titles
             .split("\n")
@@ -314,22 +520,22 @@ function Surface({ data }: { data: Canvas }) {
             .filter(Boolean)
             .map((title) => ({ title })),
         })
-      else
-        wb.openInspector(
-          await write<WorkNode>(
-            "/evolution/" + op,
-            "POST",
-            op === "merge"
-              ? { title: v.title, sourceIds: ids }
-              : { title: v.title, sourceId: ids[0] },
-          ),
+        wb.nodesCreated(result.children)
+      } else {
+        const node = await write<WorkNode>(
+          "/evolution/" + op, "POST",
+          op === "merge" ? { title: v.title, sourceIds: ids } : { title: v.title, sourceId: ids[0] },
         )
+        wb.nodesCreated([node])
+        wb.openInspector(node)
+      }
     })
 
   const archive = () =>
     act(async () => {
-      const f = selectedFrame && !selected.length ? selectedFrame : null,
-        n = selected[0]
+      const f = onlyFrame
+      const n = selected.length === 1 && !selectedFrames.length ? selected[0] : null
+      if (!f && !n) return
       if (
         !(await ask({
           title: f ? "删除矩形框？" : "归档此节点？",
@@ -341,8 +547,22 @@ function Surface({ data }: { data: Canvas }) {
         }))
       )
         return
-      await write(f ? "/frames/" + f.id : "/nodes/" + n.id, "DELETE", {})
-      setSelection([])
+      invalidateUndo()
+      if (f) {
+        await write("/frames/" + f.id, "DELETE", {})
+      } else if (n) {
+        const node = flow.getInternalNode(n.id)
+        const token = epoch.current
+        const center = surface.current?.dataset.fxEnabled === "true" && node?.measured.width && node.measured.height ? {
+          x: node.internals.positionAbsolute.x + node.measured.width / 2,
+          y: node.internals.positionAbsolute.y + node.measured.height / 2,
+        } : null
+        await write("/nodes/" + n.id, "DELETE", {})
+        wb.closeInspector(n.id)
+        if (center && surface.current && token === epoch.current)
+          burst("steam", flow.flowToScreenPosition(center), token)
+      }
+
     })
 
   const kitchen = (n: WorkNode) => {
@@ -360,24 +580,95 @@ function Surface({ data }: { data: Canvas }) {
       projectId: n.projectId,
     })
   }
-  const actions = useMemo<CanvasActions>(
-    () => ({ mini: wb.openMini, kitchen }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [data, wb.openMini],
-  )
+  const actions: CanvasActions = {
+    editingId: inspector?.id,
+    edit: (n, trigger) => {
+      cancelFocus()
+      selectOnly([n.id])
+      wb.openInspector(n, trigger)
+    },
+    kitchen,
+    plopping,
+    finishPlop: (id) => setPlopping((old) => {
+      const next = new Set(old)
+      next.delete(id)
+      return next
+    }),
+  }
 
-  const gestures = useCanvasGestures<Item>({
-    data,
-    flow,
-    setItems,
-    layout,
-    onSelect: (changes) =>
-      setSelection((old) => {
-        const s = new Set(old)
-        changes.forEach((c) => (c.selected ? s.add(c.id) : s.delete(c.id)))
-        return [...s]
-      }),
-  })
+  function arrange() {
+    return trackWrite(space, arrangeAndFit())
+  }
+
+  async function arrangeAndFit() {
+    if (busy.current) return
+    busy.current = true
+    invalidateUndo()
+    let ticket = generation.current
+    try {
+      // flush() can start a queued nudge and invalidate the previous undo synchronously.
+      const flushing = gestures.flush()
+      ticket = generation.current
+      await flushing
+      if (ticket !== generation.current) return
+      const before = client.getQueryData<Canvas>([canvasPath(space)])!
+      const heights = new Map(flow.getNodes().map((n) => [n.id, n.measured?.height ?? 0]))
+      const next = arrangeCanvas(before, heights)
+      const nodes = new Map(next.nodes.map((n) => [n.id, n]))
+      const frames = new Map(next.frames.map((f) => [f.id, f]))
+      const changed = before.nodes.some((n) => {
+        const target = nodes.get(n.id)!
+        return n.x !== target.x || n.y !== target.y || n.canvasFrameId !== target.frameId
+      }) || before.frames.some((f) => {
+        const target = frames.get(f.id)!
+        return f.x !== target.x || f.y !== target.y || f.width !== target.width || f.height !== target.height
+      })
+      if (!changed) return
+      if (!reduced) surface.current?.classList.add("arranging")
+      setItems((old) => old.map((item) => {
+        if (item.type === "tile") {
+          const target = nodes.get(item.id)
+          return target ? { ...item, position: { x: target.x, y: target.y } } : item
+        }
+        const target = frames.get(item.id)
+        if (!target) return item
+        const position = { x: target.x, y: target.y }
+        const size = { width: target.width, height: target.height }
+        return {
+          ...item,
+          position,
+          ...size,
+          measured: size,
+          style: { ...item.style, ...size },
+          data: { ...item.data, frame: { ...item.data.frame, ...position, ...size } },
+        }
+      }))
+      const motion = reduced ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, 200))
+      const [saved] = await Promise.all([commitLayout(next, ticket), motion])
+      if (ticket !== generation.current) return
+      surface.current?.classList.remove("arranging")
+      void flow.fitView({ padding: fitPadding, maxZoom: 1.1, duration: 0 })
+      const id = arrangeId.current
+      if (!id || id !== historyState(space)?.undo?.id || wb.historyScope !== space) {
+        toast.success("已整理画布")
+        return
+      }
+      undoRevisions.current = new Map([...saved.nodes, ...saved.frames].map((item) => [item.id, item.layoutRevision]))
+      undoToast.current = toast.success("已整理画布", { action: {
+        label: "撤销",
+        onClick: () => {
+          if (ticket !== generation.current) return
+          invalidateUndo()
+          wb.runHistory("undo", id)
+        },
+      } })
+    } catch (error) {
+      if (generation.current === ticket) toast.error(error instanceof Error ? error.message : "整理失败")
+    } finally {
+      surface.current?.classList.remove("arranging")
+      busy.current = false
+    }
+  }
 
   const edges = useMemo(
     () =>
@@ -386,21 +677,30 @@ function Surface({ data }: { data: Canvas }) {
           id: e.id,
           source: e.sourceNodeId,
           target: e.targetNodeId,
-          type: "smoothstep",
+          type: "kitchen",
+          selected: edgeSelection.has(e.id),
+          data: { flowing: edgeFlows(e, edgeSelection.has(e.id), executing) },
           ...edgeStyle(e),
         }),
       ),
-    [data.edges],
+    [data.edges, edgeSelection, executing],
   )
-  const hasSelection = selected.length > 0 || !!selectedFrame
+  const hasSelection = selected.length > 0 || selectedFrames.length > 0
   const bar = reveal(reduced, { y: 8 })
 
   return (
     <CanvasActionsContext.Provider value={actions}>
       <section
         ref={surface}
+        data-fx-enabled={fxEnabled}
+        data-dragging={dragging || paneGesture || connecting || items.some((item) => item.resizing)}
         aria-label="菜品设计台画布"
         className="relative size-full"
+        onKeyDownCapture={(event) => {
+          const target = event.target
+          if (target instanceof Element && target.matches(".react-flow__node, .react-flow__edge") &&
+              ["Enter", " ", "Escape"].includes(event.key)) cancelFocus()
+        }}
         onDoubleClick={(e) => {
           if (
             e.target instanceof Element &&
@@ -414,25 +714,48 @@ function Surface({ data }: { data: Canvas }) {
       >
         <ReactFlow<Item>
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          onEdgesChange={(changes) => {
+            if (changes.some((change) => change.type === "select")) cancelFocus()
+            setEdgeSelection((old) => {
+              const next = new Set(old)
+              for (const change of changes) {
+                if (change.type === "select" && change.selected) next.add(change.id)
+                else if (change.type === "select" || change.type === "remove") next.delete(change.id)
+              }
+              return next
+            })
+          }}
           nodes={items}
           edges={edges}
           onNodesChange={gestures.onNodesChange}
-          onNodeDoubleClick={(_, i) =>
-            i.type === "tile"
-              ? wb.openInspector(i.data.n)
-              : void editFrame(i.data.frame)
-          }
-          onNodeDragStart={gestures.onNodeDragStart}
+          onEdgeClick={cancelFocus}
+          onSelectionStart={cancelFocus}
+          onPaneClick={() => {
+            cancelFocus()
+            if (inspector) wb.closeInspector(inspector.id)
+          }}
+          onNodeClick={(_, item) => {
+            cancelFocus()
+            if (inspector && item.type === "tile" && item.id !== inspector.id) wb.openInspector(item.data.n)
+          }}
+          onNodeDoubleClick={(event, item) => {
+            if (item.type === "tile") wb.openInspector(item.data.n)
+            else if (event.target instanceof Element && event.target.closest(".frame-handle")) {
+              selectOnly([item.id])
+              setTitleRequest((previous) => ({ id: item.id, seq: (previous?.seq ?? 0) + 1 }))
+            }
+          }}
+          onNodeDragStart={() => { setDragging(true); gestures.onNodeDragStart() }}
           onNodeDrag={gestures.onNodeDrag}
-          onNodeDragStop={gestures.onNodeDragStop}
-          onConnect={(v) =>
-            void act(() =>
-              write("/edges", "POST", {
-                sourceNodeId: v.source,
-                targetNodeId: v.target,
-              }),
-            )
-          }
+          onNodeDragStop={(...args) => { setDragging(false); gestures.onNodeDragStop(...args) }}
+          onConnect={(v) => void act(async () => {
+            const token = epoch.current
+            await write("/edges", "POST", { sourceNodeId: v.source, targetNodeId: v.target })
+            const handle = surface.current?.querySelector(`.react-flow__node[data-id="${CSS.escape(v.target)}"] .react-flow__handle.target`)
+            const rect = handle?.getBoundingClientRect()
+            if (rect) burst("seasoning", { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }, token)
+          })}
           onEdgeDoubleClick={(_, edge) =>
             void act(async () => {
               if (
@@ -446,11 +769,13 @@ function Surface({ data }: { data: Canvas }) {
             })
           }
           defaultViewport={initialViewport ?? { x: 24, y: wb.headerHeight, zoom: defaultZoom }}
-          fitView={!initialViewport && !wb.focus}
-          fitViewOptions={{ maxZoom: defaultZoom, padding: fitPadding }}
-          onMoveEnd={(_, v) =>
-            localStorage.setItem("remy.viewport." + space, JSON.stringify(v))
-          }
+          fitView={fitOnOpen}
+          fitViewOptions={initialFitOptions}
+          onMoveStart={() => setMoving(true)}
+          onMoveEnd={(_, v) => {
+            setMoving(false)
+            rememberViewport(v)
+          }}
           panOnScroll
           zoomOnPinch
           zoomOnDoubleClick={false}
@@ -465,6 +790,13 @@ function Surface({ data }: { data: Canvas }) {
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
         >
+          {inspector && !narrow && wb.view === "canvas" && wb.inspect?.id === inspector.id && (
+            <CanvasInspector key={inspector.id} target={inspector} selection={hasSelection}
+              paneWidth={width} insets={coveredInsets(wb, narrow, width, false)} onCrowded={onCrowded} />
+          )}
+          {canMerge(selected) && (
+            <MergePreview sources={items.filter((item): item is TileNode => item.type === "tile" && !!item.selected)} />
+          )}
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
           {wb.miniMap && (
             <MiniMap
@@ -481,41 +813,49 @@ function Surface({ data }: { data: Canvas }) {
             />
           )}
         </ReactFlow>
+        <Button type="button" size="sm" variant="outline" className="absolute top-(--header-h) right-3 z-10 md:hidden" onClick={() => void arrange()}>
+          <LayoutGrid />一键整理
+        </Button>
+        <CanvasEffects bursts={bursts} finish={(id) => setBursts((old) => old.filter((b) => b.id !== id))} />
         {!data.nodes.length && !data.frames.length && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center">
             <div className="pointer-events-auto">
               <Blank
+                media={<RecipeRemy />}
                 title="菜品设计台还是空的"
                 description="从一个议题开始，或双击空白处记下想法。"
                 action="新建议题"
+                actionClassName="remy-key-btn"
                 onClick={() => create("idea")}
               />
             </div>
           </div>
         )}
-        <div className="pointer-events-none absolute bottom-4 left-(--inset-l) z-10 max-md:hidden">
-          <CanvasControls fit={() => void flow.fitView({ padding: fitPadding, maxZoom: 1.1 })} />
-        </div>
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex flex-col items-center gap-2 pr-(--inset-r) pl-(--inset-l) max-md:bottom-18">
+        <div className="canvas-tools @container/tools pointer-events-none absolute right-(--inset-r) bottom-4 left-(--inset-l) z-10 flex flex-col items-center gap-2 max-md:bottom-18">
+          <div className="max-md:hidden @min-[30rem]/tools:absolute @min-[30rem]/tools:bottom-0 @min-[30rem]/tools:left-0 @max-[30rem]/tools:*:flex-row">
+            <CanvasControls arrange={() => void arrange()} fit={fitCanvas} />
+          </div>
           <AnimatePresence>
             {hasSelection && (
-              <motion.div key="selection" {...bar}>
+              <motion.div key="selection" className="min-w-0 max-w-full md:@min-[30rem]/tools:max-w-[calc(100%-6rem)]" {...bar}>
                 <SelectionBar
                   nodes={selected}
-                  frame={selectedFrame}
-                  edit={wb.openInspector}
+                  frames={selectedFrames}
+                  space={space}
+                  members={onlyFrame ? data.nodes.filter((n) => n.canvasFrameId === onlyFrame.id) : []}
+                  focusTitle={titleRequest && titleRequest.id === onlyFrame?.id ? titleRequest.seq : 0}
+                  titleFocused={() => setTitleRequest(null)}
+                  edit={actions.edit}
                   focus={(id) =>
                     void flow.fitView({ nodes: [{ id }], padding: fitPadding, maxZoom: 1.2 })
                   }
                   duplicate={(n) =>
-                    void act(() =>
-                      write("/nodes/" + n.id + "/duplicate", "POST", {}),
-                    )
+                    void act(async () => {
+                      wb.nodesCreated([await write<WorkNode>("/nodes/" + n.id + "/duplicate", "POST", {})])
+                    })
                   }
-                  mini={wb.openMini}
                   kitchen={kitchen}
                   evolve={evolve}
-                  editFrame={editFrame}
                   archive={archive}
                 />
               </motion.div>

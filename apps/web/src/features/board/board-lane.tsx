@@ -1,5 +1,6 @@
 import type { ReactNode } from "react"
-import { GripVertical, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react"
+import { GripVertical, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
+import { NewTaskIcon } from "@/components/scenes/rubber-hose-icons"
 import { cn } from "cn"
 import { stageNames, type Column } from "@remy/shared"
 import { Button } from "@/components/ui/button"
@@ -24,8 +25,6 @@ import {
   KanbanColumnContent,
   KanbanColumnHandle,
 } from "@/components/reui/kanban"
-import { Dot } from "@/components/common"
-
 import { laneStyle } from "./board-colors"
 
 export function BoardLane({
@@ -33,6 +32,8 @@ export function BoardLane({
   count,
   mini,
   canEdit,
+  preview = false,
+  previewScrollTop = 0,
   edit,
   remove,
   add,
@@ -41,6 +42,8 @@ export function BoardLane({
   column: Column
   count: number
   mini: boolean
+  preview?: boolean
+  previewScrollTop?: number
   canEdit: boolean
   edit: (c: Column) => void
   remove: (c: Column) => void
@@ -48,101 +51,111 @@ export function BoardLane({
   children: ReactNode
 }) {
   const c = column
-  return (
-    <KanbanColumn
-      value={c.id}
-      render={<Frame spacing="sm" style={laneStyle(c.colorToken)} />}
-      className={cn("shrink-0", mini ? "w-56" : "w-72")}
-    >
-      <FrameHeader className="gap-0.5">
-        <div className="flex min-h-7 items-center gap-2">
-          <span
-            aria-hidden
-            className="size-2 shrink-0 rounded-full bg-(--lane-title)"
-          />
-          <FrameTitle className="truncate text-(--lane-title)">{c.name}</FrameTitle>
-          <Badge variant="outline" className="bg-white/70 tabular-nums dark:bg-white/8">
-            {count}
-          </Badge>
-          {canEdit && (
-            <span className="ml-auto flex items-center">
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={c.name + " 泳道操作"}
-                    />
-                  }
-                >
-                  <MoreHorizontal />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-36">
-                  <DropdownMenuItem onClick={() => edit(c)}>
-                    <Pencil />
-                    编辑
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" onClick={() => remove(c)}>
-                    <Trash2 />
-                    删除
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <KanbanColumnHandle
+  const width = mini ? "w-56" : "w-76"
+  const lane = cn(
+    "lane flex min-h-0 flex-col overflow-y-auto overscroll-y-contain pt-1 pb-1.5 *:shrink-0",
+    mini ? "gap-2" : "gap-3",
+  )
+  const bindings = c.boundStages.map((stage) => stageNames[stage]).join("、")
+  const description = c.subtitle || bindings
+  const header = (
+    <FrameHeader className="shrink-0 gap-0.5">
+      <div className="flex min-h-7 items-center gap-2">
+        <span
+          aria-hidden
+          className="size-2 shrink-0 rounded-full bg-(--lane-title)"
+        />
+        <FrameTitle className="truncate text-(--lane-title)">{c.name}</FrameTitle>
+        <Badge variant="outline" className="tabular-nums">
+          {count}
+        </Badge>
+        {canEdit && !preview && (
+          <span className="ml-auto flex items-center">
+            <DropdownMenu>
+              <DropdownMenuTrigger
                 render={
                   <Button
                     type="button"
                     size="icon-xs"
                     variant="ghost"
-                    aria-label={"拖动列" + c.name}
+                    aria-label={c.name + " 泳道操作"}
                   />
                 }
               >
-                <GripVertical />
-              </KanbanColumnHandle>
-            </span>
-          )}
-        </div>
-        {!mini && (c.subtitle || c.boundStages.length > 0) && (
-          <FrameDescription className="flex flex-col gap-0.5 text-xs">
-            {c.subtitle && <span className="truncate">{c.subtitle}</span>}
-            {c.boundStages.length > 0 && (
-              <span className="flex flex-wrap items-center gap-1">
-                绑定
-                {c.boundStages.map((s, i) => (
-                  <span key={s} className="flex items-center gap-1">
-                    {i > 0 && <Dot />}
-                    <span className="text-foreground/80">{stageNames[s]}</span>
-                  </span>
-                ))}
-              </span>
+                <MoreHorizontal />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-36">
+                <DropdownMenuItem onClick={() => edit(c)}>
+                  <Pencil />
+                  编辑
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onClick={() => remove(c)}>
+                  <Trash2 />
+                  删除
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <KanbanColumnHandle
+              className="touch-none [@media(hover:none)]:opacity-100"
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={"拖动列" + c.name}
+                />
+              }
+            >
+              <GripVertical />
+            </KanbanColumnHandle>
+          </span>
+        )}
+      </div>
+      {!mini && description && (
+        <FrameDescription className="truncate text-xs" title={bindings ? "绑定阶段 · " + bindings : description}>
+          {description}
+        </FrameDescription>
+      )}
+    </FrameHeader>
+  )
+  const cards = (
+    <>
+      {children}
+      {count === 0 && (
+        <FramePanel fit className="border-dashed bg-transparent">
+          <Empty className="gap-2">
+            <EmptyHeader>
+              <EmptyDescription className="text-xs">暂无 Task</EmptyDescription>
+            </EmptyHeader>
+            {add && (
+              <Button type="button" size="xs" variant="ghost" disabled={preview} onClick={add}>
+                <NewTaskIcon className="size-3.5" />
+                新建
+              </Button>
             )}
-          </FrameDescription>
-        )}
-      </FrameHeader>
-      <KanbanColumnContent
-        value={c.id}
-        className={cn("lane flex flex-col gap-2", mini ? "min-h-20" : "min-h-32")}
-      >
-        {children}
-        {count === 0 && (
-          <FramePanel fit className="border-dashed bg-transparent shadow-none">
-            <Empty className="gap-2 p-0">
-              <EmptyHeader>
-                <EmptyDescription className="text-xs">暂无 Task</EmptyDescription>
-              </EmptyHeader>
-              {add && (
-                <Button type="button" size="xs" variant="ghost" onClick={add}>
-                  <Plus />
-                  新建
-                </Button>
-              )}
-            </Empty>
-          </FramePanel>
-        )}
+          </Empty>
+        </FramePanel>
+      )}
+    </>
+  )
+  if (preview) return (
+    <div className={cn(width, "grid h-full grid-rows-1")} data-column-preview inert aria-hidden="true">
+      <Frame spacing="sm" style={laneStyle(c.colorToken)} className="min-h-0">
+        {header}
+        <div className={lane} ref={(el) => { if (el) el.scrollTop = previewScrollTop }}>{cards}</div>
+      </Frame>
+    </div>
+  )
+  return (
+    <KanbanColumn
+      value={c.id}
+      render={<Frame spacing="sm" style={laneStyle(c.colorToken)} />}
+      className={cn("board-lane pointer-events-auto min-h-0 shrink-0", width)}
+    >
+      {header}
+      <KanbanColumnContent value={c.id} className={lane} role="group" aria-label={c.name + "任务列表"}>
+        {cards}
       </KanbanColumnContent>
     </KanbanColumn>
   )

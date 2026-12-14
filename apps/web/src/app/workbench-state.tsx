@@ -3,24 +3,40 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react"
-import type { Project, WorkNode } from "@remy/shared"
+import type { CryoSuggestion, Project, WorkNode } from "@remy/shared"
+import { toast } from "sonner"
 import { useTheme } from "@/components/theme"
+import { api, ApiFailure, refreshWorkbench } from "@/lib/api"
+import {
+  currentScope,
+  historyState,
+  invalidateEntry,
+  resetHistory,
+  setHistoryScope,
+  waitForWrites,
+  type HistoryDirection,
+} from "@/lib/history"
+import { createTaskTransfer } from "./task-transfer"
 
 export type View = "canvas" | "board"
 export type Track = "global" | "project"
-export type NodeLink = Pick<WorkNode, "id" | "nodeKind">
+export type NodeLink = Pick<WorkNode, "id" | "nodeKind"> & { projectId?: string | null }
 export type Locatable = { id: string; projectId: string | null }
 export type CanvasFocus = {
+  space: string
+  select?: boolean
+  mergePreview?: boolean
   ids?: string[]
   kind?: "topic" | "requirement"
   seq: number
 }
 export type Highlight = { id: string; seq: number }
-type Panel = "inspector" | "scratchpad" | "mini"
+type Panel = "inspector" | "scratchpad"
 
 export function boardPath(track: Track, filter: string, requirementId?: string) {
   return (
@@ -36,25 +52,47 @@ export function boardPath(track: Track, filter: string, requirementId?: string) 
 function useWorkbenchValue(projects: Project[]) {
   const [headerHeight, setHeaderHeight] = useState(80)
   const { settings } = useTheme()
+  const [linkedProject] = useState(() => {
+    const id = new URLSearchParams(location.search).get("project")
+    return projects.find((p) => p.id === id)?.id
+  })
   const [choice, choose] = useState(
-    () => localStorage.getItem("remy.space") ?? projects[0]?.id ?? "none",
+    () => linkedProject ?? localStorage.getItem("remy.space") ?? projects[0]?.id ?? "none",
   )
   const project = projects.find((p) => p.id === choice)
   const space = project?.id ?? "none"
   const [view, setViewState] = useState<View>(() =>
     location.pathname === "/board" ? "board" : "canvas",
   )
-  const [boardFilter, setBoardFilter] = useState("all")
-  const [selectedTrack, setBoardTrack] = useState<Track>("global")
+  const [transfer] = useState(createTaskTransfer)
+  useEffect(() => transfer.cancel, [transfer])
+  const [boardFilter, setBoardFilter] = useState(linkedProject ?? "all")
+  useEffect(() => {
+    if (!linkedProject) return
+    const id = view === "board" ? boardFilter : space
+    const query = projects.some((p) => p.id === id) ? "?project=" + encodeURIComponent(id) : ""
+    history.replaceState(null, "", "/" + view + query)
+  }, [linkedProject, view, boardFilter, space, projects])
   const [boardFocus, setBoardFocus] = useState<string | null>(null)
   const [inspect, setInspect] = useState<NodeLink | null>(null)
-  const [mini, setMini] = useState<string | null>(null)
+  const inspectRef = useRef<NodeLink | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const [arrivals, setArrivals] = useState<string[]>([])
+  const nodesCreated = (nodes: WorkNode[], destination: string | null = view === "canvas" ? space : null) => {
+    const ids = nodes.filter((n) => (n.projectId ?? "none") === destination).map((n) => n.id)
+    if (ids.length) setArrivals((old) => [...old, ...ids])
+  }
+  const consumeArrivals = useCallback((ids: string[]) => {
+    setArrivals((old) => old.filter((id) => !ids.includes(id)))
+  }, [])
   const [focus, setFocus] = useState<CanvasFocus | null>(null)
   const [highlight, setHighlight] = useState<Highlight | null>(null)
   const [scratchpad, setScratchpad] = useState({
     open: false,
-    activeId: null as string | null,
   })
+  const [cryo, setCryo] = useState<"closed" | "active" | "background">("closed")
+  const cryoOpen = cryo !== "closed"
+  const setCryoOpen = (open: boolean) => setCryo(open ? "active" : "closed")
   const [prefsOpen, setPrefsOpen] = useState(false)
   const [miniMap, setMiniMap] = useState(false)
   const [convertId, setConvertId] = useState<string | null>(null)
@@ -63,14 +101,14 @@ function useWorkbenchValue(projects: Project[]) {
   const next = () => ++seq.current
 
   const boardProject = projects.find((p) => p.id === boardFilter)
-  const boardTrack: Track = boardProject ? selectedTrack : "global"
+  const boardTrack: Track = boardProject?.boardMode === "custom" ? "project" : "global"
 
-  const raise = (panel: Panel) => {
+  const raise = useCallback((panel: Panel) => {
     order.current = [panel, ...order.current.filter((p) => p !== panel)]
-  }
-  const drop = (panel: Panel) => {
+  }, [])
+  const drop = useCallback((panel: Panel) => {
     order.current = order.current.filter((p) => p !== panel)
-  }
+  }, [])
 
   useEffect(() => {
     if (!highlight) return
@@ -78,12 +116,68 @@ function useWorkbenchValue(projects: Project[]) {
     return () => clearTimeout(timer)
   }, [highlight])
 
-  const setView = useCallback((v: View) => {
+  const setView = useCallback((v: View, taskId?: string) => {
+    transfer.begin(v, taskId)
+    if (v === "board") {
+      setArrivals([])
+      setFocus(null)
+    }
     setViewState(v)
-    setMini(null)
-    drop("mini")
-    history.replaceState(null, "", "/" + v)
-  }, [])
+    if (!linkedProject) history.replaceState(null, "", "/" + v)
+  }, [transfer, linkedProject])
+
+  const discardInspector = useCallback(() => {
+    inspectRef.current = null
+    opener.current = null
+    setInspect(null)
+    drop("inspector")
+  }, [drop])
+
+  // The view owns its writes even while the user is interacting with the fridge.
+  // Only the shortcut and More menu follow the active panel.
+  const viewScope = view === "board" ? boardFilter : space
+  useLayoutEffect(() => setHistoryScope(viewScope), [viewScope])
+  const historyScope = cryo === "active" ? "all" : viewScope
+  function historySurface(panel: "view" | "cryo") {
+    if (!cryoOpen) return
+    const activate = () => setCryo(panel === "cryo" ? "active" : "background")
+    return { onPointerDownCapture: activate, onFocusCapture: activate }
+  }
+  const flushNudges = useRef<(() => void) | null>(null)
+  const historyTail = useRef(Promise.resolve())
+  const [historyRevision, setHistoryRevision] = useState(0)
+  const prepareHistory = useCallback(() => {
+    if (historyScope === currentScope) flushNudges.current?.()
+    return waitForWrites(historyScope)
+  }, [historyScope])
+  const runHistory = useCallback((direction: HistoryDirection, expectedId?: string) => {
+    const ready = prepareHistory()
+    // Resolve the top at execution time so consecutive key presses take consecutive steps.
+    historyTail.current = historyTail.current.then(async () => {
+      if (!(await ready)) return
+      const entry = historyState(historyScope)?.[direction]
+      if (!entry || (expectedId && entry.id !== expectedId)) return
+      let result: { label: string }
+      try {
+        result = await api("/history/" + direction, "POST", { id: entry.id }, { scope: historyScope })
+      } catch (error) {
+        if (error instanceof ApiFailure && error.status === 409)
+          invalidateEntry(historyScope, direction, entry)
+        toast.error(error instanceof Error ? error.message : "操作失败，请重试")
+        await refreshWorkbench()
+        return
+      }
+      if (currentScope === historyScope) {
+        discardInspector()
+        setArrivals([])
+        setFocus(null)
+        setHighlight(null)
+        setHistoryRevision((previous) => previous + 1)
+      }
+      await refreshWorkbench()
+      toast.success((direction === "undo" ? "已撤销" : "已重做") + result.label)
+    })
+  }, [historyScope, prepareHistory, discardInspector])
 
   const switchSpace = (id: string) => {
     choose(id)
@@ -91,31 +185,52 @@ function useWorkbenchValue(projects: Project[]) {
     setBoardFocus(null)
     localStorage.setItem("remy.space", id)
     if (id !== space) {
-      setInspect(null)
-      setMini(null)
+      setArrivals([])
+      setConvertId(null)
+      discardInspector()
       setFocus(null)
-      drop("inspector")
-      drop("mini")
     }
   }
 
-  const openInspector = (n: NodeLink | null) => {
-    setInspect(n ? { id: n.id, nodeKind: n.nodeKind } : null)
-    if (n) raise("inspector")
-    else drop("inspector")
-  }
+  const openInspector = useCallback((n: NodeLink | null, trigger?: HTMLElement | null) => {
+    const wasOpen = !!inspectRef.current
+    if (!n) {
+      const previous = opener.current
+      discardInspector()
+      if (wasOpen) previous?.focus({ preventScroll: true })
+      return
+    }
+    const source = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+    if (source && !source.closest(".canvas-inspector, .inspector, .detail-subpanel"))
+      opener.current = source
+    inspectRef.current = n
+    setInspect(n)
+    raise("inspector")
+  }, [discardInspector, raise])
+  const closeInspector = useCallback((id: string) => {
+    if (inspectRef.current?.id === id) openInspector(null)
+  }, [openInspector])
 
-  const focusCanvas = (target: Omit<CanvasFocus, "seq">) => {
-    setView("canvas")
-    setFocus({ ...target, seq: next() })
+  const finishCanvasFocus = useCallback((seq: number) => {
+    setFocus((pending) => pending?.seq === seq ? null : pending)
+  }, [])
+  const focusCanvas = (target: Omit<CanvasFocus, "seq" | "space">, destination = space) => {
+    setView("canvas", target.ids?.length === 1 ? target.ids[0] : undefined)
+    setFocus({ ...target, space: destination, seq: next() })
   }
 
   const locateOnCanvas = (n: Locatable) => {
     switchSpace(n.projectId ?? "none")
-    setInspect(null)
-    drop("inspector")
-    focusCanvas({ ids: [n.id] })
+    discardInspector()
+    focusCanvas({ ids: [n.id] }, n.projectId ?? "none")
     setHighlight({ id: n.id, seq: next() })
+  }
+
+  const previewMerge = (group: CryoSuggestion) => {
+    const destination = group.projectId ?? "none"
+    switchSpace(destination)
+    discardInspector()
+    focusCanvas({ ids: group.nodeIds, select: true, mergePreview: true }, destination)
   }
 
   const openInKitchen = (target: {
@@ -126,20 +241,8 @@ function useWorkbenchValue(projects: Project[]) {
     const pid = target.projectId ?? "none"
     if (boardFilter !== "all" && boardFilter !== pid) setBoardFilter(pid)
     setBoardFocus(target.requirementId ?? null)
-    setView("board")
+    setView("board", target.taskId)
     if (target.taskId) setHighlight({ id: target.taskId, seq: next() })
-  }
-
-  const openMini = (id: string) => {
-    setInspect(null)
-    drop("inspector")
-    setView("canvas")
-    setMini(id)
-    raise("mini")
-  }
-  const closeMini = () => {
-    setMini(null)
-    drop("mini")
   }
 
   const toggleScratchpad = (open?: boolean) =>
@@ -149,18 +252,20 @@ function useWorkbenchValue(projects: Project[]) {
       else drop("scratchpad")
       return { ...s, open: v }
     })
-  const setActiveDraft = (activeId: string | null) =>
-    setScratchpad((s) => ({ ...s, activeId }))
 
   const closeTopmost = () => {
+    if (cryoOpen) {
+      setCryoOpen(false)
+      return true
+    }
     const top = order.current[0]
     if (top === "inspector") openInspector(null)
-    else if (top === "mini") closeMini()
     else if (top === "scratchpad") toggleScratchpad(false)
     return !!top
   }
 
   const resetAfterSeed = (fresh: Project[]) => {
+    resetHistory()
     if (
       !["none", "all"].includes(boardFilter) &&
       !fresh.some((p) => p.id === boardFilter)
@@ -170,14 +275,11 @@ function useWorkbenchValue(projects: Project[]) {
       switchSpace("none")
     setBoardFocus(null)
     openInspector(null)
-    closeMini()
   }
 
-  const dockHidden =
-    (settings.navDock === "right" && !!inspect) ||
-    (settings.navDock === "left" && scratchpad.open)
-
   return {
+    historyScope, historySurface, prepareHistory, runHistory, historyRevision, flushNudges,
+    arrivals, nodesCreated, consumeArrivals,
     headerHeight,
     setHeaderHeight,
     projects,
@@ -185,6 +287,7 @@ function useWorkbenchValue(projects: Project[]) {
     space,
     view,
     setView,
+    transfer,
     switchSpace,
     boardFilter,
     setBoardFilter: (id: string) => {
@@ -193,22 +296,21 @@ function useWorkbenchValue(projects: Project[]) {
     },
     boardProject,
     boardTrack,
-    setBoardTrack,
     boardFocus,
     setBoardFocus,
     inspect,
-    openInspector,
-    mini,
-    openMini,
-    closeMini,
+    openInspector, closeInspector,
     focus,
     focusCanvas,
+    finishCanvasFocus,
     locateOnCanvas,
+    previewMerge,
+    cryoOpen,
+    setCryoOpen,
     openInKitchen,
     highlight,
     scratchpad,
     toggleScratchpad,
-    setActiveDraft,
     prefsOpen,
     setPrefsOpen,
     miniMap,
@@ -219,8 +321,7 @@ function useWorkbenchValue(projects: Project[]) {
     resetAfterSeed,
     dock: {
       side: settings.navDock,
-      collapsed: settings.navCollapsed,
-      hidden: dockHidden,
+      collapsed: settings.navCollapsed && !cryoOpen,
     },
   }
 }
@@ -228,35 +329,50 @@ function useWorkbenchValue(projects: Project[]) {
 export type Workbench = ReturnType<typeof useWorkbenchValue>
 
 export const PANEL = {
-  left: () => Math.min(Math.max(420, innerWidth * 0.38), 640),
-  right: () => Math.min(440, innerWidth - 24),
-  dock: { expanded: 272, rail: 64 },
+  dock: { expanded: 272, rail: 64, cryo: 432 },
   gap: 12,
 } as const
 
-/** Horizontal space covered by floating panels, for fitting canvas content into the visible area. */
-export function coveredInsets(wb: Workbench, narrow: boolean) {
-  const g = PANEL.gap * 2
-  if (narrow) return { left: g, right: g }
-  const dock = wb.dock.hidden
-    ? 0
-    : wb.dock.collapsed
-      ? PANEL.dock.rail
-      : PANEL.dock.expanded
+export function dockWidth(wb: Workbench) {
+  if (wb.cryoOpen) return PANEL.dock.cryo
+  return wb.dock.collapsed ? PANEL.dock.rail : PANEL.dock.expanded
+}
+
+export function panelWidths(width: number, both: boolean, oppositeDock = 0) {
+  const cap = both ? (width - 36) / 2 : oppositeDock ? width - 36 - oppositeDock : width - 24
   return {
+    left: Math.min(cap, Math.min(760, Math.max(540, width * 0.38 + 120))),
+    right: Math.min(cap, 440),
+    cap,
+  }
+}
+
+/** Horizontal space covered by floating panels, for fitting canvas content into the visible area. */
+export function dockHidden(wb: Workbench, drawerOpen: boolean) {
+  return wb.dock.side === "right" ? drawerOpen : wb.scratchpad.open
+}
+
+export function coveredInsets(wb: Workbench, narrow: boolean, width: number, drawerOpen: boolean) {
+  const g = PANEL.gap * 2
+  const dock = narrow || dockHidden(wb, drawerOpen) ? 0 : dockWidth(wb)
+  const size = panelWidths(width, wb.scratchpad.open && drawerOpen, dock)
+  if (narrow) return { left: g, right: g, size }
+  return {
+    size,
     left: wb.scratchpad.open
-      ? PANEL.left() + g
+      ? size.left + g
       : wb.dock.side === "left" && dock
         ? dock + g
         : g,
-    right: wb.inspect
-      ? PANEL.right() + g
+    right: drawerOpen
+      ? size.right + g
       : wb.dock.side === "right" && dock
         ? dock + g
         : g,
   }
 }
-const WorkbenchContext = createContext<Workbench | null>(null)
+export const WorkbenchContext = createContext<Workbench | null>(null)
+export const InlineDetailRail = createContext(false)
 
 export function WorkbenchProvider({
   projects,

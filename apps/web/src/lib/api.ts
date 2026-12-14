@@ -1,5 +1,7 @@
 import { QueryClient, useQuery } from "@tanstack/react-query"
+import { useEffect, useRef } from "react"
 import { toast } from "sonner"
+import { currentScope, historySession, receiveHistory, trackWrite, type HistoryState } from "./history"
 
 export const client = new QueryClient({
   defaultOptions: {
@@ -17,35 +19,74 @@ export class ApiFailure extends Error {
     super(message)
   }
 }
-export async function api<T>(
+type ApiOptions = Pick<RequestInit, "keepalive" | "signal" | "cache"> & {
+  scope?: string
+  onHistory?: (state: HistoryState) => void
+}
+
+export function api<T>(
   path: string,
   method = "GET",
   body?: unknown,
+  { scope = currentScope, onHistory, ...options }: ApiOptions = {},
 ): Promise<T> {
-  const res = await fetch("/api" + path, {
+  const writing = method !== "GET"
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers["Content-Type"] = "application/json"
+  if (writing) {
+    headers["X-Remy-Session"] = historySession
+    headers["X-Remy-Scope"] = encodeURIComponent(scope)
+  }
+  const request = fetch("/api" + path, {
+    ...options,
     method,
-    headers:
-      body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+  }).then(async (res) => {
+    const header = res.headers.get("X-Remy-History")
+    if (header) {
+      const state = receiveHistory(scope, header)
+      if (state && res.ok) onHistory?.(state)
+    }
+    const data = await res.json()
+    if (!res.ok)
+      throw new ApiFailure(
+        res.status,
+        data.error.code,
+        data.error.message,
+        data.error.details,
+      )
+    return data as T
   })
-  const data = await res.json()
-  if (!res.ok)
-    throw new ApiFailure(
-      res.status,
-      data.error.code,
-      data.error.message,
-      data.error.details,
-    )
-  return data
+  return writing ? trackWrite(scope, request) : request
 }
 export const refresh = () => client.invalidateQueries()
+export const refreshWorkbench = () => client.invalidateQueries({
+  predicate: ({ queryKey }) =>
+    /^\/(board|canvas|cryo|nodes|pipeline|projects|tasks)\b/.test(String(queryKey[0])),
+})
+export function useLiveUpdates() {
+  const previous = useRef<string | undefined>(undefined)
+  const { data } = useQuery({
+    queryKey: ["/changes"],
+    queryFn: () => api<{ external: number; threads: string | null; cryo: string | null }>("/changes"),
+    refetchInterval: 3000,
+  })
+  useEffect(() => {
+    if (!data) return
+    const stamp = JSON.stringify(data)
+    if (previous.current && previous.current !== stamp) void refreshWorkbench()
+    previous.current = stamp
+  }, [data])
+}
 export function useResource<T>(path: string, { enabled = true } = {}) {
   return useQuery({ enabled, queryKey: [path], queryFn: () => api<T>(path) })
 }
-export async function write<T>(path: string, method: string, data?: unknown) {
-  const result = await api<T>(path, method, data)
-  await refresh()
-  return result
+export function write<T>(path: string, method: string, data?: unknown, scope = currentScope) {
+  return trackWrite(scope, api<T>(path, method, data, { scope }).then(async (result) => {
+    await refresh()
+    return result
+  }))
 }
 export async function act(fn: () => Promise<unknown>) {
   try {

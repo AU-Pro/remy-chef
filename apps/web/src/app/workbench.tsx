@@ -1,27 +1,37 @@
+import { TaskLaunchHost } from "@/features/inspector/task-launch"
+import { useCanvas } from "@/lib/use-canvas"
 import {
   Suspense,
   lazy,
+  memo,
+  useDeferredValue,
   useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react"
-import { AnimatePresence, motion } from "motion/react"
+import { AnimatePresence, motion, useIsPresent } from "motion/react"
 import type { Project } from "@remy/shared"
 import { useResource } from "@/lib/api"
 import { Failure, Loading } from "@/components/common"
+import { KitchenScene, TableScene } from "@/features/header/header-scenes"
 import { PipelineHeader } from "@/features/header/pipeline-header"
 import { FloatingDock } from "@/features/dock/floating-dock"
-import { RequirementExecutionWindow } from "@/features/execution-window/requirement-execution-window"
 import { useDraftSync } from "@/features/scratchpad/use-scratchpad"
 import { PreferencesDialog } from "@/features/settings/preferences-dialog"
-import { VIEW_IN, VIEW_OUT } from "./motion"
+import { workViewMotion } from "./motion"
+import "./task-transfer.css"
 import { useHotkeys } from "./use-hotkeys"
 import {
-  PANEL,
+  InlineDetailRail,
+  WorkbenchContext,
   WorkbenchProvider,
+  type Workbench as WorkbenchState,
   coveredInsets,
+  useMediaQuery,
   useNarrow,
+  type View,
   useWorkbench,
 } from "./workbench-state"
 
@@ -51,10 +61,6 @@ const Inspector = lazy(() =>
   })),
 )
 
-const GAP = PANEL.gap
-const PANEL_LEFT = "clamp(420px, 38vw, 640px)"
-const PANEL_RIGHT = "min(440px, 100vw - 24px)"
-
 export function Workbench() {
   const projects = useResource<Project[]>("/projects")
   if (projects.error)
@@ -78,13 +84,65 @@ export function Workbench() {
   )
 }
 
+function useInspectorSurface(narrow: boolean) {
+  const wb = useWorkbench()
+  const [crowdedId, setCrowdedId] = useState<string | null>(null)
+  const query = useCanvas(wb.space, { enabled: wb.view === "canvas" })
+  const target = wb.inspect
+  const crossSpace = target?.projectId !== undefined && (target.projectId ?? "none") !== wb.space
+  const drawer = !!target && (narrow || wb.view === "board" || crossSpace)
+  const present = query.data?.nodes.some((n) => n.id === target?.id)
+  const missing = target && !drawer && query.data && !present
+  const { closeInspector } = wb
+  useLayoutEffect(() => {
+    if (missing && target) closeInspector(target.id)
+  }, [missing, target, closeInspector])
+  const canvasTarget = target && !drawer && present ? target : null
+  return { drawer: drawer || canvasTarget?.id === crowdedId, canvasTarget, setCrowdedId }
+}
+
+// Returning from “all projects” also changes the board filter. Keep the
+// departing lanes on their original query until the exit has finished.
+const BoardSurface = memo(function BoardSurface({ state }: { state: WorkbenchState }) {
+  return (
+    <WorkbenchContext.Provider value={state}>
+      <TaskLaunchHost>
+        <KitchenBoard />
+      </TaskLaunchHost>
+    </WorkbenchContext.Provider>
+  )
+}, (_, next) => next.state.view !== "board")
+
+function WorkView({ view, children }: { view: View; children: ReactNode }) {
+  const wb = useWorkbench()
+  const present = useIsPresent()
+  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)")
+  return (
+    <motion.div
+      data-work-view={view}
+      {...wb.historySurface("view")}
+      data-launch-surface=""
+      inert={!present}
+      className="absolute inset-0 isolate"
+      {...workViewMotion(view === "board", reduced)}
+    >
+      {children}
+    </motion.div>
+  )
+}
+
 function WorkbenchShell() {
   const wb = useWorkbench()
   const narrow = useNarrow()
+  const { drawer, canvasTarget, setCrowdedId } = useInspectorSurface(narrow)
+  // Keep the outgoing surface in place while its lazy sibling loads. Start
+  // both sides of the move in the same commit, never against a blank fallback.
+  const view = useDeferredValue(wb.view)
   const drafts = useDraftSync()
   const shell = useRef<HTMLElement>(null)
   const [width, setWidth] = useState(() => window.innerWidth)
   useHotkeys({
+    runHistory: wb.runHistory,
     toggleScratchpad: () => wb.toggleScratchpad(),
     closeTopmost: wb.closeTopmost,
   })
@@ -99,110 +157,86 @@ function WorkbenchShell() {
     return () => obs.disconnect()
   }, [])
 
-  const dock = narrow || wb.dock.hidden
-    ? 0
-    : wb.dock.collapsed
-      ? PANEL.dock.rail
-      : PANEL.dock.expanded
   const padOpen = wb.scratchpad.open && !narrow
-  const inspectorOpen = !!wb.inspect && !narrow
-  const insetL = padOpen
-    ? `calc(${PANEL_LEFT} + ${GAP * 2}px)`
-    : wb.dock.side === "left" && dock
-      ? dock + GAP * 2 + "px"
-      : GAP + 4 + "px"
-  const insetR = inspectorOpen
-    ? `calc(${PANEL_RIGHT} + ${GAP * 2}px)`
-    : wb.dock.side === "right" && dock
-      ? dock + GAP * 2 + "px"
-      : GAP + 4 + "px"
-  const covered = coveredInsets(wb, narrow)
-  const crowded = !narrow && width - covered.left - covered.right < 360
+  const inspectorOpen = drawer && !narrow
+  const covered = coveredInsets(wb, narrow, width, drawer)
+  const widths = covered.size
+  const insetL = (covered.left === 24 ? 16 : covered.left) + "px"
+  const insetR = (covered.right === 24 ? 16 : covered.right) + "px"
+  const availableWidth = width - covered.left - covered.right
+  const crowded = !narrow && availableWidth < 360
+  // The external rail needs 36px plus its 4px offset from the drawer.
+  const inlineRail = narrow || availableWidth < 40
   const headerLeft = crowded && padOpen ? "12px" : insetL
   const headerRight = crowded && inspectorOpen ? "12px" : insetR
 
   return (
     <main
       ref={shell}
-      className="relative h-dvh overflow-hidden bg-surface text-foreground"
+      className="relative h-dvh overflow-clip bg-surface text-foreground"
       style={{
         "--inset-l": insetL, "--inset-r": insetR,
         "--header-h": wb.headerHeight + "px",
         "--panel-top": crowded ? "var(--header-h)" : "12px",
-        "--panel-max-width": padOpen && inspectorOpen ? "calc((100vw - 36px) / 2)" : "calc(100vw - 24px)",
+        "--panel-max-width": widths.cap + "px",
+        "--notebook-width": widths.left + "px",
+        "--inspector-width": narrow ? "min(440px, calc(100vw - 24px))" : widths.right + "px",
       } as CSSProperties}
     >
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={wb.view}
-          className="absolute inset-0"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1, transition: VIEW_IN }}
-          exit={{ opacity: 0, transition: VIEW_OUT }}
-        >
-          <Suspense
-            fallback={
-              <div className="grid h-full place-items-center">
-                <Loading className="w-80" />
-              </div>
-            }
-          >
-            {wb.view === "canvas" ? (
-              <MenuDesignCanvas key={wb.space} />
+      <Suspense
+        fallback={
+          <div className="grid h-full place-items-center">
+            <Loading className="w-80" />
+          </div>
+        }
+      >
+        <AnimatePresence initial={false}>
+          <WorkView key={view} view={view}>
+            {view === "canvas" ? (
+              <MenuDesignCanvas key={wb.space} inspector={canvasTarget} drawerOpen={drawer} onCrowded={setCrowdedId} />
             ) : (
-              <KitchenBoard />
+              <BoardSurface state={wb} />
             )}
-          </Suspense>
-        </motion.div>
-      </AnimatePresence>
+          </WorkView>
+        </AnimatePresence>
+      </Suspense>
       <div
         style={{ left: headerLeft, right: headerRight }}
         className="header-position absolute top-3 z-10"
       >
-        <PipelineHeader />
+        <PipelineHeader sceneSlot={wb.view === "board" ? <KitchenScene /> : <TableScene />} />
       </div>
-      <FloatingDock />
-      <AnimatePresence>
-        {wb.mini && wb.view === "canvas" && (
-          <RequirementExecutionWindow
-            key={wb.mini}
-            id={wb.mini}
-            insetLeft={covered.left}
-            headerHeight={wb.headerHeight}
-            close={wb.closeMini}
-          />
-        )}
-      </AnimatePresence>
+      <FloatingDock drawerOpen={drawer} />
       <Suspense
         fallback={
-          wb.inspect ? (
-            <aside className="inspector absolute top-(--panel-top) right-3 bottom-3 z-20 w-[min(440px,calc(100vw-24px))]">
+          drawer ? (
+            <aside className="inspector absolute top-(--panel-top) right-3 bottom-3 z-20 w-(--inspector-width)">
               <Loading />
             </aside>
           ) : null
         }
       >
-        <AnimatePresence>
-          {wb.inspect && (
-            <Inspector
-              key={wb.inspect.id}
-              id={wb.inspect.id}
-              task={wb.inspect.nodeKind === "task"}
-              open={wb.openInspector}
-              close={() => wb.openInspector(null)}
-              locate={wb.locateOnCanvas}
-              mini={wb.openMini}
-              brand={
-                wb.dock.side === "right" && wb.dock.hidden
-                  ? () => wb.openInspector(null)
-                  : undefined
-              }
-            />
-          )}
-        </AnimatePresence>
+        <InlineDetailRail value={inlineRail}>
+          <AnimatePresence>
+            {drawer && wb.inspect && (
+              <Inspector
+                key={wb.inspect.id}
+                id={wb.inspect.id}
+                task={wb.inspect.nodeKind === "task"}
+                open={wb.openInspector}
+                close={() => wb.closeInspector(wb.inspect!.id)}
+                brand={
+                  !narrow && wb.dock.side === "right" && drawer
+                    ? () => wb.closeInspector(wb.inspect!.id)
+                    : undefined
+                }
+              />
+            )}
+          </AnimatePresence>
+        </InlineDetailRail>
       </Suspense>
       <Suspense fallback={null}>
-        {padUsed && <ScratchpadPanel loaded={!!drafts.data} />}
+        {padUsed && <ScratchpadPanel drawerOpen={drawer} loaded={!!drafts.data} error={drafts.error} retry={drafts.refetch} />}
       </Suspense>
       <Suspense fallback={null}>
         {convertUsed && <ConvertDialog />}

@@ -1,0 +1,121 @@
+.guide {
+  --guide-accent: color-mix(in oklab, var(--primary), var(--foreground) 15%);
+  --guide-text: color-mix(in oklch, var(--foreground) 85%, var(--background));
+  --guide-offset: 5.5rem;
+}
+.dark .guide {
+  --guide-accent: color-mix(in oklab, var(--primary), var(--foreground) 45%);
+}
+.guide a:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+.guide-index {
+  position: sticky;
+  top: var(--guide-offset);
+  max-height: calc(100dvh - var(--guide-offset) - 1rem);
+  overflow-y: auto;
+}
+.guide-index a {
+  border-inline-start: 2px solid var(--border);
+}
+.guide-index a:focus-visible {
+  outline-offset: -2px;
+}
+.guide-index a[aria-current] {
+  border-color: var(--guide-accent);
+  background: var(--muted);
+  color: var(--guide-accent);
+  font-weight: 600;
+}
+.guide-demo-step {
+  animation: remy-fade-in 200ms var(--lift-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .guide-demo-step { animation-duration: 100ms; }
+}
+.guide section[id] {
+  scroll-margin-block-start: var(--guide-offset);
+}
+.guide section:last-of-type {
+  min-height: calc(100dvh - var(--guide-offset) - 6rem);
+}
+.guide-section {
+  color: var(--guide-text);
+  line-height: 1.95;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.guide-section :is(h3, strong, dt) {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.guide-section h3 {
+  letter-spacing: -0.02em;
+}
+.guide-section h3:not(:first-child) {
+  padding-block-start: 0.5rem;
+}
+.guide-section a {
+  color: var(--guide-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+.guide-section ol:not(.guide-stages) {
+  list-style: decimal;
+  padding-inline-start: 1.5rem;
+}
+.guide-section ol:not(.guide-stages) > li {
+  padding-inline-start: 0.375rem;
+}
+.guide-section li::marker {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--guide-accent);
+}
+.guide-section :is(ol:not(.guide-stages), .guide-help) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.guide-section pre {
+  background: var(--surface);
+  border-inline-start: 2px solid var(--border);
+  padding: 0.625rem 1rem;
+  margin-block-start: 0.75rem;
+  white-space: pre-wrap;
+}
+.guide-section aside {
+  border-inline-start: 2px solid var(--brand);
+  padding-inline-start: 1rem;
+  color: color-mix(in oklch, var(--foreground) 75%, var(--background));
+}
+.guide-stages {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.75rem 0.25rem;
+  padding-block: 0.5rem;
+}
+.guide-stages li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+.guide-stages img { object-fit: contain; aspect-ratio: 1; }
+.guide-keys > div {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.5rem;
+  padding-block: 0.5rem;
+}
+.guide-keys > div + div { border-top: 1px solid var(--border); }
+@media (max-width: 42rem), (min-width: 48rem) and (max-width: 54rem) {
+  .guide-stages { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 28rem) {
+  .guide-keys > div { grid-template-columns: 1fr; gap: 0; }
+}

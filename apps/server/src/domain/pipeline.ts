@@ -1,6 +1,6 @@
 import { stages, type Pipeline, type WorkNode } from "@remy/shared"
 import { rows, type DB } from "../db"
-import { project, projects } from "./model"
+import { project, projects, taskStageSql } from "./model"
 
 export function pipeline(db: DB, space: string): Pipeline {
   const pid = space === "all" || space === "none" ? null : project(db, space).id
@@ -16,10 +16,9 @@ export function pipeline(db: DB, space: string): Pipeline {
     Pick<WorkNode, "nodeKind" | "status" | "stage"> & { count: number }
   >(
     db,
-    `SELECT n.node_kind,n.status,s.stage,count(*) AS count FROM nodes n
-     LEFT JOIN task_work_streams s ON s.task_node_id=n.id AND s.kind='main' AND s.cancelled_at IS NULL
+    `SELECT n.node_kind,n.status,${taskStageSql} AS stage,count(*) AS count FROM nodes n
      WHERE n.archived_at IS NULL AND (?='all' OR n.project_id IS ?)
-     GROUP BY n.node_kind,n.status,s.stage`,
+     GROUP BY n.node_kind,n.status,stage`,
     space,
     pid,
   )

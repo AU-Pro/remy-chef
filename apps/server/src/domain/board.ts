@@ -201,13 +201,18 @@ export function move(c: Context, v: S.BoardMove) {
       toStage = bound[0]
     }
     if (v.action && action !== v.action) conflict("操作与目标阶段不一致")
-    if (action)
-      transition(c, task.streamId!, {
+    if (action && c.actor.actorKind === "agent")
+      conflict("请使用 remy_report_stage 回报阶段，卡片将自动移到对应列")
+    if (action) {
+      const updated = transition(c, task.streamId!, {
         action,
         toStage,
         reason: v.reason,
         expectedStageRevision: v.expectedStageRevision,
       })
+      if (!bound.includes(updated.stage!))
+        conflict("仍有必需批次停留在前一阶段，请先在「T3 批次」推进该批次")
+    }
   } else if (v.action) conflict("布局调整不接受阶段命令")
   place(c.db, task, v.view.track, target.id, v.beforeTaskId, v.afterTaskId)
   compact(c.db)

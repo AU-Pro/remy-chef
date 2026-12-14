@@ -4,14 +4,14 @@ import { cn } from "cn"
 
 const alertVariants = cva(
   [
-    "relative w-full text-sm border has-[>svg]:grid-cols-[calc(var(--spacing)*3)_1fr] grid-cols-[0_1fr] grid gap-y-0.5 items-center [&>svg:not([class*=size-])]:size-4",
+    "relative w-full text-sm border has-[>svg]:grid-cols-[calc(var(--spacing)*3)_1fr] has-[>img]:grid-cols-[auto_1fr] grid-cols-[0_1fr] grid gap-y-0.5 items-center [&>svg:not([class*=size-])]:size-4",
     "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_[data-slot=alert-action]]:sm:row-end-3",
     "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:items-start",
     "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_svg]:translate-y-0.5",
     "rounded-lg",
     "px-3",
     "py-2.5",
-    "has-[>svg]:gap-x-2.5",
+    "has-[>svg]:gap-x-2.5 has-[>img]:gap-x-2.5",
   ],
   {
     variants: {
