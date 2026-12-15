@@ -1,6 +1,127 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import type { BoardMove, WorkNode } from "../packages/shared/src"
+import { move } from "../apps/server/src/domain/board"
+import { context } from "../apps/server/src/domain/model"
 import { setup, snapshot } from "./support"
+
+function drag(task: WorkNode, toColumnId: string): BoardMove {
+  return {
+    view: { track: "global", filter: "all" },
+    taskId: task.id,
+    fromColumnId: task.globalBoardColumnId!,
+    toColumnId,
+    expectedStageRevision: task.stageRevision!,
+  }
+}
+
+describe("人工拖动推进主线", () => {
+  it("方案中可直接拖到执行中和待验收，每次只记录一次真实的阶段变化", async (t) => {
+    const { db, req, make } = setup(t)
+    const task = await make("task", "本地任务")
+    const plan = await req("POST", "/board/moves", drag(task, "global_plan"))
+    const build = drag(plan, "global_build")
+    await req("POST", "/evolution/freeze", { nodeIds: [task.id] })
+    const frozen = snapshot(db)
+    await req("POST", "/board/moves", build, 409)
+    assert.deepEqual(snapshot(db), frozen)
+    await req("POST", "/evolution/unfreeze", { nodeIds: [task.id] })
+
+    const coding = await req("POST", "/board/moves", build)
+    assert.deepEqual([coding.stage, coding.stageRevision, coding.globalBoardColumnId], ["coding", 3, "global_build"])
+    const before = snapshot(db)
+    const stale = await req("POST", "/board/moves", build, 409)
+    assert.equal(stale.error.code, "revision_conflict")
+    await req("POST", "/board/moves", drag(coding, "global_plan"), 409)
+    await req("POST", "/board/moves", drag(coding, "global_done"), 409)
+    await req("POST", "/board/moves", { ...drag(coding, "global_done"), action: "accept" }, 409)
+    assert.deepEqual(snapshot(db), before)
+
+    const accept = await req("POST", "/board/moves", drag(coding, "global_accept"))
+    assert.deepEqual([accept.stage, accept.status, accept.stageRevision, accept.roundNo], ["human_accept", "open", 4, 1])
+    const history = db.prepare(`
+      SELECT h.stage_revision,h.from_stage,h.to_stage,a.actor_kind,a.thread_link_id
+      FROM stage_history h JOIN activity_events a ON a.id=h.activity_event_id
+      WHERE h.stream_id=? ORDER BY h.stage_revision
+    `).all(task.streamId)
+    assert.deepEqual(history.map((row) => Object.values(row)), [
+      [1, null, "clarify", "human", null],
+      [2, "clarify", "plan", "human", null],
+      [3, "plan", "coding", "human", null],
+      [4, "coding", "human_accept", "human", null],
+    ])
+    await req("POST", "/board/moves", drag(accept, "global_done"), 409)
+    const done = await req("POST", "/board/moves", { ...drag(accept, "global_done"), action: "accept" })
+    assert.equal(done.status, "completed")
+    await req("POST", "/board/moves", drag(done, "global_accept"), 409)
+  })
+
+  it("身份与拖动来源由服务端决定，详情和非人工调用不能跨步骤", async (t) => {
+    const { db, req, make } = setup(t)
+    const task = await make("task", "逐步推进")
+    const build = drag(task, "global_build")
+    const before = snapshot(db)
+    for (const actorKind of ["agent", "bridge"] as const) {
+      const caller = context(db, { actorKind, actorId: "local", source: "http" })
+      assert.throws(() => move(caller, build), { status: 409 })
+    }
+    for (const extra of [{ actorKind: "human" }, { toStage: "coding" }, { streamId: task.streamId }])
+      await req("POST", "/board/moves", { ...build, ...extra }, 422)
+    const path = "/streams/" + task.streamId + "/stage"
+    const command = { action: "advance", toStage: "coding", expectedStageRevision: 1 }
+    await req("POST", path, { ...command, source: "board" }, 422)
+    await req("POST", path, command, 409)
+    assert.deepEqual(snapshot(db), before)
+  })
+
+  it("派发排队、待回报和已解绑的主线都不能跨步骤，原有相邻推进仍可用", async (t) => {
+    const { db, req, make } = setup(t)
+    const task = await make("task", "已派发")
+    db.prepare(`INSERT INTO t3_thread_links(id,stream_id,dispatch_code,is_stage_writer,sync_state)
+      VALUES('main',?,'queue',1,'dispatching')`).run(task.streamId)
+    const checkBlocked = async () => {
+      const before = snapshot(db)
+      await req("POST", "/board/moves", drag(task, "global_build"), 409)
+      assert.deepEqual(snapshot(db), before)
+    }
+    await checkBlocked()
+    db.exec("UPDATE t3_thread_links SET sync_state='stage_pending', t3_thread_id='thread' WHERE id='main'")
+    await checkBlocked()
+    db.exec("UPDATE t3_thread_links SET detached_at='2026-12-15', is_stage_writer=0 WHERE id='main'")
+    await checkBlocked()
+    const plan = await req("POST", "/board/moves", drag(task, "global_plan"))
+    assert.equal(plan.stage, "plan")
+  })
+
+  it("批次派发不等于主线派发，必需批次阻塞验收和看板移列时整笔回滚", async (t) => {
+    const { db, req, make } = setup(t)
+    const task = await make("task", "有批次的任务")
+    const batches = "/tasks/" + task.id + "/batches"
+    const optional = await req("POST", batches, { title: "可选", required: false }, 201)
+    db.prepare(`INSERT INTO t3_thread_links(id,stream_id,dispatch_code,is_stage_writer,sync_state)
+      VALUES('batch',?,'other',1,'stage_pending')`).run(optional.streams[1].id)
+    const coding = await req("POST", "/board/moves", drag(task, "global_build"))
+    assert.equal(coding.stage, "coding")
+    assert.equal(db.prepare("SELECT awaiting_report FROM t3_thread_links").get()!.awaiting_report, 1)
+    await req("POST", batches, { title: "必需" }, 201)
+    const projected = (await req("GET", "/nodes/" + task.id)).node
+    assert.equal(projected.stage, "clarify")
+    const testing = await req("POST", "/board/columns", {
+      scope: "global", name: "测试", boundStages: ["testing"],
+    }, 201)
+    const before = snapshot(db)
+    for (const [column, message] of [
+      ["global_plan", /当前阶段/],
+      [testing.id, /仍有必需批次/],
+      ["global_accept", /请先交付必需批次/],
+    ] as const) {
+      const result = await req("POST", "/board/moves", drag(projected, column), 409)
+      assert.match(result.error.message, message)
+    }
+    assert.deepEqual(snapshot(db), before)
+  })
+})
+
 describe("6 · 双轨投影、筛选排序、模板往返与删列", () => {
   it("详情、画布、主板、迷你板和 Task 流程共享卡片颜色", async (t) => {
     const { req, make } = setup(t)

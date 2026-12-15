@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo } from "react"
 import { useStore } from "@xyflow/react"
 import { useWorkbench, type NodeLink } from "@/app/workbench-state"
 import { Popover, PopoverContent } from "@/components/ui/popover"
-import { Frame, FramePanel } from "@/components/reui/frame"
+import { Frame } from "@/components/reui/frame"
 import { DetailCore } from "@/features/inspector/inspector-shell"
 
 export function CanvasInspector({
@@ -80,19 +80,17 @@ export function CanvasInspector({
         collisionAvoidance={{ side: "flip", align: "shift", fallbackAxisSide: "none" }}
         positionerClassName="canvas-inspector-position"
         render={<Frame spacing="sm" />}
-        className="canvas-inspector motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
+        className="inspector-frame canvas-inspector motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
         style={{ width: Math.min(420, room) }}
         finalFocus={false}
       >
-        <FramePanel className="flex min-h-0 flex-1 flex-col gap-3 overflow-visible">
-          <DetailCore
-            popover
-            id={target.id}
-            task={target.nodeKind === "task"}
-            close={() => wb.closeInspector(target.id)}
-            open={wb.openInspector}
-          />
-        </FramePanel>
+        <DetailCore
+          popover
+          id={target.id}
+          task={target.nodeKind === "task"}
+          close={() => wb.closeInspector(target.id)}
+          open={wb.openInspector}
+        />
       </PopoverContent>
     </Popover>
   )

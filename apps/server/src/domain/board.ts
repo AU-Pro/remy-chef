@@ -204,12 +204,17 @@ export function move(c: Context, v: S.BoardMove) {
     if (action && c.actor.actorKind === "agent")
       conflict("请使用 remy_report_stage 回报阶段，卡片将自动移到对应列")
     if (action) {
-      const updated = transition(c, task.streamId!, {
-        action,
-        toStage,
-        reason: v.reason,
-        expectedStageRevision: v.expectedStageRevision,
-      })
+      const updated = transition(
+        c,
+        task.streamId!,
+        {
+          action,
+          toStage,
+          reason: v.reason,
+          expectedStageRevision: v.expectedStageRevision,
+        },
+        "board",
+      )
       if (!bound.includes(updated.stage!))
         conflict("仍有必需批次停留在前一阶段，请先在「T3 批次」推进该批次")
     }

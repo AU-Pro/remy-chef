@@ -5,18 +5,14 @@ import { client } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Frame, FramePanel } from "@/components/reui/frame"
+import { freezeAction } from "@/features/inspector/node-actions"
 import { canMerge } from "./merge-preview"
 import { FrameInlineEditor } from "./frame-inline-editor"
 
 export type EvolutionOp = "merge" | "split" | "quick-task" | "freeze" | "unfreeze"
 const openTopic = (n: WorkNode) => n.status === "open" && (n.nodeKind === "proposal" || n.nodeKind === "idea")
 
-export function freezeAction(nodes: WorkNode[]) {
-  if (!nodes.length) return null
-  if (nodes.every((n) => n.status === "open")) return "freeze"
-  if (nodes.every((n) => n.status === "snoozed" && n.cryoOverride === "frozen")) return "unfreeze"
-  return null
-}
+export { freezeAction }
 
 function Divider() {
   return <Separator orientation="vertical" className="my-auto h-4" />

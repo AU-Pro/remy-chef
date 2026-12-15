@@ -1,4 +1,4 @@
-import { Columns3, LayoutTemplate, MoreHorizontal } from "lucide-react"
+import { Columns3, FilterX, LayoutTemplate, MoreHorizontal } from "lucide-react"
 import { NewTaskIcon } from "@/components/scenes/rubber-hose-icons"
 import type { Board, Project } from "@remy/shared"
 import { Button } from "@/components/ui/button"
@@ -39,25 +39,38 @@ export function BoardToolbar({
   if (wb.boardFocus && !requirements.some((r) => r.id === wb.boardFocus))
     focusOptions.push([wb.boardFocus, "当前需求"])
   return (
-    <div className="pointer-events-auto flex min-w-0 items-center gap-2">
-      <WorkspacePicker
-        includeAll
-        label="项目筛选"
-        projects={wb.projects}
-        value={wb.boardFilter}
-        onValueChange={wb.setBoardFilter}
-        className="w-[190px] max-w-[54%]"
-      />
-      <Separator orientation="vertical" className="my-auto hidden h-4 @xl:block" />
-      <OptionSelect
-        label="按需求聚焦"
-        className="min-w-0 flex-1 @xl:w-44 @xl:flex-none"
-        value={wb.boardFocus ?? ALL}
-        options={focusOptions}
-        disabled={!data}
-        onValueChange={(v) => wb.setBoardFocus(v === ALL ? null : v)}
-      />
-      <div className="ml-auto flex items-center gap-1">
+    <div className="pointer-events-auto flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 grow basis-72 items-center gap-2 @max-[16rem]:flex-col">
+        <WorkspacePicker
+          includeAll
+          label="项目筛选"
+          projects={wb.projects}
+          value={wb.boardFilter}
+          onValueChange={wb.setBoardFilter}
+          className="w-[190px] max-w-[54%] @max-[16rem]:max-w-full"
+        />
+        <Separator orientation="vertical" className="my-auto hidden h-4 @xl:block" />
+        <OptionSelect
+          label="按需求聚焦"
+          className="min-w-0 flex-1 @max-[16rem]:w-full @max-[16rem]:flex-none @xl:w-44 @xl:flex-none"
+          value={wb.boardFocus ?? ALL}
+          options={focusOptions}
+          disabled={!data}
+          onValueChange={(v) => wb.setBoardFocus(v === ALL ? null : v)}
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          aria-label="清除筛选"
+          title="清除筛选"
+          disabled={wb.boardFilter === "all" && !wb.boardFocus}
+          onClick={() => wb.setBoardFilter("all")}
+        >
+          <FilterX aria-hidden />
+          <span className="hidden @2xl:inline">清除筛选</span>
+        </Button>
+      </div>
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
         <Button type="button" size="default" aria-label="新建 Task" className="remy-key-btn" onClick={createTask}>
           <NewTaskIcon />
           <span className="hidden @xl:inline">新建 Task</span>

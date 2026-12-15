@@ -19,8 +19,8 @@ export function TaskPreview({
     <HoverCard open={shown && !disabled} onOpenChange={setShown}>
       <HoverCardTrigger
         delay={300}
-        render={<button type="button" />}
-        className="task-title text-left text-sm leading-snug font-semibold wrap-anywhere outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+        render={<button type="button" disabled={disabled} />}
+        className="task-title text-left wrap-anywhere outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:pointer-events-none"
         onClick={(event) => {
           setShown(false)
           if (url && (event.metaKey || event.ctrlKey)) {

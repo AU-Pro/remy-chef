@@ -292,7 +292,7 @@ function BoardSkeleton({ mini }: { mini: boolean }) {
       className="flex w-max gap-3"
     >
       {Array.from({ length: mini ? 3 : 5 }, (_, i) => (
-        <Frame key={i} spacing="sm" className={mini ? "w-56" : "w-76"}>
+        <Frame key={i} spacing="sm" className={mini ? "w-56" : "w-81"}>
           <FrameHeader>
             <Skeleton className="h-5 w-24" />
           </FrameHeader>
@@ -416,15 +416,6 @@ function BoardContent({
                         isDragging={!!drag}
                         highlight={highlight}
                         open={wb.openInspector}
-                        locate={
-                          mini
-                            ? undefined
-                            : (t) =>
-                                wb.locateOnCanvas({
-                                  id: t.id,
-                                  projectId: t.projectId,
-                                })
-                        }
                         focusRequirement={focusRequirement}
                         hoverRequirement={mini ? () => {} : setHoverReq}
                       />

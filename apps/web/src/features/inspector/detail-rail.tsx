@@ -14,6 +14,7 @@ import { RequirementTools } from "./node-editor"
 import { TaskStages, TaskHistory } from "./task-process-card"
 import { ExecutionData } from "./execution"
 import { TaskBatches } from "./task-batches"
+import { freezeControl } from "./node-actions"
 
 const levels: Option[] = ["未标记", "低", "中", "高"].map((v, i) => [String(i), v])
 
@@ -161,7 +162,7 @@ export function DetailRail({ d, p }: { d: Detail | Process; p: InspectorActions 
       </Popover>
     )
   }
-  const thaw = n.status === "snoozed"
+  const freeze = freezeControl(n)
   return (
     <div
       ref={rail}
@@ -206,16 +207,12 @@ export function DetailRail({ d, p }: { d: Detail | Process; p: InspectorActions 
         type="button"
         size="icon-sm"
         variant="ghost"
-        aria-label={thaw ? "解冻" : "冻结"}
-        title={thaw ? "解冻" : "冻结"}
-        disabled={thaw ? n.cryoOverride !== "frozen" : n.status !== "open"}
-        onClick={() =>
-          void act(() =>
-            write("/evolution/" + (thaw ? "unfreeze" : "freeze"), "POST", { nodeIds: [n.id] }),
-          )
-        }
+        aria-label={freeze.label}
+        title={freeze.label}
+        disabled={freeze.disabled}
+        onClick={freeze.onClick}
       >
-        {thaw ? <Sun /> : <Snowflake />}
+        {n.status === "snoozed" ? <Sun /> : <Snowflake />}
       </Button>
     </div>
   )

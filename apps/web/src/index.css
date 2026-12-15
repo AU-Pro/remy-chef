@@ -623,6 +623,33 @@ button.dock-row:hover {
   border: 2px solid color-mix(in srgb, var(--lane-title) 58%, transparent);
   box-shadow: 0 4px 0 color-mix(in srgb, var(--lane-title) 20%, transparent);
 }
+.task-surface { --frame-panel-radius: var(--radius-xl); }
+.task-surface, .task-card {
+  background: var(--task-bg, var(--material-raised));
+}
+.task-stripe {
+  position: absolute;
+  inset: 0 var(--radius-lg) auto;
+  height: 3px;
+  border-radius: var(--radius-lg);
+  background: var(--task-accent);
+  pointer-events: none;
+}
+.task-title {
+  @apply text-base leading-snug font-semibold;
+}
+.task-actions {
+  margin: auto 6px calc(-1 * var(--card-spacing, 12px));
+  padding: 6px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--task-accent) 13%, var(--task-bg, var(--material-raised)));
+}
+.task-card > .task-actions { margin-inline: -6px; }
+.task-actions [data-slot="button-group"] {
+  border: 1px solid color-mix(in srgb, var(--task-accent) 22%, var(--border));
+  border-radius: var(--radius-lg);
+}
+.task-actions [data-launch-task] { flex-grow: 1; }
 .task-card::before {
   border: 1px solid color-mix(in srgb, var(--task-accent, var(--lane-title)) 22%, transparent);
   transition: opacity 150ms;
@@ -634,8 +661,6 @@ button.dock-row:hover {
 .task-card {
   overflow: visible;
   padding: 12px;
-  border-radius: 10px;
-  background: var(--task-bg, var(--material-raised));
   border-color: var(--task-border, var(--border));
   box-shadow: 0 1px 3px rgb(16 24 40 / .07);
   transition:
@@ -860,27 +885,23 @@ button.dock-row:hover {
 }
 .selection-tray > [data-slot=frame-panel] { width: max-content; overflow: visible; white-space: nowrap; }
 
-.canvas-inspector {
+.inspector-frame {
   --frame-radius: var(--radius-2xl);
   --frame-panel-radius: var(--radius-xl);
   --frame-panel-border-color: color-mix(in oklch, var(--border) 80%, transparent);
-  height: min(500px, var(--available-height));
   padding: 6px;
   border: 2px solid var(--inspector-outline);
   border-radius: var(--frame-radius);
   background: color-mix(in srgb, var(--scene-lavender) 7%, var(--muted));
   box-shadow: 0 3px 0 color-mix(in srgb, var(--brand) 22%, var(--surface)), var(--elevation-sm);
 }
+.canvas-inspector { height: min(500px, var(--available-height)); }
 .detail-subpanel { max-height: var(--available-height); }
 @media (min-width: 768px) {
   .detail-rail[aria-orientation="vertical"] {
-    @apply rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10;
+    @apply p-1 text-popover-foreground;
     position: absolute;
-    top: 0;
-    right: calc(100% + 4px);
     flex-direction: column;
-  }
-  .canvas-inspector .detail-rail {
     top: -8px;
     right: calc(100% + 12px);
     border: 1px solid var(--inspector-outline);

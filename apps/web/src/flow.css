@@ -106,7 +106,7 @@
 .flow-tile[data-kind=idea] { --kind-color: var(--scene-yellow); --icon-motion: icon-ring; }
 .flow-tile[data-kind=proposal] { --kind-color: var(--scene-blue); --icon-motion: icon-dot; }
 .flow-tile[data-kind=requirement] { --kind-color: var(--scene-lavender); --icon-motion: icon-ticket; }
-.flow-tile[data-kind=task] { --kind-color: var(--scene-mint); --icon-motion: icon-pan; }
+.flow-tile[data-kind=task] { --kind-color: var(--task-accent); --icon-motion: icon-pan; }
 .flow-tile[data-kind=note] { --kind-color: var(--scene-coral); --icon-motion: icon-pin; }
 .flow-tile::before, .flow-tile::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;

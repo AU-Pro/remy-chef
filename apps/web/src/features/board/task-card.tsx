@@ -1,15 +1,13 @@
-import { useEffect, useRef, type ReactNode, type CSSProperties } from "react"
-import { GripVertical, LocateFixed, Palette } from "lucide-react"
+import { useEffect, useRef, type ReactNode } from "react"
+import { GripVertical } from "lucide-react"
 import { stageNames, stages, type Board, type WorkNode } from "@remy/shared"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { KanbanItemHandle } from "@/components/reui/kanban"
 import type { Highlight } from "@/app/workbench-state"
 import { StageBadge } from "@/components/node-meta"
 import { FramePanel } from "@/components/reui/frame"
-import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover"
-import { CardColorPicker } from "./card-color-picker"
+import { taskStyle } from "./board-colors"
 import { StageScene } from "./stage-scene"
 import { LineageChip } from "./lineage-chip"
 import { CardActions } from "@/features/inspector/card-actions"
@@ -26,7 +24,6 @@ export function TaskCard({
   isDragging,
   highlight,
   open,
-  locate,
   focusRequirement,
   hoverRequirement,
 }: {
@@ -40,7 +37,6 @@ export function TaskCard({
   isDragging: boolean
   highlight: Highlight | null
   open?: (n: WorkNode, trigger?: HTMLElement) => void
-  locate?: (n: WorkNode) => void
   focusRequirement?: (id: string) => void
   hoverRequirement?: (id: string | null) => void
 }) {
@@ -49,7 +45,10 @@ export function TaskCard({
   useEffect(() => {
     if (lit) ref.current?.scrollIntoView({ block: "nearest", inline: "center" })
   }, [lit, highlight?.seq])
-  const scene = sceneSlot ?? (n.stage && <StageScene taskId={n.id} stage={n.stage} stageVersion={n.stageRevision} paused={preview || isDragging} laneColor={laneColor} />)
+  const disabled = preview || isDragging
+  const scene = sceneSlot ?? (n.stage && (
+    <StageScene taskId={n.id} stage={n.stage} stageVersion={n.stageRevision} paused={disabled} laneColor={laneColor} />
+  ))
   const step = stages.indexOf(n.stage!) + 1
   return (
     <FramePanel
@@ -59,20 +58,9 @@ export function TaskCard({
       aria-hidden={preview || undefined}
       data-completed={n.stage === "completed" || undefined}
       data-dimmed={dimmed || undefined}
-      style={
-        {
-          "--lane-title": `var(--board-tone-${laneColor ?? "muted"}-title)`,
-          ...(n.cardColor
-            ? {
-                "--task-accent": `var(--board-tone-${n.cardColor}-title)`,
-                "--task-bg": `var(--board-tone-${n.cardColor}-card)`,
-                "--task-border": `var(--board-tone-${n.cardColor}-${n.cardColor === (laneColor ?? "muted") ? "border-strong" : "border"})`,
-              }
-            : {}),
-        } as CSSProperties
-      }
+      style={taskStyle(n.cardColor, laneColor)}
       data-scene={!!scene || undefined}
-      className="task-card group/task flex flex-col gap-1.5"
+      className="task-card task-surface flex flex-col gap-1.5"
     >
       {lit && (
         <span
@@ -81,76 +69,25 @@ export function TaskCard({
           className="remy-highlight pointer-events-none absolute inset-0 z-20 rounded-[inherit] ring-2 ring-brand ring-inset"
         />
       )}
-      <div className="flex min-h-7 items-center gap-1">
+      <span className="task-stripe" aria-hidden />
+      <div className="flex min-h-7 items-center justify-between gap-1">
         <span className="min-w-0 truncate text-xs text-muted-foreground" title={n.projectName ?? "无项目"}>
           {n.projectName ?? "无项目"}
         </span>
         {!preview && (
-          <>
-            {/* Collapse only the secondary actions. The project can grow without moving Edit or T3. */}
-            <span className="relative z-10 ml-auto flex max-w-0 shrink-0 justify-end gap-1 opacity-0
-              group-hover/task:max-w-none group-hover/task:opacity-100
-              group-focus-within/task:max-w-none group-focus-within/task:opacity-100
-              has-aria-expanded:max-w-none has-aria-expanded:opacity-100
-              [@media(hover:none),(any-pointer:coarse)]:max-w-none [@media(hover:none),(any-pointer:coarse)]:opacity-100">
-              <Popover>
-                <PopoverTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={"设置卡片背景色 · " + n.title}
-                    />
-                  }
-                >
-                  <Palette />
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-fit">
-                  <CardColorPicker n={n} />
-                </PopoverContent>
-              </Popover>
-              {locate && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label="回菜品设计台定位"
-                        onClick={() => locate(n)}
-                      />
-                    }
-                  >
-                    <LocateFixed />
-                  </TooltipTrigger>
-                  <TooltipContent>回菜品设计台定位</TooltipContent>
-                </Tooltip>
-              )}
-            </span>
-            <CardActions node={n} edit={open} compact={mini} disabled={isDragging} />
-            <KanbanItemHandle
-              className="relative z-10 touch-none text-muted-foreground"
-              render={
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={"拖动" + n.title}
-                />
-              }
-            >
-              <GripVertical />
-            </KanbanItemHandle>
-          </>
+          <KanbanItemHandle
+            className="relative z-10 touch-none text-muted-foreground"
+            render={<Button type="button" size="icon-sm" variant="ghost" aria-label={"拖动" + n.title} />}
+          >
+            <GripVertical aria-hidden />
+          </KanbanItemHandle>
         )}
       </div>
-      <TaskPreview task={n} open={open} disabled={preview || isDragging} />
-      {!mini && <LineageChip lineage={lineage} onFocus={focusRequirement} onHover={hoverRequirement} />}
+      <TaskPreview task={n} open={open} disabled={disabled} />
+      {!mini && <LineageChip lineage={lineage} onFocus={focusRequirement} onHover={hoverRequirement} disabled={disabled} />}
       <div className="pointer-events-none flex items-center gap-3">
         {scene && (
-          <div className={mini ? "stage-slot size-13 shrink-0" : "stage-slot size-16 shrink-0"}>
+          <div className="stage-slot size-13 shrink-0">
             {scene}
           </div>
         )}
@@ -167,6 +104,7 @@ export function TaskCard({
           />
         </div>
       </div>
+      <CardActions node={n} edit={open} compact={mini} disabled={disabled} />
     </FramePanel>
   )
 }

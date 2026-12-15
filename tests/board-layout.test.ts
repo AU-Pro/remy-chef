@@ -84,6 +84,9 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
 
     const area = (await board.boundingBox())!
     const left = (await first.boundingBox())!
+    assert.equal(left.width, 324)
+    const cardBox = (await firstCard.boundingBox())!
+    assert.equal(cardBox.width, await list.evaluate((el) => el.clientWidth))
     const headerArt = (await scene.boundingBox())!
     const stew = (await pot.boundingBox())!
     assert.ok(stew.width > headerArt.width / 2 && stew.width < headerArt.width)
@@ -97,7 +100,8 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
     assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth))
     const art = (await firstCard.locator(".stage-art").boundingBox())!
     const progress = (await firstCard.getByRole("progressbar").boundingBox())!
-    assert.ok(art.width > 50 && progress.x > art.x + art.width)
+    assert.equal(art.width, 52)
+    assert.ok(progress.x > art.x + art.width)
     assert.ok(progress.y > art.y && progress.y + progress.height < art.y + art.height)
     assert.equal(await firstCard.locator(".stage-prop").evaluate((el) => getComputedStyle(el).animationName), "none")
     assert.equal(await firstCard.locator("[data-launch-task]").evaluate((el) => getComputedStyle(el).opacity), "1")
@@ -123,6 +127,7 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
   assert.ok(scrollTop > 0)
   assert.equal(await preview.locator(".lane").evaluate((el) => el.scrollTop), scrollTop)
   assert.ok(Math.abs((await preview.boundingBox())!.height - left.height) < 1)
+  assert.equal((await preview.boundingBox())!.width, left.width)
   await page.keyboard.press("Escape")
   await page.mouse.up()
   await preview.waitFor({ state: "detached" })
@@ -133,13 +138,20 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
   const target = (await lanes.nth(1).locator(".task-card").first().boundingBox())!
   await page.mouse.move(grip.x + 10, grip.y + 10)
   await page.mouse.down()
-  await page.mouse.move(target.x + 100, target.y + 40, { steps: 10 })
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 10 })
   const moved = lanes.nth(1).locator(`[data-value="${id}"]`)
   await moved.waitFor()
   const response = page.waitForResponse("**/api/board/moves")
   await page.mouse.up()
   assert.ok((await response).ok())
+  await page.locator(".task-card[inert]").waitFor({ state: "detached" })
   await moved.getByRole("progressbar", { name: "任务进度 规划" }).waitFor()
+  for (const operation of ["undo", "redo"] as const) {
+    const saved = page.waitForResponse("**/api/history/" + operation)
+    await page.keyboard.press(operation === "undo" ? "Control+z" : "Control+Shift+z")
+    assert.ok((await saved).ok())
+    await (operation === "undo" ? first : lanes.nth(1)).locator(`[data-value="${id}"]`).waitFor()
+  }
 
   await req("PATCH", "/settings", { navDock: "left", navCollapsed: false })
   for (const cryoFirst of [false, true]) {

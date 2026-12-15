@@ -91,7 +91,13 @@ export function writeHistory(
   }
 }
 
-export function transition(c: Context, streamId: string, cmd: StageCommand, report?: StageReport) {
+export function transition(
+  c: Context,
+  streamId: string,
+  cmd: StageCommand,
+  source?: StageReport | "board",
+) {
+  const report = source === "board" ? undefined : source
   const stream = getStream(c.db, streamId)
   const task = node(c.db, stream.taskNodeId)
   if (report && report.taskId !== task.id) conflict("执行线不属于该 Task")
@@ -103,14 +109,28 @@ export function transition(c: Context, streamId: string, cmd: StageCommand, repo
   if (task.status === "snoozed") conflict("请先解冻 Task")
   if (task.status !== "open" || stream.handoffReadyAt) conflict("任务已完成或批次已交付")
   const rule = transitions.get(stream.stage)?.find((t) => t.action === cmd.action)
-  if (!rule || (cmd.toStage && cmd.toStage !== rule.target))
-    return conflict("当前阶段不能执行此操作")
+  if (!rule) return conflict("当前阶段不能执行此操作")
+  const target = cmd.toStage ?? rule.target
+  if (target !== rule.target) {
+    // A card may show an earlier batch stage. Only the actual main stream and
+    // its entire dispatch history (including detached links) govern a jump.
+    const targetIndex = stages.indexOf(target)
+    const canJump =
+      source === "board" &&
+      c.actor.actorKind === "human" &&
+      stream.kind === "main" &&
+      cmd.action === "advance" &&
+      targetIndex > stages.indexOf(stream.stage) &&
+      targetIndex <= stages.indexOf("human_accept") &&
+      !c.db.prepare("SELECT 1 FROM t3_thread_links WHERE stream_id=?").get(stream.id)
+    if (!canJump) conflict("当前阶段不能执行此操作")
+  }
   if (cmd.action !== "advance" && (c.actor.actorKind !== "human" || stream.kind !== "main"))
     conflict("此操作需要在主线人工确认")
   if (cmd.action === "return" && !cmd.reason?.trim()) conflict("请填写退回原因")
 
-  const ready = stream.kind === "batch" && rule.target === "human_accept"
-  if (stream.kind === "main" && ["human_accept", "completed"].includes(rule.target)) {
+  const ready = stream.kind === "batch" && target === "human_accept"
+  if (stream.kind === "main" && ["human_accept", "completed"].includes(target)) {
     const pending = c.db
       .prepare(
         `SELECT title FROM task_work_streams WHERE task_node_id=? AND kind='batch'
@@ -126,7 +146,7 @@ export function transition(c: Context, streamId: string, cmd: StageCommand, repo
     c.db,
     `UPDATE task_work_streams SET stage=?,stage_revision=stage_revision+1,round_no=?,
        handoff_ready_at=?,updated_at=? WHERE id=?`,
-    rule.target,
+    target,
     roundNo,
     ready ? clock : null,
     clock,
@@ -135,15 +155,15 @@ export function transition(c: Context, streamId: string, cmd: StageCommand, repo
   run(
     c.db,
     "UPDATE nodes SET status=?,completed_at=?,last_progress_at=?,updated_at=? WHERE id=?",
-    rule.target === "completed" ? "completed" : "open",
-    rule.target === "completed" ? clock : null,
+    target === "completed" ? "completed" : "open",
+    target === "completed" ? clock : null,
     clock,
     clock,
     task.id,
   )
   writeHistory(
     c,
-    { id: task.id, streamId, roundNo, stageRevision: stream.stageRevision + 1, stage: rule.target },
+    { id: task.id, streamId, roundNo, stageRevision: stream.stageRevision + 1, stage: target },
     stream.stage,
     ready ? "batch_ready" : rule.history,
     cmd.reason?.trim() || null,

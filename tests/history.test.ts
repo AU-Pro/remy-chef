@@ -287,6 +287,39 @@ it("冻结与自动变冷的解冻都能恢复冷却时钟，跨项目合成一�
   }
 })
 
+it("跨步骤拖动取首个绑定阶段，一步撤销和重做双轨，派发后拒绝重做", async (t) => {
+  const { app, db, make, req } = setup(t)
+  const project = await req("POST", "/projects", { name: "项目板" }, 201)
+  await req("PUT", "/projects/" + project.id + "/board-mode", { mode: "custom" })
+  const task = await make("task", "直接进入测试", project.id)
+  const target = await req("POST", "/board/columns", {
+    scope: "project", projectId: project.id, name: "验证", boundStages: ["testing", "coding"],
+  }, 201)
+  const client = tab(app, project.id)
+  const placement = () => {
+    const n = node(db, task.id)
+    return [n.stage, n.stageRevision, n.boardColumnId, n.globalBoardColumnId]
+  }
+  await client.edit("POST", "/board/moves", {
+    view: { track: "project", filter: project.id }, taskId: task.id,
+    fromColumnId: task.boardColumnId, toColumnId: target.id, expectedStageRevision: 1,
+  })
+  assert.deepEqual(placement(), ["testing", 2, target.id, "global_build"])
+  await client.undo()
+  assert.deepEqual(placement(), ["clarify", 3, task.boardColumnId, "global_inbox"])
+  assert.equal(client.state().undo, null)
+  await client.redo()
+  assert.deepEqual(placement(), ["testing", 4, target.id, "global_build"])
+  const history = db.prepare(`SELECT from_stage,to_stage FROM stage_history
+    WHERE stream_id=? ORDER BY stage_revision`).all(task.streamId)
+  assert.deepEqual(history.map((row) => [row.from_stage, row.to_stage]), [
+    [null, "clarify"], ["clarify", "testing"], ["testing", "clarify"], ["clarify", "testing"],
+  ])
+  await client.undo()
+  db.prepare("INSERT INTO t3_thread_links(id,stream_id,dispatch_code) VALUES('link',?,'queued')").run(task.streamId)
+  await unchangedConflict(db, client, "redo")
+})
+
 it("双轨移动和连续人工推进可反复往返，阶段只追加历史，失败后同一步可重试", async (t) => {
   const { app, db, make, req } = setup(t)
   const project = await req("POST", "/projects", { name: "测试" }, 201)

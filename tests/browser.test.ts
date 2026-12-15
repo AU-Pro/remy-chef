@@ -174,7 +174,7 @@ describe("8 · 浏览器工作台交互", () => {
     await page.mouse.up()
     await overlay.first().waitFor({ state: "hidden" })
     const box = (await sourceCard.boundingBox())!
-    await sourceCard.click({ position: { x: 18, y: box.height - 18 } })
+    await sourceCard.click({ position: { x: 18, y: box.height - 68 } })
     await page.getByRole("complementary", { name: "Task 详情" }).waitFor()
   })
 
@@ -340,6 +340,44 @@ describe("8 · 浏览器工作台交互", () => {
     assert.equal(projectBox.width, 190)
     assert.equal(focusBox.y, projectBox.y)
     assert.ok(focusBox.x >= projectBox.x + projectBox.width && focusBox.x + focusBox.width <= 390)
+  })
+
+  it("来源和所属需求分两行显示，窄屏可以一次清除项目筛选和需求聚焦", async (t) => {
+    const { page, req, make } = await workbench(t)
+    const data = await req("GET", "/board?track=global&filter=all")
+    const task = data.tasks.find((n: { title: string }) => n.title === "整理三种开场样例")
+    const sibling = await make("task", "单独核对参考链接", task.projectId)
+    const { origin, requirement } = data.lineage[task.id]
+    const card = page.locator(`[data-slot=kanban-item][data-value="${task.id}"]`)
+    const source = card.getByText(origin.title, { exact: true })
+    const parent = card.getByRole("button", { name: /所属需求/ })
+    const clear = page.getByRole("button", { name: "清除筛选" })
+    const project = page.getByRole("combobox", { name: "项目筛选" })
+    const focus = page.getByRole("combobox", { name: "按需求聚焦" })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto("/board?project=" + task.projectId)
+      await parent.scrollIntoViewIfNeeded()
+      const top = (await source.boundingBox())!
+      const bottom = (await parent.boundingBox())!
+      assert.ok(top.y + top.height <= bottom.y)
+      await parent.hover()
+      await page.locator(`[data-value="${sibling.id}"] .task-card[data-dimmed]`).waitFor()
+      await parent.click()
+      await page.getByText("正在聚焦：" + requirement.title).waitFor()
+      assert.equal(await shown(project), task.projectName)
+      assert.equal(await shown(focus), requirement.title)
+      const rect = (await clear.boundingBox())!
+      assert.ok(rect.x >= 0 && rect.x + rect.width <= width)
+      await clear.click()
+      await page.getByText(/正在聚焦：/).waitFor({ state: "hidden" })
+      assert.equal(await shown(project), "全部项目")
+      assert.equal(await shown(focus), "全览")
+      assert.ok(await clear.isDisabled())
+      await page.getByRole("button", { name: "准备周五复盘提纲", exact: true }).waitFor()
+      assert.equal(await page.locator("[data-board-scroll] .task-card[data-dimmed]").count(), 0)
+    }
   })
 
   it("浅色和深色的原生与图层滚动条共用 6px 轨道和滑块颜色", async (t) => {
@@ -692,8 +730,8 @@ describe("8 · 浏览器工作台交互", () => {
         .evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor))
       assert.equal(new Set(lanes).size, 6)
       assert.ok(lanes.every((c) => c !== "rgba(0, 0, 0, 0)"))
-      await item.hover()
-      await item.getByLabel("设置卡片背景色 · 调色测试").click()
+      await item.getByRole("button", { name: "更多任务操作 · 调色测试" }).click()
+      await page.getByRole("menuitem", { name: "改色" }).click()
       const picker = page.locator('[data-slot="popover-content"]')
       const paint = () =>
         card.evaluate((el) => [
@@ -741,6 +779,55 @@ describe("8 · 浏览器工作台交互", () => {
     }
   })
 
+  it("任务菜单可冻结、解冻和取消归档，确认归档后只关闭对应详情并支持撤销", async (t) => {
+    const { page, req } = await workbench(t)
+    const project = await req("POST", "/projects", { name: "卡片操作" }, 201)
+    const task = await req("POST", "/nodes", {
+      projectId: project.id, nodeKind: "task", title: "检查流转", x: 380, y: 180,
+    }, 201)
+    const other = await req("POST", "/nodes", {
+      projectId: project.id, nodeKind: "task", title: "保留详情", x: 380, y: 450,
+    }, 201)
+    const writes: string[] = []
+    page.on("request", (request) => {
+      if (request.method() !== "GET") writes.push(request.method() + " " + new URL(request.url()).pathname)
+    })
+    const more = page.getByRole("button", { name: "更多任务操作 · " + task.title })
+    const menu = page.getByRole("menu")
+    const confirm = page.getByRole("alertdialog", { name: "归档此节点？" })
+    await openCanvasAtActualSize(page, project.id)
+    await more.press("ArrowDown")
+    await menu.getByRole("menuitem", { name: "冻结" }).press("Enter")
+    await page.locator(".flow-tile[data-frozen]").getByText("已冻结").waitFor()
+    assert.equal(await page.locator(".react-flow__node.selected").count(), 0)
+    assert.equal(await page.locator(".canvas-inspector").count(), 0)
+    await more.click()
+    await menu.getByRole("menuitem", { name: "解冻" }).click()
+    await page.locator(".flow-tile[data-frozen]").waitFor({ state: "hidden" })
+    await more.click()
+    await menu.getByRole("menuitem", { name: "归档" }).click()
+    await confirm.getByRole("button", { name: "取消" }).click()
+    await confirm.waitFor({ state: "hidden" })
+    assert.deepEqual(writes, ["POST /api/evolution/freeze", "POST /api/evolution/unfreeze"])
+    await page.goto("/board?project=" + project.id)
+    const inspector = page.getByRole("complementary", { name: "Task 详情" })
+    for (const open of [other, task]) {
+      await page.getByRole("button", { name: open.title, exact: true }).click()
+      const title = inspector.getByRole("textbox", { name: "标题", exact: true })
+      assert.equal(await title.inputValue(), open.title)
+      await more.click()
+      await menu.getByRole("menuitem", { name: "归档" }).click()
+      await confirm.getByRole("button", { name: "归档" }).click()
+      await more.waitFor({ state: "detached" })
+      if (open === other) assert.equal(await title.inputValue(), other.title)
+      else await inspector.waitFor({ state: "hidden" })
+      assert.equal(writes.at(-1), "DELETE /api/nodes/" + task.id)
+      await page.keyboard.press("Control+z")
+      await more.waitFor()
+      assert.equal(writes.at(-1), "POST /api/history/undo")
+    }
+  })
+
   it("完成卡保留颜色边框，聚焦其他需求时只应用一次淡化", async (t) => {
     const { page, req, make } = await workbench(t)
     const parent = await make("requirement", "另一组")
@@ -770,6 +857,9 @@ describe("8 · 浏览器工作台交互", () => {
     await page.goto("/board")
     const card = page.locator(`[data-value="${done.id}"] .task-card`)
     await card.scrollIntoViewIfNeeded()
+    await card.getByRole("button", { name: /更多任务操作/ }).click()
+    assert.ok(await page.getByRole("menuitem", { name: "冻结" }).isDisabled())
+    await page.keyboard.press("Escape")
     await card.evaluate((el) => {
       el.dataset.flashes = "0"
       el.addEventListener("animationstart", (event) => {
@@ -2560,7 +2650,7 @@ describe("8 · 浏览器工作台交互", () => {
     assert.equal(boxes.length, 4)
   })
 
-  it("五种卡片的右上编辑按钮选中并打开对应卡片，需求保留进度", async (t) => {
+  it("Task 从底栏编辑，其余四种卡片仍从右上编辑，需求保留进度", async (t) => {
     const { page, req } = await workbench(t)
     await req("PATCH", "/settings", { navDock: "left", navCollapsed: true })
     const project = await req("POST", "/projects", { name: "卡片编辑" }, 201)
@@ -2575,7 +2665,8 @@ describe("8 · 浏览器工作台交互", () => {
     for (const card of cards) {
       const tile = page.getByTestId("rf__node-" + card.id)
       const face = tile.locator(".flow-face")
-      const edit = tile.locator("[data-slot=card-header]").getByRole("button", { name: "编辑", exact: true })
+      const controls = tile.locator(card.nodeKind === "task" ? ".task-actions" : "[data-slot=card-header]")
+      const edit = controls.getByRole("button", { name: "编辑", exact: true })
       await edit.waitFor()
       assert.equal((await face.boundingBox())!.width, 308)
       assert.equal(await edit.getAttribute("type"), "button")

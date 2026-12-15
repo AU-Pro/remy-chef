@@ -33,6 +33,7 @@ import {
 } from "@remy/shared"
 import { act, api, ApiFailure, client, write } from "@/lib/api"
 import { Blank, Failure, Loading, usePrompt } from "@/components/common"
+import { useArchiveNode } from "@/features/inspector/node-actions"
 import { reveal } from "@/app/motion"
 import {
   coveredInsets,
@@ -119,6 +120,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
   const narrow = useNarrow()
   const { space } = wb
   const ask = usePrompt()
+  const archiveNode = useArchiveNode()
   const reduced = useReducedMotion()
   const flow = useReactFlow<Item>()
   const width = useStore((s) => s.width)
@@ -535,20 +537,14 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
     act(async () => {
       const f = onlyFrame
       const n = selected.length === 1 && !selectedFrames.length ? selected[0] : null
-      if (!f && !n) return
-      if (
-        !(await ask({
-          title: f ? "删除矩形框？" : "归档此节点？",
-          description: f
-            ? "框内节点将保留在原位置。"
-            : "节点将移出画布与活动看板。",
-          confirm: true,
-          submit: f ? "删除" : "归档",
-        }))
-      )
-        return
-      invalidateUndo()
       if (f) {
+        if (!(await ask({
+          title: "删除矩形框？",
+          description: "框内节点将保留在原位置。",
+          confirm: true,
+          submit: "删除",
+        }))) return
+        invalidateUndo()
         await write("/frames/" + f.id, "DELETE", {})
       } else if (n) {
         const node = flow.getInternalNode(n.id)
@@ -557,12 +553,10 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           x: node.internals.positionAbsolute.x + node.measured.width / 2,
           y: node.internals.positionAbsolute.y + node.measured.height / 2,
         } : null
-        await write("/nodes/" + n.id, "DELETE", {})
-        wb.closeInspector(n.id)
+        if (!(await archiveNode(n.id, invalidateUndo))) return
         if (center && surface.current && token === epoch.current)
           burst("steam", flow.flowToScreenPosition(center), token)
       }
-
     })
 
   const kitchen = (n: WorkNode) => {

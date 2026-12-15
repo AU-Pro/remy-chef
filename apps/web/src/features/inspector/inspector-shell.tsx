@@ -5,7 +5,7 @@ import { motion, useIsPresent, useReducedMotion } from "motion/react"
 import { X } from "lucide-react"
 import { kindNames, type Detail, type Process } from "@remy/shared"
 import { ApiFailure, client, useResource } from "@/lib/api"
-import { Frame } from "@/components/reui/frame"
+import { Frame, FramePanel } from "@/components/reui/frame"
 import { Badge } from "@/components/reui/badge"
 import { Button } from "@/components/ui/button"
 import { PopoverHeader, PopoverTitle } from "@/components/ui/popover"
@@ -36,8 +36,8 @@ export function DetailCore({ popover, ...props }: InspectorProps & { popover?: b
   const Header = popover ? PopoverHeader : "div"
   const name = p.task ? "Task 详情" : "节点详情"
   return (
-    <>
-      <Header className="flex shrink-0 flex-row flex-wrap items-center gap-1">
+    <FramePanel className="flex min-h-0 flex-1 flex-col gap-3 overflow-visible">
+      <Header className="flex shrink-0 flex-row flex-wrap items-center gap-1 text-sm">
         {popover && <PopoverTitle className="sr-only">{name}</PopoverTitle>}
         {p.brand && <BrandButton onClick={p.brand} />}
         {n && (
@@ -78,7 +78,7 @@ export function DetailCore({ popover, ...props }: InspectorProps & { popover?: b
       ) : (
         <Loading label="正在打开详情" />
       )}
-    </>
+    </FramePanel>
   )
 }
 
@@ -92,10 +92,8 @@ export function Inspector(props: InspectorProps) {
       className="inspector absolute top-(--panel-top) right-3 bottom-3 z-20 flex w-(--inspector-width) max-w-(--panel-max-width) flex-col"
       {...reveal(reduced, { x: 8 })}
     >
-      <Frame spacing="sm" className="min-h-0 flex-1 bg-float">
-        <div className="flex min-h-0 flex-1 flex-col gap-3 p-2">
-          <DetailCore {...props} />
-        </div>
+      <Frame spacing="sm" className="inspector-frame min-h-0 flex-1 text-sm">
+        <DetailCore {...props} />
       </Frame>
     </motion.aside>
   )

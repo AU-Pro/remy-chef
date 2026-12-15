@@ -162,11 +162,13 @@ function WorkbenchShell() {
   const covered = coveredInsets(wb, narrow, width, drawer)
   const widths = covered.size
   const insetL = (covered.left === 24 ? 16 : covered.left) + "px"
-  const insetR = (covered.right === 24 ? 16 : covered.right) + "px"
   const availableWidth = width - covered.left - covered.right
   const crowded = !narrow && availableWidth < 360
-  // The external rail needs 36px plus its 4px offset from the drawer.
-  const inlineRail = narrow || availableWidth < 40
+  // Reserve the external rail's width beside the board, including its gap from the drawer.
+  const railWidth = 44
+  const inlineRail = narrow || availableWidth < railWidth
+  const boardRail = wb.view === "board" && inspectorOpen && !inlineRail ? railWidth : 0
+  const insetR = (covered.right === 24 ? 16 : covered.right + boardRail) + "px"
   const headerLeft = crowded && padOpen ? "12px" : insetL
   const headerRight = crowded && inspectorOpen ? "12px" : insetR
 

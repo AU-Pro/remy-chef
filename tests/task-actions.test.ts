@@ -36,7 +36,7 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
     name: "每周食谱 · 菜品设计与食材采购", t3ProjectId: "test-kitchen",
   }, 201)
   const task = await req("POST", "/nodes", {
-    projectId: project.id, nodeKind: "task", x: 40, y: 200,
+    projectId: project.id, nodeKind: "task", cardColor: "info", x: 40, y: 200,
     title: "整理周五晚餐的采购清单", bodyMd: "核对这周的菜单，把番茄和罗勒留到当天买。",
   }, 201)
   const launchName = "发送到 T3 · " + task.title
@@ -62,50 +62,71 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
     const inspector = page.locator(".canvas-inspector, aside.inspector")
     const dialog = page.getByRole("dialog", { name: "确认派发到 T3" })
     const focus = page.locator(":focus")
+    let canvasStyles: string[] | undefined
+    let canvasInspector: string[][] | undefined
 
     for (const view of ["canvas", "board"]) {
       await page.goto("/" + view + "?project=" + project.id)
-      const card = page.locator(view === "canvas" ? ".flow-tile" : ".task-card").filter({ hasText: task.title })
+      const card = page.locator(view === "canvas" ? ".flow-tile" : "[data-slot=kanban-item] .task-card").filter({ hasText: task.title })
       const group = card.getByRole("group", { name: "任务操作 · " + task.title })
       const edit = group.getByRole("button", { name: "编辑", exact: true })
       const send = group.getByRole("button", { name: launchName })
+      const more = group.getByRole("button", { name: "更多任务操作 · " + task.title })
+      const navigate = group.getByRole("button", { name: view === "canvas" ? "去后厨看板" : "回菜品设计台定位" })
       await send.waitFor()
       await page.evaluate(() => document.fonts.ready)
       assert.equal(await edit.innerText(), "编辑")
       assert.equal(await send.innerText(), "T3")
       assert.equal(await send.getAttribute("title"), "发送到 T3 推进")
-      assert.equal(await group.getByRole("button").count(), 2)
+      assert.equal(await group.getByRole("button").count(), 4)
+      assert.equal(await card.getByRole("button", { name: /设置卡片背景色/ }).count(), 0)
+      const styles = await card.evaluate((el) => {
+        const face = getComputedStyle(el.querySelector(".flow-face") ?? el)
+        const stripe = getComputedStyle(el.querySelector(".task-stripe")!)
+        const footer = getComputedStyle(el.querySelector(".task-actions")!)
+        const title = getComputedStyle(el.querySelector(".task-title")!)
+        return [face.backgroundColor, face.borderRadius, stripe.backgroundColor, stripe.height,
+          footer.backgroundColor, footer.borderRadius, title.fontSize, title.fontWeight]
+      })
+      assert.notEqual(styles[0], styles[4])
+      assert.equal(styles[6], "16px")
+      assert.ok(Number(styles[7]) >= 600)
+      if (view === "canvas") canvasStyles = styles
+      else assert.deepEqual(styles, canvasStyles)
       assert.ok(await group.evaluate((actions) => {
-        const [left, right] = actions.querySelectorAll("button")
-        const a = left.getBoundingClientRect()
-        const b = right.getBoundingClientRect()
+        const buttons = [...actions.querySelectorAll("button")]
+        const first = buttons[0].getBoundingClientRect()
         const bounds = actions.closest(".task-card, .flow-tile")!.getBoundingClientRect()
-        return a.height === b.height && a.top === b.top && a.right < b.left &&
-          a.left >= bounds.left && b.right <= bounds.right && b.right <= innerWidth &&
-          [left, right].every((button) => button.checkVisibility({ checkOpacity: true }))
+        return bounds.bottom - first.bottom <= 10 && buttons.every((button, index) => {
+          const box = button.getBoundingClientRect()
+          const gap = index ? box.left - buttons[index - 1].getBoundingClientRect().right : 0
+          return box.height === first.height && box.top === first.top && gap >= 0 && gap <= 1 &&
+            box.left >= bounds.left && box.right <= bounds.right && box.right <= innerWidth &&
+            button.checkVisibility({ checkOpacity: true }) &&
+            button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+        })
       }))
       await capture(card, view + "-" + viewport.width)
-      if (view === "board") {
-        const name = card.getByTitle(project.name)
-        const palette = card.getByRole("button", { name: /设置卡片背景色/ })
-        const resting = (await name.boundingBox())!
-        const actions = await group.boundingBox()
-        assert.equal(await palette.evaluate((button) => button.checkVisibility({ checkOpacity: true })), touch)
-        if (!touch) await edit.hover()
-        const showing = (await name.boundingBox())!
-        assert.ok(showing.width > 0 && showing.x + showing.width <= (await palette.boundingBox())!.x)
-        assert.deepEqual(await group.boundingBox(), actions)
-        if (!touch) {
-          assert.ok(resting.width - showing.width >= 48)
-          await capture(card, "board-hover")
-          await page.mouse.move(0, 0)
-          await edit.focus()
-          await page.keyboard.press("Shift+Tab")
-          await card.getByRole("button", { name: "回菜品设计台定位" }).and(focus).waitFor()
-          assert.deepEqual(await name.boundingBox(), showing)
-          assert.deepEqual(await group.boundingBox(), actions)
-        }
-      }
+      await edit.focus()
+      await page.keyboard.press("Shift+Tab")
+      await navigate.and(focus).waitFor()
+      if (touch) await more.tap()
+      else await more.press("ArrowDown")
+      const menu = page.getByRole("menu")
+      await menu.getByRole("menuitem", { name: "冻结" }).waitFor()
+      await menu.getByRole("menuitem", { name: "归档" }).waitFor()
+      const changeColor = menu.getByRole("menuitem", { name: "改色" })
+      if (touch) await changeColor.tap()
+      else await changeColor.press("Enter")
+      const color = page.getByRole("radio", { name: "天青" })
+      await color.waitFor()
+      assert.ok(await color.isChecked())
+      if (!touch) await page.getByRole("radio").and(focus).waitFor()
+      await page.keyboard.press("Escape")
+      await color.waitFor({ state: "hidden" })
+      await more.and(focus).waitFor()
+      assert.equal(await inspector.count(), 0)
+      assert.equal(await page.locator(".react-flow__node.selected").count(), 0)
       await activate(send)
       await dialog.getByText("test-kitchen").waitFor()
       assert.equal(await inspector.count(), 0)
@@ -115,6 +136,26 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
 
       await activate(edit)
       assert.equal(await inspector.getByRole("textbox", { name: "标题", exact: true }).inputValue(), task.title)
+      const frame = page.locator(".inspector-frame")
+      await frame.getByRole("toolbar", { name: "详情操作" }).waitFor()
+      await capture(frame, "details-" + view + "-" + viewport.width)
+      const details = await frame.evaluate((el) =>
+        [el, el.querySelector(":scope > [data-slot=frame-panel]")!, el.querySelector(".detail-rail")!].map((item) => {
+          const style = getComputedStyle(item)
+          return [style.border, style.borderRadius, style.padding, style.boxShadow, style.backgroundColor]
+        }))
+      assert.equal(details[0][2], "6px")
+      if (view === "canvas") canvasInspector = details
+      else {
+        assert.deepEqual(details, canvasInspector)
+        assert.equal((await frame.boundingBox())!.height, viewport.height - 24)
+        if (!touch) {
+          await page.getByRole("button", { name: "看板模板操作" }).click()
+          await menu.getByRole("menuitem", { name: "新增泳道列" }).waitFor()
+          await page.keyboard.press("Escape")
+          await menu.waitFor({ state: "hidden" })
+        }
+      }
       assert.equal(await dialog.count(), 0)
       await page.keyboard.press("Escape")
       await inspector.waitFor({ state: "hidden" })
@@ -136,12 +177,15 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
         const preview = page.locator(".task-card[inert]")
         await preview.waitFor()
         assert.ok(await edit.isDisabled() && await send.isDisabled())
+        assert.ok(await more.isDisabled() && await navigate.isDisabled())
+        assert.equal(await card.locator(".task-title").evaluate((el) => getComputedStyle(el).pointerEvents), "none")
+        assert.equal(await preview.locator(".task-actions button:enabled").count(), 0)
         assert.ok(Math.abs((await preview.boundingBox())!.height - height) <= 1)
         await page.keyboard.press("Escape")
         await page.mouse.up()
         await preview.waitFor({ state: "detached" })
         assert.ok(await edit.isEnabled() && await send.isEnabled())
-        await card.getByRole("button", { name: "回菜品设计台定位" }).click()
+        await navigate.click()
         await page.getByTestId("rf__node-" + task.id).waitFor()
       }
     }
