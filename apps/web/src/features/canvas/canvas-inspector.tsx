@@ -2,7 +2,6 @@ import { useLayoutEffect, useMemo } from "react"
 import { useStore } from "@xyflow/react"
 import { useWorkbench, type NodeLink } from "@/app/workbench-state"
 import { Popover, PopoverContent } from "@/components/ui/popover"
-import { Frame } from "@/components/reui/frame"
 import { DetailCore } from "@/features/inspector/inspector-shell"
 
 export function CanvasInspector({
@@ -79,7 +78,6 @@ export function CanvasInspector({
         }}
         collisionAvoidance={{ side: "flip", align: "shift", fallbackAxisSide: "none" }}
         positionerClassName="canvas-inspector-position"
-        render={<Frame spacing="sm" />}
         className="inspector-frame canvas-inspector motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
         style={{ width: Math.min(420, room) }}
         finalFocus={false}

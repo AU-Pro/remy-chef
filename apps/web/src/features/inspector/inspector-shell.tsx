@@ -17,7 +17,17 @@ import { DetailRail } from "./detail-rail"
 import { OpenThread } from "./execution"
 import { noop, type InspectorProps } from "./inspector-parts"
 
-export function DetailCore({ popover, ...props }: InspectorProps & { popover?: boolean }) {
+type DetailProps = InspectorProps & { popover?: boolean }
+
+export function DetailCore(props: DetailProps) {
+  return (
+    <Frame variant="ghost" spacing="sm" className="min-h-0 flex-1 text-sm">
+      <DetailPanel {...props} />
+    </Frame>
+  )
+}
+
+function DetailPanel({ popover, ...props }: DetailProps) {
   const p = { close: noop, open: noop, ...props }
   const q = useResource<Detail | Process>(p.task ? "/tasks/" + p.id + "/process" : "/nodes/" + p.id)
   const d = q.data
@@ -92,9 +102,9 @@ export function Inspector(props: InspectorProps) {
       className="inspector absolute top-(--panel-top) right-3 bottom-3 z-20 flex w-(--inspector-width) max-w-(--panel-max-width) flex-col"
       {...reveal(reduced, { x: 8 })}
     >
-      <Frame spacing="sm" className="inspector-frame min-h-0 flex-1 text-sm">
+      <div className="inspector-frame flex min-h-0 flex-1 flex-col">
         <DetailCore {...props} />
-      </Frame>
+      </div>
     </motion.aside>
   )
 }

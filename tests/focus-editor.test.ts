@@ -356,6 +356,36 @@ describe("节点专注编辑与阶段操作", () => {
     await body.waitFor()
   })
 
+  it("人工跨列显示跳过的阶段，退回后按新一轮进度显示", async (t) => {
+    const { page, task, inspector, req, openTask } = await fixture(t)
+    let node = task
+    for (const toColumnId of ["global_plan", "global_build", "global_accept"]) {
+      node = await req("POST", "/board/moves", {
+        view: { track: "global", filter: "all" },
+        taskId: node.id,
+        fromColumnId: node.globalBoardColumnId,
+        toColumnId,
+        expectedStageRevision: node.stageRevision,
+      })
+    }
+    await openTask()
+    await inspector.getByRole("button", { name: "执行阶段" }).click()
+    const steps = page.getByRole("group", { name: "全部执行阶段" })
+    const skipped = steps.locator('[data-state="skipped"]')
+    await steps.waitFor()
+    assert.deepEqual(await skipped.locator('[data-slot="stepper-title"]').allTextContents(), ["方案评审", "代码评审", "测试"])
+    assert.equal(await skipped.locator("svg").count(), 0)
+    assert.equal(await steps.getByText("跳过", { exact: true }).count(), 3)
+    assert.equal(await steps.locator('[aria-current="step"] [data-slot="stepper-title"]').innerText(), "人工验收")
+
+    await page.getByRole("button", { name: "退回 Plan" }).click()
+    const form = page.getByRole("dialog", { name: "退回 Plan" })
+    await form.getByLabel("退回原因").fill("先评审方案")
+    await form.getByRole("button", { name: "退回", exact: true }).click()
+    await page.getByRole("button", { name: "推进至方案评审" }).waitFor()
+    assert.equal(await skipped.count(), 0)
+  })
+
   it("阶段按主线推进，退回规划后折叠历史可查，Esc 先回到工具再回详情", async (t) => {
     const { page, task, inspector, req, openTask } = await fixture(t)
     for (let revision = 1; revision <= 6; revision++) {

@@ -886,12 +886,9 @@ button.dock-row:hover {
 .selection-tray > [data-slot=frame-panel] { width: max-content; overflow: visible; white-space: nowrap; }
 
 .inspector-frame {
-  --frame-radius: var(--radius-2xl);
-  --frame-panel-radius: var(--radius-xl);
-  --frame-panel-border-color: color-mix(in oklch, var(--border) 80%, transparent);
-  padding: 6px;
+  padding: 3px;
   border: 2px solid var(--inspector-outline);
-  border-radius: var(--frame-radius);
+  border-radius: var(--radius-2xl);
   background: color-mix(in srgb, var(--scene-lavender) 7%, var(--muted));
   box-shadow: 0 3px 0 color-mix(in srgb, var(--brand) 22%, var(--surface)), var(--elevation-sm);
 }

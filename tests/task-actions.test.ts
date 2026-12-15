@@ -140,11 +140,11 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       await frame.getByRole("toolbar", { name: "详情操作" }).waitFor()
       await capture(frame, "details-" + view + "-" + viewport.width)
       const details = await frame.evaluate((el) =>
-        [el, el.querySelector(":scope > [data-slot=frame-panel]")!, el.querySelector(".detail-rail")!].map((item) => {
+        [el, el.querySelector("[data-slot=frame]")!, el.querySelector("[data-slot=frame-panel]")!, el.querySelector(".detail-rail")!].map((item) => {
           const style = getComputedStyle(item)
           return [style.border, style.borderRadius, style.padding, style.boxShadow, style.backgroundColor]
         }))
-      assert.equal(details[0][2], "6px")
+      assert.notEqual(details[0][3], "none")
       if (view === "canvas") canvasInspector = details
       else {
         assert.deepEqual(details, canvasInspector)
