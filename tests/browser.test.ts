@@ -2676,9 +2676,8 @@ describe("8 · 浏览器工作台交互", () => {
       }
 
       await edit.click()
-      const panel = popup.locator(":scope > [data-slot=frame-panel]")
-      await panel.getByLabel("Markdown 正文").waitFor()
-      assert.equal(await panel.getByRole("textbox", { name: "标题", exact: true }).inputValue(), card.title)
+      await popup.getByLabel("Markdown 正文").waitFor()
+      assert.equal(await popup.getByRole("textbox", { name: "标题", exact: true }).inputValue(), card.title)
       const box = (await popup.boundingBox())!
       assert.ok(Math.abs(box.width - 420) <= 1 && Math.abs(box.height - 500) <= 1, JSON.stringify(box))
       const outline = await popup.evaluate((el) => [getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderTopColor])
