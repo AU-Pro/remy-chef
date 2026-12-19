@@ -144,3 +144,24 @@ it("回报点亮源头与需求，视觉连线不传播，必需批次约束也�
   for (const item of [one, two, group]) assert.equal(downstream(item.id), "plan")
   assert.equal(downstream(ref.id), undefined)
 })
+
+it("Agent 项目与任务只公开校验后的主控，损坏配置和凭据不外泄", async (t) => {
+  const { req, make, db } = setup(t)
+  const engine = { providerInstanceId: "test", model: "m", options: [], workflowMode: "inherit" }
+  const p = await req("POST", "/projects", { name: "主控", defaultT3Engine: engine }, 201)
+  const task = await make("task", "主控", p.id)
+  db.prepare(`INSERT INTO t3_thread_links(id,stream_id,dispatch_code,is_stage_writer,dispatch_engine_json)
+    VALUES('test',?,'test',1,?)`).run(task.streamId, JSON.stringify(engine))
+  const read = () => {
+    const call = (name: string, args = {}) => agentTools.find((tool) => tool.name === name)!.cli(db, args) as any
+    const projects = call("remy_list_projects")
+    const detail = call("remy_get_node", { nodeId: task.id })
+    assert.doesNotMatch(JSON.stringify([projects, detail]), /engine_json|EngineJson|test-secret/i)
+    return [projects[0].defaultT3Engine, detail.links[0].dispatchEngine]
+  }
+  assert.deepEqual(read(), [engine, engine])
+  const unsafe = JSON.stringify({ ...engine, options: [{ id: "secret", value: "test-secret" }] })
+  db.prepare("UPDATE projects SET default_t3_engine_json=?").run(unsafe)
+  db.prepare("UPDATE t3_thread_links SET dispatch_engine_json=?").run(unsafe)
+  assert.deepEqual(read(), [null, null])
+})

@@ -1,3 +1,4 @@
+import { CARD_WIDTH } from "@remy/shared"
 import type { View } from "./workbench-state"
 
 function taskAt(view: View, id: string) {
@@ -26,7 +27,7 @@ function visible(card: HTMLElement) {
 
 // One inert pair of card faces, never an extra ReactFlow or Kanban tree. Each
 // keeps its natural aspect ratio, including wrapped titles and longer lineage.
-const faceWidth = 300
+const faceWidth = CARD_WIDTH
 function copyFace(card: HTMLElement) {
   const copy = card.cloneNode(true) as HTMLElement
   copy.querySelectorAll("[id]").forEach((element) => element.removeAttribute("id"))
@@ -36,6 +37,15 @@ function copyFace(card: HTMLElement) {
   face.className = "transfer-face"
   face.style.width = card.offsetWidth + "px"
   face.style.transform = `translate(-50%, -50%) scale(${faceWidth / card.offsetWidth})`
+  const density = card.closest("[data-board-density]")?.getAttribute("data-board-density")
+  if (density) {
+    face.dataset.boardDensity = density
+    const style = getComputedStyle(card)
+    for (const key of ["bg", "border-color", "radius", "px", "py"]) {
+      const property = "--frame-panel-" + key
+      face.style.setProperty(property, style.getPropertyValue(property))
+    }
+  }
   face.append(copy)
   return face
 }
@@ -51,7 +61,7 @@ function trajectory(from: DOMRect, to: DOMRect, destination: View) {
   const dy = to.y + to.height / 2 - y
   const distance = Math.hypot(dx, dy)
   const lift = Math.min(112, 52 + distance * 0.1, Math.max(0, y + dy / 2 - 156))
-  const peakWidth = Math.min(innerWidth - 28, Math.max(332, from.width, to.width))
+  const peakWidth = Math.min(innerWidth - 28, Math.max(faceWidth, from.width, to.width))
   const turn = destination === "board" ? 1 : -1
   // Sample a shallow arc once. The compositor plays it without React updates
   // or layout reads, even when the two card centres almost coincide.
@@ -121,9 +131,13 @@ export function createTaskTransfer() {
 
     function play(taskId: string) {
       const target = taskAt(destination, taskId)
-      if (!target || !visible(target)) return cancel()
+      if (target) target.scrollIntoView({ block: "nearest", inline: "center" })
+      if (!target || !visible(target)) {
+        if (!signal.aborted) frame = requestAnimationFrame(() => play(taskId))
+        return
+      }
       if (keyboard && (document.activeElement === document.body || origin.contains(document.activeElement))) {
-        const focus = destination === "board" ? target.querySelector<HTMLElement>(".task-title") : target.parentElement
+        const focus = destination === "board" ? target.querySelector<HTMLElement>("button.task-title") : target.parentElement
         focus?.focus({ preventScroll: true })
       }
       if (!first) return cancel()

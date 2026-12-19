@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { root } from "../apps/server/src/db"
 import { coveredInsets, panelWidths, type Workbench } from "../apps/web/src/app/workbench-state"
 import { edgeFlows, isExecuting } from "../apps/web/src/features/canvas/kitchen-edge"
-import type { Canvas, Edge, Frame, WorkNode } from "../packages/shared/src"
+import { CARD_HEIGHT, CARD_ROW_HEIGHT, CARD_WIDTH, mergePosition, type Canvas, type Edge, type Frame, type WorkNode } from "../packages/shared/src"
 import { publishCanvasSelection } from "../apps/web/src/lib/canvas-selection"
 import { beginLayoutSave, canvasPath, canvasQuery, saveFrameEdit } from "../apps/web/src/lib/use-canvas"
 import { resolveFocus } from "../apps/web/src/features/canvas/menu-design-canvas"
@@ -485,5 +485,138 @@ describe("图层选择与框内联编辑", () => {
     assert.notEqual(childC.y, childB.y)
     assert.equal(childC.y, childA.y)
     assert.equal(childC.x, childB.x)
+  })
+
+  it("合并预览连续避让同空间节点，坐标与正式创建的需求一致", async (t) => {
+    const { req } = setup(t)
+    const create = (x: number, y: number) => req("POST", "/nodes", { nodeKind: "idea", x, y, title: "议题" }, 201)
+    const sources = [await create(80, 40), await create(360, 240)]
+    const x = 360 + CARD_WIDTH + 32
+    const y = 40 + 80
+    await create(x + 10, y + CARD_ROW_HEIGHT)
+    await create(x, y)
+    await create(x + CARD_WIDTH, y + 2 * CARD_ROW_HEIGHT)
+    const canvas: Canvas = await req("GET", "/canvas?space=none")
+    const preview = mergePosition(sources, canvas.nodes)
+    assert.deepEqual(preview, { x, y: y + 2 * CARD_ROW_HEIGHT })
+    const target = await req("POST", "/evolution/merge", {
+      sourceIds: sources.map((node) => node.id), title: "合并需求",
+    }, 201)
+    assert.deepEqual({ x: target.x, y: target.y }, preview)
+  })
+
+  it("五类节点实测高度不超过共享上限，LOD 两侧外框和连接点保持稳定", async (t) => {
+    const { mkdtempSync, rmSync } = await import("node:fs")
+    const { tmpdir } = await import("node:os")
+    const { join } = await import("node:path")
+    const { once } = await import("node:events")
+    const { chromium } = await import("playwright")
+    const { listen } = await import("../apps/server/src/routes/listen")
+    const dist = mkdtempSync(join(tmpdir(), "remy-canvas-lod-"))
+    t.after(() => rmSync(dist, { recursive: true, force: true }))
+    const web = join(root, "apps/web")
+    const vite = createRequire(join(web, "package.json"))("vite")
+    await vite.build({ root: web, logLevel: "silent", build: { outDir: dist } })
+    const { db, req } = setup(t)
+    const project = await req("POST", "/projects", { name: "高度测量", icon: "⚡", color: "blue" }, 201)
+    const titles = {
+      idea: "一条需要完整展示的超长议题标题用于测量节点高度",
+      proposal: "一条需要完整展示的超长提案标题用于测量节点高度",
+      requirement: "一条需要完整展示的超长需求标题用于测量节点高度",
+      task: "一条需要完整展示的超长任务标题用于测量节点高度",
+      note: "一条需要完整展示的超长便签标题用于测量节点高度",
+    } as const
+    const ids: Record<string, string> = {}
+    let x = 40
+    for (const [kind, title] of Object.entries(titles)) {
+      const node = await req("POST", "/nodes", {
+        projectId: project.id, nodeKind: kind, title, bodyMd: "摘要一行用于完整档次行测量",
+        x, y: 80, importance: 3, urgency: 3,
+      }, 201)
+      ids[kind] = node.id
+      x += CARD_WIDTH + 40
+    }
+    const browser = await chromium.launch()
+    const server = listen(db, 0, dist)
+    t.after(async () => {
+      await browser.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    })
+    await once(server, "listening")
+    const addr = server.address()
+    assert.ok(addr && typeof addr !== "string")
+    const page = await browser.newPage({
+      baseURL: "http://127.0.0.1:" + addr.port,
+      viewport: { width: 1440, height: 900 },
+    })
+    await page.addInitScript((id) => {
+      localStorage.setItem("remy.space", id)
+      const zoom = Number(new URLSearchParams(location.search).get("zoom")) || 1
+      localStorage.setItem("remy.viewport." + id, JSON.stringify({ x: 0, y: 0, zoom }))
+    }, project.id)
+    const measure = async (zoom: number) => {
+      await page.waitForFunction((scale) => {
+        const viewport = document.querySelector(".react-flow__viewport")
+        return viewport && Math.abs(new DOMMatrix(getComputedStyle(viewport).transform).a - scale) < 0.0001 &&
+          document.querySelectorAll(".flow-tile .signal-row").length === 5
+      }, zoom)
+      await page.evaluate(() => document.fonts.ready)
+      const tiles = await page.locator(".flow-tile").evaluateAll((items, scale) => items.map((tile) => {
+        const box = tile.getBoundingClientRect()
+        const [left, right] = ["left", "right"].map((side) => {
+          const rect = tile.parentElement!.querySelector(".react-flow__handle-" + side)!.getBoundingClientRect()
+          return [(rect.x + rect.width / 2 - box.x) / scale, (rect.y + rect.height / 2 - box.y) / scale]
+        })
+        const row = tile.querySelector<HTMLElement>(".signal-row")!
+        return {
+          kind: tile.getAttribute("data-kind")!, height: box.height / scale, width: box.width / scale,
+          natural: tile.querySelector<HTMLElement>(".flow-face")!.offsetHeight,
+          left, right, lod: row.dataset.lod,
+          meta: getComputedStyle(row.querySelector(".signal-meta")!).visibility,
+          project: row.innerText.includes("⚡"),
+          badges: row.querySelectorAll("[data-slot=badge]").length,
+          actions: row.querySelector<HTMLElement>(".signal-actions")!.inert,
+          title: row.querySelector<HTMLElement>(".task-title")!.innerText,
+          kindIcon: row.querySelector(".sr-only")?.previousElementSibling?.matches("svg.lucide"),
+        }
+      }), zoom)
+      assert.equal(tiles.length, 5)
+      for (const tile of tiles) {
+        const lod = zoom < 0.6
+        assert.ok(tile.height <= CARD_HEIGHT + 0.5 && tile.natural <= CARD_HEIGHT, JSON.stringify(tile))
+        assert.ok(Math.abs(tile.width - CARD_WIDTH) < 1)
+        assert.equal(tile.lod, lod ? "true" : undefined)
+        assert.equal(tile.meta, lod ? "hidden" : "visible")
+        assert.equal(tile.project, !lod)
+        assert.equal(tile.badges, lod ? 0 : 1)
+        assert.equal(tile.actions, lod)
+        assert.equal(tile.title, titles[tile.kind as keyof typeof titles])
+        assert.ok(tile.kindIcon)
+      }
+      return tiles
+    }
+    const url = "/canvas?project=" + project.id
+    await page.goto(url)
+    const full = await measure(1)
+    await page.goto(url + "&zoom=0.59")
+    const low = await measure(0.59)
+    await page.getByRole("button", { name: "放大", exact: true }).click()
+    const high = await measure(0.59 * 1.2)
+    await page.getByRole("button", { name: "缩小", exact: true }).click()
+    const back = await measure(0.59)
+    await page.goto(url + "&zoom=0.60")
+    const threshold = await measure(0.6)
+    for (const tiles of [low, high, back, threshold]) {
+      for (const item of tiles) {
+        const base = full.find((tile) => tile.kind === item.kind)!
+        assert.equal(item.natural, base.natural)
+        assert.ok(Math.abs(item.height - base.height) < 0.5)
+        for (const side of ["left", "right"] as const) {
+          assert.ok(Math.abs(item[side][0] - base[side][0]) < 0.5)
+          assert.ok(Math.abs(item[side][1] - base[side][1]) < 0.5)
+        }
+      }
+    }
+    await page.close()
   })
 })

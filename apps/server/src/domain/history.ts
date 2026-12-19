@@ -124,7 +124,8 @@ function fingerprint(db: DB, effects: Effects) {
     include(`SELECT n.id,n.archived_at,n.status,n.cryo_override,n.last_progress_at,
         s.id AS stream,s.stage,s.round_no,s.handoff_ready_at,s.cancelled_at,
         l.id AS link,l.t3_thread_id,l.latest_run_id,l.detached_at,l.awaiting_report,l.is_stage_writer,l.sync_state,
-        (SELECT id FROM activity_events WHERE stream_id=s.id AND type='t3.send' ORDER BY rowid DESC LIMIT 1) AS sent
+        (SELECT id FROM activity_events WHERE stream_id=s.id AND type='t3.send' ORDER BY rowid DESC LIMIT 1) AS sent,
+        (SELECT id FROM activity_events WHERE stream_id=s.id AND type='t3.retry' ORDER BY rowid DESC LIMIT 1) AS retried
       FROM nodes n LEFT JOIN task_work_streams s ON s.task_node_id=n.id
       LEFT JOIN t3_thread_links l ON l.stream_id=s.id
       WHERE n.id IN (SELECT value FROM json_each(?)) ORDER BY n.id,s.id,l.id`, ids)

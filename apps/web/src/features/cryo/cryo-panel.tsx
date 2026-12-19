@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react"
 import { useMutation } from "@tanstack/react-query"
 import {
-  ArrowLeft, ArrowUpRight, Bell, Clock3, Ellipsis, Folder, GitMerge, LocateFixed,
+  ArrowLeft, ArrowUpRight, Bell, Ellipsis, GitMerge, LocateFixed,
   RefreshCcw, RotateCcw, Settings2, Snowflake, Sun, X,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -13,8 +13,8 @@ import { useWorkbench } from "@/app/workbench-state"
 import { Blank, Failure, OptionSelect, relativeTime, type Option } from "@/components/common"
 import { Badge } from "@/components/reui/badge"
 import { Frame, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame"
-import { CornerScene } from "@/components/scenes/corner-scene"
-import { FridgeIcon, kindIcons } from "@/components/scenes/rubber-hose-icons"
+import { FridgeIcon } from "@/components/scenes/rubber-hose-icons"
+import { SignalRow } from "@/components/signal-row"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -37,61 +37,58 @@ const kindOptions: Option[] = [
 ]
 
 function CryoRow({ item, locate }: { item: CryoNode; locate: () => void }) {
-  const project = item.projectName ?? "无项目"
+  const wb = useWorkbench()
+  const project = wb.projects.find((entry) => entry.id === item.projectId)
   const thawed = item.coolingSince > item.lastProgressAt
   const change = useMutation({
     mutationFn: (operation: "freeze" | "unfreeze") =>
       act(() => write("/evolution/" + operation, "POST", { nodeIds: [item.id] }, "all")),
   })
   return (
-    <li className="flex min-w-0 flex-col gap-1.5 py-3 first:pt-0 last:pb-0">
-      <div className="flex items-start gap-2">
-        <span className="line-clamp-2 min-w-0 flex-1 text-sm leading-6 font-medium wrap-anywhere" title={item.title}>
-          {item.title}
-        </span>
-        <div className="flex shrink-0 items-center gap-1">
-          {item.nodeKind === "task" && <TaskLaunch taskId={item.id} title={item.title} cardSize="xs" historyScope="all" />}
-          <Button type="button" size="icon-xs" variant="ghost" aria-label="定位" title="在画布定位" onClick={locate}>
-            <LocateFixed aria-hidden />
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger render={
-              <Button type="button" size="icon-xs" variant="ghost" aria-label={"更多操作 · " + item.title}
-                disabled={change.isPending} />
-            }>
-              <Ellipsis aria-hidden />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {item.level !== "dry" && (
-                <DropdownMenuItem onClick={() => change.mutate("unfreeze")}>
-                  <Sun aria-hidden />解冻
-                </DropdownMenuItem>
-              )}
-              {item.status === "open" && (
-                <DropdownMenuItem onClick={() => change.mutate("freeze")}>
-                  <Snowflake aria-hidden />{item.level === "dry" ? "冻结" : "手动冻结"}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-      <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-        <span className="flex min-w-0 flex-1 items-center gap-1" title={project}>
-          <Folder className="size-3.5 shrink-0" aria-hidden />
-          <span className="truncate">{project}</span>
-        </span>
-        {item.status === "snoozed" && (
-          <Badge variant="primary-light" className="dark:[--primary:var(--board-tone-primary-title)]">已手动冻结</Badge>
-        )}
-        <time className="flex shrink-0 items-center gap-1 tabular-nums"
-          dateTime={item.coolingSince} title={new Date(item.coolingSince).toLocaleString()}>
-          <Clock3 className="size-3.5" aria-hidden />
-          {thawed ? `解冻后 ${item.days} 天` : `${item.days} 天未推进`}
-        </time>
-      </div>
+    <li className="flex min-w-0 flex-col gap-1 py-2 first:pt-0 last:pb-0">
+      <SignalRow
+        node={item}
+        project={project}
+        meta={
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="truncate">{item.projectName ?? "无项目"}</span>
+            {item.status === "snoozed" && <span>已手动冻结</span>}
+            <time className="tabular-nums" dateTime={item.coolingSince} title={new Date(item.coolingSince).toLocaleString()}>
+              {thawed ? `解冻后 ${item.days} 天` : `${item.days} 天`}
+            </time>
+          </span>
+        }
+        actions={
+          <div className="flex shrink-0 items-center gap-1">
+            {item.nodeKind === "task" && <TaskLaunch taskId={item.id} title={item.title} cardSize="xs" historyScope="all" />}
+            <Button type="button" size="icon-xs" variant="ghost" aria-label="定位" title="在画布定位" onClick={locate}>
+              <LocateFixed aria-hidden />
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger render={
+                <Button type="button" size="icon-xs" variant="ghost" aria-label={"更多操作 · " + item.title}
+                  disabled={change.isPending} />
+              }>
+                <Ellipsis aria-hidden />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {item.level !== "dry" && (
+                  <DropdownMenuItem onClick={() => change.mutate("unfreeze")}>
+                    <Sun aria-hidden />解冻
+                  </DropdownMenuItem>
+                )}
+                {item.status === "open" && (
+                  <DropdownMenuItem onClick={() => change.mutate("freeze")}>
+                    <Snowflake aria-hidden />{item.level === "dry" ? "冻结" : "手动冻结"}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        }
+      />
       {item.reminder && (
-        <p className="flex items-start gap-1.5 text-xs leading-5 wrap-anywhere">
+        <p className="flex items-start gap-1.5 pl-5 text-xs leading-5 wrap-anywhere">
           <Bell className="mt-0.5 size-3.5 shrink-0" aria-label="巡检提醒" />
           {item.reminder}
         </p>
@@ -189,28 +186,16 @@ function CryoRecords({ data, close }: { data: CryoSpace; close: () => void }) {
               </Badge>
               <span className="text-xs text-muted-foreground tabular-nums">{ranges[key]}</span>
             </FrameHeader>
-            {kinds.map((type) => {
-              const rows = nodes.filter((item) => item.nodeKind === type)
-              if (!rows.length) return null
-              const Icon = kindIcons[type]
-              return (
-                <FramePanel key={type} className="flex flex-col gap-3">
-                  <h3 className="flex items-center gap-2 text-sm font-semibold tracking-tight">
-                    <Icon className="size-5" />
-                    {kindNames[type]}
-                    <span className="text-xs font-medium text-muted-foreground tabular-nums">{rows.length}</span>
-                  </h3>
-                  <ul className="divide-y divide-border" aria-label={cryoNames[key] + " · " + kindNames[type]}>
-                    {rows.map((item) => (
-                      <CryoRow key={item.id} item={item} locate={() => {
-                        close()
-                        wb.locateOnCanvas(item)
-                      }} />
-                    ))}
-                  </ul>
-                </FramePanel>
-              )
-            })}
+            <FramePanel className="flex flex-col">
+              <ul className="divide-y divide-border" aria-label={cryoNames[key]}>
+                {nodes.map((item) => (
+                  <CryoRow key={item.id} item={item} locate={() => {
+                    close()
+                    wb.locateOnCanvas(item)
+                  }} />
+                ))}
+              </ul>
+            </FramePanel>
           </Frame>
         ))}
         {!visible.length && (
@@ -291,9 +276,6 @@ export function CryoPanel({ query, dismiss }: {
               {lastScan ? `${relativeTime(lastScan)}巡检` : "尚未巡检"}
             </span>
           )}
-        </div>
-        <div className="hidden @[22rem]:block">
-          <CornerScene kind="cryo" className="w-28" />
         </div>
         <div className="flex items-center gap-1">
           <Button type="button" size="sm" variant="outline" aria-label="立即巡检"

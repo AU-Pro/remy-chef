@@ -1,26 +1,31 @@
 import { useState } from "react"
-import { stageNames, type WorkNode } from "@remy/shared"
+import { stageNames, type Board, type BoardTask, type WorkNode } from "@remy/shared"
 import { modKey } from "@/app/use-hotkeys"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { ExecutionData, ThreadStatus, threadUrl } from "@/features/inspector/execution"
 
 export function TaskPreview({
   task,
+  lineage,
   disabled,
   open,
 }: {
-  task: WorkNode
+  task: BoardTask
+  lineage?: Board["lineage"][string]
   disabled: boolean
   open?: (task: WorkNode) => void
 }) {
   const [shown, setShown] = useState(false)
   const url = threadUrl(task.t3DeepLink)
+  const stalled = task.status === "open" && task.attention.stalledDays > 0
+    ? `已停滞 ${task.attention.stalledDays} 天` : null
   return (
     <HoverCard open={shown && !disabled} onOpenChange={setShown}>
       <HoverCardTrigger
         delay={300}
+        title={stalled ? task.title + " · " + stalled : task.title}
         render={<button type="button" disabled={disabled} />}
-        className="task-title text-left wrap-anywhere outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:pointer-events-none"
+        className="task-title max-w-full text-left wrap-anywhere outline-none after:absolute after:inset-0 after:z-1 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:pointer-events-none"
         onClick={(event) => {
           setShown(false)
           if (url && (event.metaKey || event.ctrlKey)) {
@@ -41,6 +46,9 @@ export function TaskPreview({
           <span className="font-medium">Task process 预览</span>
           <span className="text-xs text-muted-foreground">Esc 收起</span>
         </div>
+        {stalled && <span className="text-xs text-muted-foreground tabular-nums">{stalled}</span>}
+        {lineage?.origin && <span className="truncate text-xs">来源 · {lineage.origin.title}</span>}
+        {lineage?.requirement && <span className="truncate text-xs">所属需求 · {lineage.requirement.title}</span>}
         <ExecutionData taskId={task.id}>
           {({ streams, links }) => {
             const active = streams.filter((stream) => !stream.cancelledAt && !stream.handoffReadyAt)

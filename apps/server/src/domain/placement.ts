@@ -1,4 +1,5 @@
-import type { Board, BoardView, Column, Stage, WorkNode } from "@remy/shared"
+import { getCryoThresholds } from "./cryo"
+import type { Board, BoardTask, BoardView, Column, Stage, WorkNode } from "@remy/shared"
 import { rows, type DB } from "../db"
 import { columns, invalid, node, nodeRef, nodes, project } from "./model"
 
@@ -92,7 +93,9 @@ export function board(db: DB, view: BoardView): Board {
       db,
       view.track === "project" && custom(db, pid) ? pid : null,
     ),
-    tasks: all,
+    // Every task is created with a main stream. nodes() adds its projected stage and attention.
+    tasks: all as BoardTask[],
+    stalledThresholdDays: getCryoThresholds(db).chilled,
     lineage,
   }
 }

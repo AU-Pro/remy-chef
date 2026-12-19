@@ -1,4 +1,3 @@
-import { Briefcase, CircleDashed, Code2 } from "lucide-react"
 import { cn } from "cn"
 import type { Project } from "@remy/shared"
 import {
@@ -11,29 +10,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { IconTile } from "@/components/reui/icon-tile"
+import { ProjectGlyph } from "@/components/project-identity"
 
-export function ProjectGlyph({ project }: { project?: Project }) {
-  if (!project)
-    return (
-      <IconTile size="xs" variant="outline" className="text-muted-foreground">
-        <CircleDashed />
-      </IconTile>
-    )
-  return project.kind === "code" ? (
-    <IconTile
-      size="xs"
-      variant="soft"
-      className="text-sky-600 dark:text-sky-400"
-    >
-      <Code2 />
-    </IconTile>
-  ) : (
-    <IconTile size="xs" variant="soft">
-      <Briefcase />
-    </IconTile>
-  )
-}
+export { ProjectGlyph }
 
 export function WorkspacePicker({
   projects,

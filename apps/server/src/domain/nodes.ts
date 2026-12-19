@@ -124,12 +124,23 @@ function source(db: DB, id: string) {
     conflict("仅可操作开放的议题或提案")
   return n
 }
+function availableY(db: DB, projectId: string | null, x: number, y: number) {
+  const occupied = rows<{ y: number }>(db,
+    "SELECT y FROM nodes WHERE project_id IS ? AND archived_at IS NULL AND abs(x - ?) < ?",
+    projectId, x, S.CARD_WIDTH,
+  )
+  return S.availableCardY(y, occupied)
+}
+
 export function merge(c: Context, v: z.infer<typeof S.merge>) {
   if (c.actor.actorKind !== "human") conflict("正式合并需要人工确认")
   const sources = v.sourceIds.map((id) => source(c.db, id)),
     first = sources[0]
   if (sources.some((n) => n.projectId !== first.projectId))
     conflict("请在同一空间选择来源")
+  const positions = rows<{ x: number; y: number }>(c.db,
+    "SELECT x,y FROM nodes WHERE project_id IS ? AND archived_at IS NULL", first.projectId,
+  )
   const req = createNode(c, {
     projectId: first.projectId,
     nodeKind: "requirement",
@@ -137,8 +148,7 @@ export function merge(c: Context, v: z.infer<typeof S.merge>) {
     bodyMd: sources
       .map((n) => "## " + n.title + "\n\n" + n.bodyMd)
       .join("\n\n"),
-    x: Math.max(...sources.map((n) => n.x)) + S.CARD_WIDTH + 32,
-    y: first.y + 80,
+    ...S.mergePosition(sources, positions),
   })
   for (const n of sources) {
     recordEdge(c, n.id, req.id, "merge")
@@ -148,14 +158,15 @@ export function merge(c: Context, v: z.infer<typeof S.merge>) {
 }
 export function split(c: Context, v: z.infer<typeof S.split>) {
   const n = source(c.db, v.sourceId)
+  const x = n.x + S.CARD_WIDTH + 40
   return {
     children: v.children.map((child, i) => {
       const result = createNode(c, {
         ...child,
         projectId: n.projectId,
         nodeKind: child.nodeKind ?? "proposal",
-        x: n.x + S.CARD_WIDTH + 40,
-        y: n.y + i * S.CARD_ROW_HEIGHT,
+        x,
+        y: availableY(c.db, n.projectId, x, n.y + i * S.CARD_ROW_HEIGHT),
       })
       recordEdge(c, n.id, result.id, "split")
       return result
@@ -171,17 +182,13 @@ export function derive(
   const n = requirement ? node(c.db, id) : source(c.db, id)
   if (requirement && n.nodeKind !== "requirement") invalid("请选择需求")
   if (n.status !== "open") conflict("当前状态不能新增子 Task")
-  const siblings = children(c.db, id)
   const x = n.x + S.CARD_WIDTH + 40
-  let row = 0
-  while (siblings.some((s) => Math.abs(s.x - x) < S.CARD_WIDTH && Math.abs(s.y - (n.y + row * S.CARD_ROW_HEIGHT)) < S.CARD_ROW_HEIGHT))
-    row++
   const result = createNode(c, {
     ...v,
     nodeKind: "task",
     projectId: n.projectId,
     x,
-    y: n.y + row * S.CARD_ROW_HEIGHT,
+    y: availableY(c.db, n.projectId, x, n.y),
   })
   recordEdge(c, n.id, result.id, "derive")
   return result

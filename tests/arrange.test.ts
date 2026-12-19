@@ -53,12 +53,12 @@ describe("一键整理", () => {
     assert.deepEqual(positions, {
       a: [80, 80],
       b: [80, 304],
-      r1: [508, 80],
-      d: [936, 80],
-      c: [80, 480],
-      n: [80, 624],
-      r2: [508, 480],
-      t: [936, 480],
+      r1: [456, 80],
+      d: [832, 80],
+      c: [80, 432],
+      n: [80, 528],
+      r2: [456, 432],
+      t: [832, 432],
     })
     assert.ok(layout.nodes.every((n) => n.expectedLayoutRevision === 3 && n.frameId === null))
     assert.deepEqual(
@@ -84,16 +84,16 @@ describe("一键整理", () => {
         p.nodes.map((n) => [n.id, n.x, n.y]),
         [
           ["b", 80, 80],
-          ["c", 936, 80],
-          ["a", 936, 256],
-          ["d", 80, 256],
+          ["c", 832, 80],
+          ["a", 832, 208],
+          ["d", 80, 208],
         ],
       )
       assert.deepEqual(
         p.frames.map((f) => [f.id, f.x, f.y, f.width, f.height, f.expectedLayoutRevision]),
         [
-          ["a", 1364, 80, 430, 180, 4],
-          ["z", 1364, 292, 430, 180, 4],
+          ["a", 1208, 80, 430, 180, 4],
+          ["z", 1208, 292, 430, 180, 4],
         ],
       )
     }
@@ -133,9 +133,9 @@ describe("一键整理", () => {
       return [n.id, [n.frameId, n.x - f.x, n.y - f.y]]
     }))
     assert.deepEqual(relative, {
-      a1: ["A", 24, 56], a2: ["A", 24, 280], a3: ["A", 384, 56], a4: ["A", 744, 56],
-      b1: ["B", 24, 56], b2: ["B", 24, 280], b3: ["B", 384, 56], b4: ["B", 744, 56], b5: ["B", 744, 280],
-      c1: ["C", 24, 56], c2: ["C", 384, 56], c3: ["C", 744, 56],
+      a1: ["A", 24, 56], a2: ["A", 24, 280], a3: ["A", 332, 56], a4: ["A", 640, 56],
+      b1: ["B", 24, 56], b2: ["B", 24, 280], b3: ["B", 332, 56], b4: ["B", 640, 56], b5: ["B", 640, 280],
+      c1: ["C", 24, 56], c2: ["C", 332, 56], c3: ["C", 640, 56],
     })
     const reversed = {
       ...input,
@@ -165,7 +165,7 @@ describe("一键整理", () => {
     assert.deepEqual(arrangeCanvas({ ...input, edges: [...cross, ...input.edges] }, new Map()), patch)
     const outside = patch.nodes.filter((n) => n.frameId === null)
     assert.deepEqual(outside.map((n) => [n.id, n.x - outside[0].x, n.y - outside[0].y]), [
-      ["i", 0, 0], ["r2", 428, 0], ["t2", 856, 0],
+      ["i", 0, 0], ["r2", 376, 0], ["t2", 752, 0],
     ])
     assert.ok(patch.frames.every((f) => outside[0].y >= f.y + f.height + 32))
   })
@@ -183,14 +183,14 @@ describe("一键整理", () => {
     const heights = new Map([["t1", 360], ["r2", 190], ["n", NaN]])
     const patch = arrangeCanvas(input, heights)
     const [a, empty, c] = patch.frames
-    assert.deepEqual([a.width, a.height], [716, 56 + 360 + 56 + 190 + 24])
+    assert.deepEqual([a.width, a.height], [612, 56 + 360 + 56 + 190 + 24])
     assert.deepEqual([empty.width, empty.height], [420, 240])
     assert.ok(empty.x >= a.x + a.width + 32)
     assert.ok(c.y >= a.y + a.height + 32)
-    assert.deepEqual([c.width, c.height], [356, 200])
+    assert.deepEqual([c.width, c.height], [304, 152])
     assert.deepEqual(patch.nodes.map((n) => [n.id, n.x, n.y]), [
-      ["r1", a.x + 24, a.y + 56], ["t1", a.x + 384, a.y + 56],
-      ["r2", a.x + 24, a.y + 472], ["t2", a.x + 384, a.y + 472],
+      ["r1", a.x + 24, a.y + 56], ["t1", a.x + 332, a.y + 56],
+      ["r2", a.x + 24, a.y + 472], ["t2", a.x + 332, a.y + 472],
       ["n", c.x + 24, c.y + 56],
     ])
     const saved = {

@@ -3,7 +3,7 @@ import { z } from "zod"
 import { batchCreate, streamDispatch, streamSend, threadMessageLimit } from "@remy/shared"
 import { withTransaction, type DB } from "../db"
 import { context, invalid } from "../domain/model"
-import { createBatch, readStreamMessages, taskExecution } from "../domain/t3"
+import { createBatch, readStreamEngine, readStreamMessages, taskExecution } from "../domain/t3"
 import { T3Error } from "../domain/t3-cli"
 import { previewHandoff } from "../domain/t3-handoff"
 import { operateT3 } from "../domain/t3-bridge"
@@ -21,6 +21,12 @@ async function body(h: Http) {
 
 export function registerT3(app: Hono<{ Bindings: { incoming?: { url?: string } } }>, db: DB) {
   const c = context(db)
+  app.get("/api/tasks/:id/streams/:streamId/engine", async (h) => {
+    h.header("Cache-Control", "no-store")
+    if (new URL(h.req.url).searchParams.size) return invalid("引擎核对不接受额外参数")
+    const { id, streamId } = h.req.param()
+    return h.json(await readStreamEngine(db, id, streamId, h.req.raw.signal))
+  })
   app.get("/api/tasks/:id/streams/:streamId/messages", async (h) => {
     h.header("Cache-Control", "no-store")
     const params = new URL(h.req.url).searchParams

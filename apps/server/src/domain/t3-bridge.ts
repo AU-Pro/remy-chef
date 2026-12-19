@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto"
 import type { z } from "zod"
-import type { ExecutionStream, streamDispatch, WorkNode } from "@remy/shared"
+import {
+  DEFAULT_T3_ENGINE, normalizeT3Engine, WORKFLOW_MODE_DIRECTIVES,
+  type ExecutionStream, type streamDispatch, type T3Engine, type WorkNode,
+} from "@remy/shared"
 import { now, patch, rows, run, withTransaction, type DB } from "../db"
 import { conflict, context, event, invalid, node, stale, type Context } from "./model"
 import { binding, buildHandoffPreview, previewHandoff, type Binding } from "./t3-handoff"
@@ -24,19 +27,21 @@ type Operation =
 function reserve(
   c: Context, task: WorkNode, streamId: string, baseRef: string,
   target: { project: string; environment: string | null },
+  engine: T3Engine,
 ) {
   const code = "remy-" + randomUUID().slice(0, 8)
   const linkId = c.newId("thread")
   run(
     c.db,
     `INSERT INTO t3_thread_links(id,stream_id,dispatch_code,environment_id,dispatch_project,
-      dispatch_base_ref,is_stage_writer,sync_state) VALUES(?,?,?,?,?,?,1,'dispatching')`,
+      dispatch_base_ref,dispatch_engine_json,is_stage_writer,sync_state) VALUES(?,?,?,?,?,?,?,1,'dispatching')`,
     linkId,
     streamId,
     code,
     target.environment,
     target.project,
     baseRef,
+    JSON.stringify(engine),
   )
   event(c, "t3.dispatch", task.id, { dispatchCode: code, baseRef }, streamId, linkId)
   return binding(c.db, streamId)
@@ -55,20 +60,27 @@ async function bindThread(
   taskId: string,
   link: Binding,
   launch?: { title: string; body: string },
+  checkCurrent?: () => void,
 ) {
   const { dispatchCode: code, dispatchProject: project } = link
   if (!code || !project) throw new T3Error("缺少原派发信息，请先在 T3 核对会话")
   const lookup = () => findThread(project, code)
   let ref
+  let started = false
   if (launch) {
+    const engine = link.dispatchEngine
+    if (!engine) throw new T3Error("未记录本次派发的主控，请核对后重试")
+    const directive = WORKFLOW_MODE_DIRECTIVES[engine.workflowMode]
     try {
       ref = await startThread(
         project,
         code,
         link.dispatchBaseRef ?? "HEAD",
         launch.title,
-        launch.body,
+        directive ? directive + "\n\n" + launch.body : launch.body,
+        engine,
       )
+      started = true
     } catch (error) {
       if (!(error instanceof T3Error)) throw error
       // T3 can create a thread before the process times out. Never auto-retry a write.
@@ -80,11 +92,12 @@ async function bindThread(
     if (!ref) return false
   }
   if (!db.isOpen) return false
-  const environment = threadEnvironment(ref) ?? link.environmentId
+  const environment = threadEnvironment(ref) ?? (started ? link.environmentId : null)
   if (link.environmentId && environment !== link.environmentId)
     throw new T3Error("T3 环境与项目配置不一致")
   const id = ref.threadId
   withTransaction(db, () => {
+    checkCurrent?.()
     patch(db, "t3_thread_links", link.id, {
       t3_thread_id: id,
       environment_id: environment,
@@ -191,29 +204,29 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
     if (operation.type === "send") conflict("正在与 T3 通信，请稍后续发")
     return task.id
   }
-  if (
-    operation.type !== "sync" &&
-    (c.actor.actorKind !== "human" || task.status !== "open" || stream.handoffReadyAt)
-  )
-    conflict("仅可为开放且尚未交付的执行线人工派发或续发")
+  if (operation.type !== "sync" && c.actor.actorKind !== "human")
+    conflict("仅可人工派发或续发")
   let link = binding(db, streamId)
-  if (!link && operation.type !== "dispatch") return conflict("请先派发执行线")
   const preview = operation.type === "sync" ? null : buildHandoffPreview(db, task, stream, link)
   const expected = operation.type === "dispatch" ? operation.input.expectedVersion
     : operation.type === "send" ? operation.expectedVersion : undefined
-  // Legacy callers can omit the version, but must also resolve an unknown
-  // delivery state before sending another message to the same thread.
-  if (operation.type === "send" && preview?.mode !== "send") conflict("会话状态尚未确认，请先同步核对。")
   if (expected && preview) {
     const action = operation.type === "dispatch" && operation.input.retry ? "retry" : operation.type
     if (expected !== preview.version || action !== preview.mode) stale()
   }
+  if (operation.type !== "sync" && (task.status !== "open" || stream.handoffReadyAt))
+    conflict("仅可为开放且尚未交付的执行线人工派发或续发")
+  if (!link && (operation.type !== "dispatch" || operation.input.retry))
+    return conflict("请先派发执行线")
+  // Legacy callers can omit the version, but must still resolve an uncertain delivery first.
+  if (operation.type === "send" && preview?.mode !== "send") conflict("会话状态尚未确认，请先同步核对。")
   let sending = false
   busy.set(db, active)
   active.add(streamId)
   try {
     if (operation.type === "dispatch" && preview && !link?.t3ThreadId) {
       const input = operation.input
+      const engine = normalizeT3Engine(input.engine ?? link?.dispatchEngine ?? DEFAULT_T3_ENGINE)
       const body = handoff(db, preview, input.message)
       // The CLI lookup can take seconds. Re-read after it returns, while
       // holding the reservation transaction, before starting any work.
@@ -223,19 +236,21 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
       if (!link) {
         const target = preview.destination
         if (preview.issue || !target) return invalid(preview.issue ?? "请指定 T3 项目")
-        await verifyTarget(target.project, target.environment)
+        const environment = await verifyTarget(target.project, target.environment)
         link = withTransaction(db, () => {
           checkCurrent()
-          return reserve(c, task, streamId, input.baseRef ?? "HEAD", target)
+          return reserve(c, task, streamId, input.baseRef ?? "HEAD", { project: target.project, environment }, engine)
         })
-      } else if (await bindThread(db, task.id, link)) {
+      } else if (await bindThread(db, task.id, link, undefined, checkCurrent)) {
         link = binding(db, streamId)
       } else if (input.retry && link.syncState === "error") {
+        await verifyTarget(link.dispatchProject!, link.environmentId, link.dispatchCode!)
         const baseRef = input.baseRef ?? link.dispatchBaseRef ?? "HEAD"
         link = withTransaction(db, () => {
           checkCurrent()
           patch(db, "t3_thread_links", link.id, {
             dispatch_base_ref: baseRef,
+            dispatch_engine_json: JSON.stringify(engine),
             sync_state: "dispatching",
             last_error: null,
             updated_at: now(),
@@ -252,6 +267,7 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
     } else if (operation.type === "send" && preview) {
       if (!link.t3ThreadId) return conflict("派发尚未确认，请先同步")
       const body = handoff(db, preview, operation.message)
+      event(c, "t3.send_attempt", task.id, {}, streamId, link.id)
       sending = true
       await sendThread(link.t3ThreadId, body)
       sending = false

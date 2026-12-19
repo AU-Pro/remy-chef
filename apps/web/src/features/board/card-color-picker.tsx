@@ -17,7 +17,7 @@ export function CardColorPicker({ n }: { n: WorkNode }) {
   })
   return (
     <fieldset aria-busy={saving} className="flex flex-wrap items-center gap-2.5 p-1">
-      <legend className="mb-1 text-xs font-medium text-muted-foreground">卡片背景色</legend>
+      <legend className="mb-1 text-xs font-medium text-muted-foreground">卡片标记色</legend>
       {[null, ...boardColors].map((color) => {
         const label = color ? colorLabels[color] : "默认"
         return (

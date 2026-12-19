@@ -383,7 +383,7 @@ describe("工作台撤销与重做", () => {
     task: WorkNode,
     scope: string,
   ) {
-    const column = (id: string) => page.locator(`[data-slot="kanban-column"][data-value="${id}"]`)
+    const column = (id: string) => page.locator(`[data-board-scroll] .board-lane[data-column-id="${id}"]`).first()
     const checkTask = async (id: string, stage: string) => {
       await column(id).locator(`[data-value="${task.id}"] [data-stage="${stage}"]`).waitFor()
       const saved = await readNode(task.id)

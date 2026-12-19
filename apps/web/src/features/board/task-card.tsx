@@ -1,22 +1,23 @@
-import { useEffect, useRef, type ReactNode } from "react"
-import { GripVertical } from "lucide-react"
-import { stageNames, stages, type Board, type WorkNode } from "@remy/shared"
+import { useEffect, useRef, useState } from "react"
+import { GripVertical, MoreHorizontal } from "lucide-react"
+import { stageNames, type Board, type BoardTask, type Column, type Project, type WorkNode } from "@remy/shared"
 import { Button } from "@/components/ui/button"
-import { Progress } from "@/components/ui/progress"
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { KanbanItemHandle } from "@/components/reui/kanban"
 import type { Highlight } from "@/app/workbench-state"
-import { StageBadge } from "@/components/node-meta"
 import { FramePanel } from "@/components/reui/frame"
-import { taskStyle } from "./board-colors"
-import { StageScene } from "./stage-scene"
+import { SignalRow } from "@/components/signal-row"
 import { LineageChip } from "./lineage-chip"
 import { CardActions } from "@/features/inspector/card-actions"
 import { TaskPreview } from "./task-preview"
+import type { BoardDensity } from "./use-board-density"
+import { cn } from "cn"
 
 export function TaskCard({
   n,
-  laneColor,
-  sceneSlot,
+  project,
+  column,
+  density = "standard",
   dimmed,
   preview = false,
   mini = false,
@@ -27,9 +28,10 @@ export function TaskCard({
   focusRequirement,
   hoverRequirement,
 }: {
-  n: WorkNode
-  laneColor: WorkNode["cardColor"]
-  sceneSlot?: ReactNode
+  n: BoardTask
+  project?: Project | null
+  column?: Column
+  density?: BoardDensity
   dimmed?: boolean
   preview?: boolean
   mini?: boolean
@@ -41,15 +43,38 @@ export function TaskCard({
   hoverRequirement?: (id: string | null) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const menuTrigger = useRef<HTMLButtonElement>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
   const lit = highlight?.id === n.id
   useEffect(() => {
     if (lit) ref.current?.scrollIntoView({ block: "nearest", inline: "center" })
   }, [lit, highlight?.seq])
   const disabled = preview || isDragging
-  const scene = sceneSlot ?? (n.stage && (
-    <StageScene taskId={n.id} stage={n.stage} stageVersion={n.stageRevision} paused={disabled} laneColor={laneColor} />
-  ))
-  const step = stages.indexOf(n.stage!) + 1
+  const compact = density === "compact" || mini
+  const expanded = density === "expanded" && !mini
+  const multi = (column?.boundStages.length ?? 0) > 1
+  const stageIndex = column?.boundStages.indexOf(n.stage) ?? -1
+  const meta = compact ? null : (
+    <div className="flex min-w-0 items-center gap-1">
+      {multi && stageIndex >= 0 && (
+        <span title={stageNames[n.stage] + " · " + (stageIndex + 1) + "/" + column!.boundStages.length}>
+          {stageIndex + 1}/{column!.boundStages.length}
+        </span>
+      )}
+      {n.stage && (!column?.boundStages.length || !multi) && <span>{stageNames[n.stage]}</span>}
+      {n.status === "open" && n.attention.stalledDays > 0 && <span className="tabular-nums">{n.attention.stalledDays} 天</span>}
+      {expanded && n.t3Summary && <span className="truncate">{n.t3Summary}</span>}
+      <div
+        className={cn(
+          "relative z-10 ml-auto shrink-0 transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:duration-100",
+          "[@media(hover:hover)_and_(pointer:fine)_and_(not_(any-pointer:coarse))]:opacity-0",
+          "group-hover/task:opacity-100 group-focus-within/task:opacity-100",
+        )}
+      >
+        <CardActions node={n} edit={open} compact disabled={disabled} />
+      </div>
+    </div>
+  )
   return (
     <FramePanel
       fit
@@ -58,9 +83,12 @@ export function TaskCard({
       aria-hidden={preview || undefined}
       data-completed={n.stage === "completed" || undefined}
       data-dimmed={dimmed || undefined}
-      style={taskStyle(n.cardColor, laneColor)}
-      data-scene={!!scene || undefined}
-      className="task-card task-surface flex flex-col gap-1.5"
+      data-stage={n.stage}
+      className={cn(
+        "task-card group/task relative flex flex-col",
+        compact ? "gap-0" : "gap-1",
+        dimmed && "opacity-40",
+      )}
     >
       {lit && (
         <span
@@ -69,42 +97,45 @@ export function TaskCard({
           className="remy-highlight pointer-events-none absolute inset-0 z-20 rounded-[inherit] ring-2 ring-brand ring-inset"
         />
       )}
-      <span className="task-stripe" aria-hidden />
-      <div className="flex min-h-7 items-center justify-between gap-1">
-        <span className="min-w-0 truncate text-xs text-muted-foreground" title={n.projectName ?? "无项目"}>
-          {n.projectName ?? "无项目"}
-        </span>
-        {!preview && (
+      <SignalRow
+        node={n}
+        project={project ?? undefined}
+        compactStatus={compact}
+        showProject={!compact}
+        titleLines={expanded ? 2 : 1}
+        titleSlot={<TaskPreview task={n} open={open} disabled={disabled} lineage={lineage} />}
+        meta={meta}
+        trailing={!preview && (
           <KanbanItemHandle
             className="relative z-10 touch-none text-muted-foreground"
-            render={<Button type="button" size="icon-sm" variant="ghost" aria-label={"拖动" + n.title} />}
+            render={<Button type="button" size="icon-xs" variant="ghost" aria-label={"拖动" + n.title} />}
           >
             <GripVertical aria-hidden />
           </KanbanItemHandle>
         )}
-      </div>
-      <TaskPreview task={n} open={open} disabled={disabled} />
-      {!mini && <LineageChip lineage={lineage} onFocus={focusRequirement} onHover={hoverRequirement} disabled={disabled} />}
-      <div className="pointer-events-none flex items-center gap-3">
-        {scene && (
-          <div className="stage-slot size-13 shrink-0">
-            {scene}
-          </div>
+        actions={compact && !preview && (
+          <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+            <PopoverTrigger render={
+              <Button ref={menuTrigger} type="button" size="icon-xs" variant="ghost" className="relative z-10"
+                aria-label={"任务操作 · " + n.title} disabled={disabled} />
+            }>
+              <MoreHorizontal aria-hidden />
+            </PopoverTrigger>
+            <PopoverContent className="w-fit" align="end">
+              <PopoverTitle className="sr-only">{n.title}</PopoverTitle>
+              <CardActions node={n} compact disabled={disabled} edit={() => {
+                setMenuOpen(false)
+                open?.(n, menuTrigger.current ?? undefined)
+              }} />
+            </PopoverContent>
+          </Popover>
         )}
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums dark:[--primary:var(--board-tone-primary-title)]">
-            <StageBadge stage={n.stage} />
-            {n.roundNo !== null && n.roundNo > 1 && <span>第 {n.roundNo} 轮</span>}
-            <span className="ml-auto">{step}/{stages.length}</span>
-          </div>
-          <Progress
-            value={Math.round((step / stages.length) * 100)}
-            aria-label={"任务进度 " + stageNames[n.stage!]}
-            className="gap-0 [&_[data-slot=progress-indicator]]:bg-brand"
-          />
+      />
+      {expanded && (lineage?.requirement || lineage?.origin) && (
+        <div className="lineage-chip">
+          <LineageChip lineage={lineage} onFocus={focusRequirement} onHover={hoverRequirement} disabled={disabled} />
         </div>
-      </div>
-      <CardActions node={n} edit={open} compact={mini} disabled={disabled} />
+      )}
     </FramePanel>
   )
 }

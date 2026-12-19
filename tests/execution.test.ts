@@ -1,14 +1,15 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, describe, it, type TestContext } from "node:test"
 import { chromium, type Browser } from "playwright"
+import { T3_ENGINE_PRESETS, WORKFLOW_MODE_DIRECTIVES } from "../packages/shared/src"
 import { openDatabase, root, withTransaction } from "../apps/server/src/db"
 import { saveProject } from "../apps/server/src/domain/layout"
-import { context, node } from "../apps/server/src/domain/model"
+import { context, node, project } from "../apps/server/src/domain/model"
 import { createNode, freeze, updateNode } from "../apps/server/src/domain/nodes"
 import { transition } from "../apps/server/src/domain/stages"
 import { createBatch, reportStage, taskExecution } from "../apps/server/src/domain/t3"
@@ -36,6 +37,8 @@ describe("Task 执行面板", () => {
     const previousHome = process.env.T3CODE_HOME
     process.env.REMY_T3_BIN = fake
     process.env.T3CODE_HOME = dir
+    mkdirSync(join(dir, "userdata"))
+    writeFileSync(join(dir, "userdata", "environment-id"), "test")
     writeFileSync(fake, `#!${process.execPath}
       const fs = require("node:fs")
       const command = process.argv[3]
@@ -105,6 +108,113 @@ describe("Task 执行面板", () => {
     await page.getByRole("dialog", { name: "编辑项目" }).getByLabel("本机目录").waitFor()
   })
 
+  it("项目设置打开即显示自定义主控，取消、删除选项和恢复默认都不会回写旧草稿", async (t) => {
+    const { page, task, c, db } = await fixture(t)
+    const engine = {
+      providerInstanceId: "team-local", model: "custom/model",
+      options: [{ id: "effort", value: "medium" }, { id: "speed", value: "fast" }],
+      workflowMode: "multi_agent" as const,
+    }
+    saveProject(c, { defaultT3Engine: engine }, task.projectId!)
+    await page.goto("/board")
+    const settings = page.getByRole("button", { name: "项目设置", exact: true })
+    const dialog = page.getByRole("dialog", { name: "编辑项目" })
+    const save = dialog.getByRole("button", { name: "保存项目" })
+    const provider = dialog.getByLabel("Provider", { exact: true })
+    const model = dialog.getByLabel("模型", { exact: true })
+    const mode = dialog.getByRole("checkbox", { name: "默认附加多 agent 模式指令" })
+    const unset = dialog.getByRole("button", { name: "未设置 / 系统默认" })
+    const checkFields = async () => {
+      assert.equal(await provider.inputValue(), engine.providerInstanceId)
+      assert.equal(await model.inputValue(), engine.model)
+      assert.ok(await mode.isChecked())
+      assert.equal(await dialog.getByText(WORKFLOW_MODE_DIRECTIVES.multi_agent, { exact: true }).count(), 0)
+      for (const [index, option] of engine.options.entries()) {
+        assert.equal(await dialog.getByLabel("选项名 " + (index + 1)).inputValue(), option.id)
+        assert.equal(await dialog.getByLabel("选项值 " + (index + 1)).inputValue(), option.value)
+      }
+    }
+    await settings.click()
+    await checkFields()
+    await provider.fill("discarded")
+    await dialog.getByLabel("选项名 2").fill("token")
+    await dialog.locator("button:disabled").filter({ hasText: "保存项目" }).waitFor()
+    await dialog.getByRole("button", { name: "取消" }).click()
+    await dialog.waitFor({ state: "detached" })
+    assert.deepEqual(project(db, task.projectId!).defaultT3Engine, engine)
+    await settings.click()
+    await checkFields()
+    await dialog.getByRole("button", { name: "删除模型选项 1" }).click()
+    assert.equal(await dialog.getByLabel("选项名 1").inputValue(), "speed")
+    assert.equal(await dialog.getByLabel("选项名 2").count(), 0)
+    await save.click()
+    await dialog.waitFor({ state: "detached" })
+    assert.deepEqual(project(db, task.projectId!).defaultT3Engine, { ...engine, options: [engine.options[1]] })
+    await settings.click()
+    await unset.click()
+    assert.equal(await provider.count(), 0)
+    assert.equal(await mode.count(), 0)
+    await save.click()
+    await dialog.waitFor({ state: "detached" })
+    assert.equal(project(db, task.projectId!).defaultT3Engine, null)
+  })
+
+  it("本次主控与项目默认分开保存，切换模式无需重新预览，只记住成功绑定的主控", async (t) => {
+    const { page, task, c, db, dir } = await fixture(t)
+    const [, neon, opus] = T3_ENGINE_PRESETS
+    saveProject(c, { defaultT3Engine: opus.engine }, task.projectId!)
+    let previews = 0
+    page.on("request", (request) => {
+      if (request.url().includes("/t3/preview")) previews++
+    })
+    await page.goto("/board")
+    await page.getByRole("button", { name: "派发下一个" }).click()
+    const dialog = page.locator('[data-slot="dialog-content"][data-open]')
+    await dialog.getByRole("button", { name: "用 Opus 派发" }).waitFor()
+    await dialog.getByText(neon.label, { exact: true }).click()
+    const toggle = dialog.getByRole("checkbox", { name: WORKFLOW_MODE_DIRECTIVES.multi_agent })
+    assert.ok(await toggle.isChecked())
+    assert.equal(await dialog.getByText("未设置 / 系统默认").count(), 0)
+    assert.equal(await dialog.getByText("默认附加多 agent 模式指令").count(), 0)
+    await toggle.click()
+    assert.equal(previews, 1)
+    await dialog.getByRole("button", { name: "编辑项目" }).click()
+    await dialog.getByText("自定义", { exact: true }).click()
+    await dialog.getByLabel("选项名 1").fill("apiToken")
+    const save = dialog.getByRole("button", { name: "保存并核对" })
+    await dialog.locator("button[form=t3-project-settings]:disabled").waitFor()
+    await dialog.getByRole("button", { name: "取消" }).click()
+    await dialog.getByRole("button", { name: "编辑项目" }).click()
+    await save.click()
+    await dialog.getByRole("button", { name: "用 Neon 派发" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    assert.deepEqual(project(db, task.projectId!).defaultT3Engine, opus.engine)
+    const actual = { ...neon.engine, workflowMode: "inherit" }
+    assert.deepEqual(taskExecution(db, task.id).links[0].dispatchEngine, actual)
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("remy.t3.lastEngine.v1")!)), actual)
+    assert.ok(!readFileSync(join(dir, "start"), "utf8").includes(WORKFLOW_MODE_DIRECTIVES.multi_agent))
+  })
+
+  it("派发已拿到线程但同步中断时保留本机主控选择", async (t) => {
+    const { page, db, task, dir } = await fixture(t)
+    const [, neon, opus] = T3_ENGINE_PRESETS
+    await page.addInitScript((engine) => localStorage.setItem("remy.t3.lastEngine.v1", JSON.stringify(engine)), neon.engine)
+    await page.goto("/board")
+    await page.getByRole("button", { name: "派发下一个" }).click()
+    const dialog = page.getByRole("dialog", { name: "确认派发到 T3" })
+    await dialog.getByRole("button", { name: "用 Neon 派发" }).waitFor()
+    await dialog.getByText(opus.label, { exact: true }).click()
+    writeFileSync(join(dir, "offline"), "")
+    await dialog.getByRole("button", { name: "用 Opus 派发" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    const link = taskExecution(db, task.id).links[0]
+    assert.equal(link.t3ThreadId, "work")
+    assert.equal(link.syncState, "stale")
+    assert.ok(link.lastError)
+    await page.getByText(link.lastError, { exact: true }).waitFor()
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("remy.t3.lastEngine.v1")!)), neon.engine)
+  })
+
   it("派发前核对范围与路径，按原编号重试，区分等待和漏报并向原会话续发", async (t) => {
     const { page, panel, title, tool, db, task, dir } = await fixture(t)
     await page.goto("/board")
@@ -121,7 +231,7 @@ describe("Task 执行面板", () => {
     await dialog.getByLabel("工作树起点", { exact: false }).fill("release")
     await dialog.getByLabel(/补充执行范围/).fill("只核对字段映射")
     writeFileSync(join(dir, "fail"), "")
-    await dialog.getByRole("button", { name: "确认派发" }).click()
+    await dialog.getByRole("button", { name: /用 .+ 派发/ }).click()
     await panel.getByText("派发未确认").waitFor()
     const first = taskExecution(db, task.id).links[0]
     assert.ok(first.dispatchCode)
@@ -132,7 +242,7 @@ describe("Task 执行面板", () => {
     await retry.getByText(new RegExp(first.dispatchCode)).waitFor()
     assert.equal(await retry.getByLabel(/工作树起点/).inputValue(), "release")
     assert.equal(await retry.getByLabel(/补充执行范围/).inputValue(), "只核对字段映射")
-    await retry.getByRole("button", { name: "确认重试" }).click()
+    await retry.getByRole("button", { name: /用 .+ 重试/ }).click()
     await panel.getByText("T3 等待中").waitFor()
     assert.equal(taskExecution(db, task.id).links[0].dispatchCode, first.dispatchCode)
     const args: string[] = JSON.parse(readFileSync(join(dir, "args"), "utf8"))
@@ -181,7 +291,7 @@ describe("Task 执行面板", () => {
     const dialog = page.getByRole("dialog", { name: "确认派发到 T3" })
     await dialog.getByLabel(/工作树起点/).fill("orgin/main")
     writeFileSync(join(dir, "fail"), "")
-    await dialog.getByRole("button", { name: "确认派发" }).click()
+    await dialog.getByRole("button", { name: /用 .+ 派发/ }).click()
     await panel.getByText("派发未确认").waitFor()
     const first = taskExecution(db, task.id).links[0]
     rmSync(join(dir, "fail"))
@@ -199,10 +309,10 @@ describe("Task 执行面板", () => {
     const base = retry.getByLabel(/工作树起点/)
     assert.equal(await base.inputValue(), "orgin/main")
     await base.fill("--bad")
-    await retry.getByRole("button", { name: "确认重试" }).click()
+    await retry.getByRole("button", { name: /用 .+ 重试/ }).click()
     await retry.getByText(/请填写有效的分支/).waitFor()
     await base.fill("origin/main")
-    await retry.getByRole("button", { name: "确认重试" }).click()
+    await retry.getByRole("button", { name: /用 .+ 重试/ }).click()
     await panel.getByText("T3 等待中").waitFor()
     const corrected = taskExecution(db, task.id).links[0]
     assert.equal(corrected.dispatchCode, first.dispatchCode)
@@ -286,7 +396,7 @@ describe("Task 执行面板", () => {
     const preview = page.getByRole("dialog", { name: "确认派发到 T3" })
     await preview.getByText(revised, { exact: false }).waitFor()
     assert.ok(!existsSync(join(dir, "commands")))
-    await preview.getByRole("button", { name: "确认派发" }).click()
+    await preview.getByRole("button", { name: /用 .+ 派发/ }).click()
     await preview.waitFor({ state: "hidden" })
     assert.ok(readFileSync(join(dir, "start"), "utf8").includes(revised))
   })
@@ -333,7 +443,7 @@ describe("Task 执行面板", () => {
     await dialog.getByText(dir).waitFor()
     assert.equal(await page.locator(".inspector").count(), 0)
     assert.equal(await page.locator('[data-slot="kanban"][data-dragging=true]').count(), 0)
-    const confirm = dialog.getByRole("button", { name: "确认派发" })
+    const confirm = dialog.getByRole("button", { name: /用 .+ 派发/ })
     await confirm.dblclick()
     await dialog.waitFor({ state: "hidden" })
     assert.equal(taskExecution(db, task.id).links[0].streamId, task.streamId)
@@ -360,7 +470,7 @@ describe("Task 执行面板", () => {
     await page.goto("/board")
     await page.getByRole("button", { name: "发送到 T3 · " + task.title, exact: true }).click()
     const dialog = page.locator('[data-slot="dialog-content"][data-open]')
-    const confirm = dialog.getByRole("button", { name: "确认派发" })
+    const confirm = dialog.getByRole("button", { name: /用 .+ 派发/ })
     async function clickTwice(label: string) {
       const before = sends.length
       const step = dialog.getByRole("button", { name: label })
@@ -403,14 +513,14 @@ describe("Task 执行面板", () => {
     await page.getByText("同步到 T3", { exact: true }).click()
     const dialog = page.locator('[data-slot="dialog-content"][data-open]')
     await dialog.getByText("暂时无法保存目标版本").waitFor()
-    assert.equal(await dialog.getByRole("button", { name: "确认派发" }).count(), 0)
+    assert.equal(await dialog.getByRole("button", { name: /用 .+ 派发/ }).count(), 0)
     assert.equal(node(db, task.id).targetVersion, "v1")
     assert.ok(!existsSync(join(dir, "commands")))
     await page.unroute(path)
     await dialog.getByRole("button", { name: "重试" }).click()
     await dialog.getByText(/目标版本 v2/).waitFor()
     assert.equal(node(db, task.id).targetVersion, "v2")
-    await dialog.getByRole("button", { name: "确认派发" }).click()
+    await dialog.getByRole("button", { name: /用 .+ 派发/ }).click()
     await dialog.waitFor({ state: "hidden" })
     const input = readFileSync(join(dir, "start"), "utf8")
     assert.match(input, /目标版本 v2/)
@@ -430,10 +540,10 @@ describe("Task 执行面板", () => {
     transition(c, task.streamId!, { action: "advance", expectedStageRevision: 1 })
     external++
     await refetched
-    await page.locator(".task-card").getByText("规划", { exact: true }).waitFor()
+    await page.locator('.task-card[data-stage="plan"]').waitFor()
     assert.equal(await dialog.count(), 1)
     assert.equal(await note.inputValue(), "保留一次补充说明")
-    const confirm = dialog.getByRole("button", { name: "确认派发" })
+    const confirm = dialog.getByRole("button", { name: /用 .+ 派发/ })
     await confirm.click()
     await dialog.getByRole("button", { name: "刷新预览" }).click()
     await dialog.getByText(/规划 · 版本 2/).waitFor()
@@ -519,7 +629,7 @@ describe("Task 执行面板", () => {
     const dialog = page.locator('[data-slot="dialog-content"][data-open]')
     await dialog.getByText(/Task 已冻结/).waitFor()
     assert.equal(node(db, task.id).status, "snoozed")
-    assert.equal(await dialog.getByRole("button", { name: "确认派发" }).count(), 0)
+    assert.equal(await dialog.getByRole("button", { name: /用 .+ 派发/ }).count(), 0)
     await dialog.getByRole("button", { name: "解冻并核对" }).click()
     await dialog.getByText(/请在项目设置/).waitFor()
     assert.equal(node(db, task.id).status, "open")
@@ -528,7 +638,7 @@ describe("Task 执行面板", () => {
     await dialog.getByLabel("本机目录").fill(dir)
     await dialog.getByRole("button", { name: "保存并核对" }).click()
     await dialog.getByText(dir).waitFor()
-    const confirm = dialog.getByRole("button", { name: "确认派发" })
+    const confirm = dialog.getByRole("button", { name: /用 .+ 派发/ })
     updateNode(c, task.id, { bodyMd: "有变化\n" + "验收".repeat(4000), expectedBodyRevision: task.bodyRevision })
     await confirm.click()
     await dialog.getByRole("button", { name: "刷新预览" }).click()

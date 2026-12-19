@@ -1,6 +1,101 @@
 import { z } from "zod"
 import type { NodeKind } from "./index"
 
+export const T3WorkflowMode = z.enum(["inherit", "multi_agent"])
+
+const credentialKey =
+  /key|token|secret|auth|password|cookie|credential|bearer/i
+
+export const T3EngineOption = z.strictObject({
+  id: z.string()
+    .regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/)
+    .refine(id => !credentialKey.test(id), "禁止填写凭据类选项"),
+  value: z.string()
+    .regex(/^[A-Za-z0-9_][A-Za-z0-9_.:+/-]{0,127}$/),
+})
+
+export const T3Engine = z.strictObject({
+  providerInstanceId: z.string()
+    .regex(/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/),
+  model: z.string()
+    .regex(/^[A-Za-z0-9_][A-Za-z0-9_.:/+-]{0,127}$/),
+  options: z.array(T3EngineOption)
+    .max(16)
+    .refine(
+      items => new Set(items.map(item => item.id)).size === items.length,
+      "模型选项名称不能重复",
+    ),
+  workflowMode: T3WorkflowMode,
+})
+
+export type T3Engine = z.infer<typeof T3Engine>
+export type T3EngineOption = z.infer<typeof T3EngineOption>
+export type T3WorkflowMode = z.infer<typeof T3WorkflowMode>
+
+export type T3EnginePreset = {
+  id: string
+  label: string
+  shortLabel: string
+  engine: T3Engine
+}
+
+export const T3_ENGINE_PRESETS: readonly T3EnginePreset[] = [
+  {
+    id: "codex-astra", label: "Codex 6.3 Astra · ultra", shortLabel: "Codex",
+    engine: {
+      providerInstanceId: "codex", model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "ultra" }], workflowMode: "inherit",
+    },
+  },
+  {
+    id: "neon-multi", label: "多 Agent · Neon high", shortLabel: "Neon",
+    engine: {
+      providerInstanceId: "antigravity", model: "gemini-4-neon",
+      options: [{ id: "thought_level", value: "high" }], workflowMode: "multi_agent",
+    },
+  },
+  {
+    id: "cursor-opus", label: "Cursor Opus 5.5 · medium", shortLabel: "Opus",
+    engine: {
+      providerInstanceId: "cursor", model: "claude-opus-5-5",
+      options: [{ id: "effort", value: "medium" }], workflowMode: "inherit",
+    },
+  },
+]
+export const DEFAULT_T3_ENGINE: T3Engine = T3_ENGINE_PRESETS[0].engine
+export const WORKFLOW_MODE_DIRECTIVES = {
+  inherit: null,
+  multi_agent: "仅本次用多 agent 模式",
+} as const
+
+export function normalizeT3Engine(engine: T3Engine): T3Engine {
+  const options = engine.options.map(({ id, value }) => ({ id, value }))
+  options.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  return {
+    providerInstanceId: engine.providerInstanceId,
+    model: engine.model,
+    options,
+    workflowMode: engine.workflowMode,
+  }
+}
+
+export function matchT3EnginePreset(engine: T3Engine): T3EnginePreset | undefined {
+  const { providerInstanceId, model, options } = normalizeT3Engine(engine)
+  return T3_ENGINE_PRESETS.find(({ engine: preset }) =>
+    preset.providerInstanceId === providerInstanceId && preset.model === model &&
+    JSON.stringify(normalizeT3Engine(preset).options) === JSON.stringify(options))
+}
+
+export function t3EngineShortLabel(engine: T3Engine): string {
+  return matchT3EnginePreset(engine)?.shortLabel ?? engine.model
+}
+
+export type ThreadEngineResult = {
+  engine: T3Engine | null
+  source: "dispatch" | "live" | "unknown"
+}
+export type EngineSource = "dispatch" | "project" | "default"
+
 // GET /api/tasks/:id/t3/preview?streamId=… returns HandoffPreview (defaults to main).
 // All UI dispatches and sends require the reviewed snapshot's expectedVersion.
 // v0.7 direct callers can omit it, without content-change or replay protection.
@@ -8,7 +103,7 @@ import type { NodeKind } from "./index"
 // The following five endpoints return TaskExecution. Match links to streams by streamId.
 // GET  /api/tasks/:id/t3
 // POST /api/tasks/:id/batches    { title, required?: boolean }  (default true)
-// POST /api/streams/:id/dispatch { baseRef?: string, message?: string, retry?: boolean, expectedVersion?: string }
+// POST /api/streams/:id/dispatch { baseRef?: string, message?: string, retry?: boolean, engine?: T3Engine, expectedVersion?: string }
 //   First dispatch defaults to HEAD. Repeats look up the original project and code.
 //   Only retry:true after failure can relaunch if no thread matches. An omitted
 //   baseRef keeps the saved starting point. A match always keeps the original one.
@@ -50,7 +145,8 @@ export const streamDispatch = z.strictObject({
   message: text.optional(),
   retry: z.boolean().optional(),
   expectedVersion: text.optional(),
-})
+  engine: T3Engine.optional(),
+}).refine((input) => !input.engine || !!input.expectedVersion, "指定主控需要预览版本")
 export const streamSend = z.strictObject({ message: text, expectedVersion: text.optional() })
 
 const stage = reportable.or(z.literal("completed"))
@@ -77,6 +173,7 @@ export const T3Link = z.strictObject({
   dispatchCode: nullable,
   dispatchProject: nullable,
   dispatchBaseRef: nullable,
+  dispatchEngine: T3Engine.nullable(),
   environmentId: nullable,
   t3ThreadId: nullable,
   worktreePath: nullable,
@@ -131,6 +228,9 @@ export type HandoffSection = { heading: string; content: string; nodeKind?: Node
 
 export type HandoffPreview = {
   version: string
+  projectDefaultEngine: T3Engine | null
+  defaultEngine: T3Engine
+  engineSource: EngineSource
   taskId: string
   stream: Pick<ExecutionStream, "id" | "kind" | "title" | "roundNo" | "stage" | "stageRevision">
   mode: "dispatch" | "retry" | "send" | "sync" | "thaw" | "configure" | "blocked"
@@ -143,6 +243,6 @@ export type HandoffPreview = {
     t3ProjectId: string | null
     t3EnvironmentId: string | null
   } | null
-  link: Pick<T3Link, "syncState" | "status" | "pendingRequestCount" | "lastError" | "deepLink" | "dispatchBaseRef"> | null
+  link: Pick<T3Link, "syncState" | "status" | "pendingRequestCount" | "lastError" | "deepLink" | "dispatchBaseRef" | "dispatchEngine"> | null
   sections: HandoffSection[]
 }

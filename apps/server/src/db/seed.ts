@@ -37,8 +37,8 @@ function fixture() {
     counters.set(kind, n)
     return "seed_" + kind + "_" + n
   }
-  const ugc = saveProject(c, { name: "UGC 写作助手", kind: "code" })
-  const koc = saveProject(c, { name: "KOC 稿件质检", kind: "workstream" })
+  const ugc = saveProject(c, { name: "UGC 写作助手", kind: "code", icon: "✍️", color: "blue" })
+  const koc = saveProject(c, { name: "KOC 稿件质检", kind: "workstream", icon: "🔎", color: "teal" })
   const make = (
     pid: string | null,
     kind: S.NodeKind,
@@ -117,6 +117,7 @@ function fixture() {
     { title: "核对案例引用清单", bodyMd: "逐项检查引用链接、作者和原文。" },
     true,
   )
+  run(db, "UPDATE nodes SET x=1152 WHERE id IN (?,?)", one.id, two.id)
   run(db, "UPDATE nodes SET y=395 WHERE id=?", two.id)
   for (const n of [req, one, two])
     run(
@@ -427,8 +428,9 @@ function upgradeSampleLayout(db: DB) {
     WHERE id=? AND project_id IS ? AND canvas_frame_id IS ? AND x=? AND y=? AND layout_revision=1`)
   for (const item of eligible) {
     const others = spaceCards.all(item.projectId) as { id: string; x: number; y: number }[]
+    // Preserve the clearance of the original 308px sample when upgrading old layouts.
     const blocked = others.some(
-      (other) => !moving.has(other.id) && Math.abs(other.x - item.newX) < S.CARD_WIDTH && Math.abs(other.y - item.y) < 160,
+      (other) => !moving.has(other.id) && Math.abs(other.x - item.newX) < 308 && Math.abs(other.y - item.y) < 160,
     )
     if (blocked) {
       moving.delete(item.nodeId)

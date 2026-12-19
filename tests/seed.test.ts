@@ -25,6 +25,14 @@ function fixtureCounter(db: DB) {
 }
 
 describe("7 · 示例预览、清空、重载与故障恢复", () => {
+  it("示例项目创建和重新载入时保留各自的图标和分类色", async (t) => {
+    const { req } = setup(t, true)
+    for (const reload of [false, true]) {
+      if (reload) await req("POST", "/seed/reload")
+      const [first, second] = await req("GET", "/projects")
+      assert.deepEqual([first.icon, first.color, second.icon, second.color], ["✍️", "blue", "🔎", "teal"])
+    }
+  })
   for (const sampleFirst of [false, true]) {
     it(`人工提交的合并建议保留全部引用，示例排在第${sampleFirst ? 1 : 2}位`, async (t) => {
       const { db, req, make } = setup(t, true)

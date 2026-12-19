@@ -1,17 +1,58 @@
 import { isDeepStrictEqual } from "node:util"
 import type { z } from "zod"
-import type { batchCreate, ExecutionStream, StageReport, T3Link, TaskExecution, ThreadMessageLimit } from "@remy/shared"
+import type { batchCreate, ExecutionStream, StageReport, T3Link, TaskExecution, ThreadEngineResult, ThreadMessageLimit } from "@remy/shared"
 import { now, rows, run, type DB } from "../db"
-import { conflict, invalid, missing, node, type Context } from "./model"
+import { conflict, invalid, missing, node, storedEngine, type Context } from "./model"
 import { mapStage } from "./placement"
 import { getStream, transition, writeHistory } from "./stages"
 import { t3Status } from "./t3-status"
-import { showThreadMessages } from "./t3-cli"
+import { showThreadEngine, showThreadMessages, T3Error } from "./t3-cli"
 
 type HistoryRow = Omit<TaskExecution["history"][number], "evidence"> & {
   evidenceJson: string | null
 }
-type LinkRow = Omit<T3Link, "status" | "pullRequests"> & { pullRequestsJson: string | null }
+type LinkRow = Omit<T3Link, "status" | "pullRequests" | "dispatchEngine"> & {
+  pullRequestsJson: string | null
+  dispatchEngineJson: string | null
+}
+
+function activeLink(db: DB, taskId: string, streamId: string) {
+  const links = rows<Pick<LinkRow, "id" | "t3ThreadId" | "environmentId" | "dispatchProject" | "dispatchEngineJson">>(
+    db,
+    `SELECT l.id,l.t3_thread_id,l.environment_id,l.dispatch_project,l.dispatch_engine_json
+     FROM nodes n JOIN projects p ON p.id=n.project_id
+     JOIN task_work_streams s ON s.task_node_id=n.id
+     JOIN t3_thread_links l ON l.stream_id=s.id
+     WHERE n.id=? AND n.node_kind='task' AND n.archived_at IS NULL AND p.archived_at IS NULL
+       AND s.id=? AND s.cancelled_at IS NULL AND l.detached_at IS NULL AND l.is_stage_writer=1`,
+    taskId,
+    streamId,
+  )
+  if (!links.length) return missing("找不到已关联的 T3 会话")
+  if (links.length !== 1) return conflict("T3 会话绑定冲突")
+  return links[0]
+}
+
+export async function readStreamEngine(
+  db: DB,
+  taskId: string,
+  streamId: string,
+  signal: AbortSignal,
+): Promise<ThreadEngineResult> {
+  const link = activeLink(db, taskId, streamId)
+  const saved = storedEngine(link.dispatchEngineJson)
+  if (saved) return { engine: saved, source: "dispatch" }
+  const unknown: ThreadEngineResult = { engine: null, source: "unknown" }
+  if (!link.t3ThreadId || !link.environmentId) return unknown
+  let engine
+  try {
+    engine = await showThreadEngine(link.t3ThreadId, link.environmentId, link.dispatchProject, signal)
+  } catch (error) {
+    if (!(error instanceof T3Error)) throw error
+  }
+  if (!isDeepStrictEqual(link, activeLink(db, taskId, streamId))) return conflict("T3 会话绑定已变更")
+  return engine ? { engine, source: "live" } : unknown
+}
 
 export async function readStreamMessages(
   db: DB,
@@ -20,26 +61,11 @@ export async function readStreamMessages(
   limit: ThreadMessageLimit,
   signal: AbortSignal,
 ) {
-  const activeLink = () => {
-    const links = rows<Pick<T3Link, "id" | "t3ThreadId" | "environmentId" | "dispatchProject">>(
-      db,
-      `SELECT l.id,l.t3_thread_id,l.environment_id,l.dispatch_project
-       FROM nodes n JOIN projects p ON p.id=n.project_id
-       JOIN task_work_streams s ON s.task_node_id=n.id
-       JOIN t3_thread_links l ON l.stream_id=s.id
-       WHERE n.id=? AND n.node_kind='task' AND n.archived_at IS NULL AND p.archived_at IS NULL
-         AND s.id=? AND s.cancelled_at IS NULL AND l.detached_at IS NULL AND l.is_stage_writer=1`,
-      taskId,
-      streamId,
-    )
-    if (links.length !== 1) return missing("找不到已关联的 T3 会话")
-    return links[0]
-  }
-  const link = activeLink()
+  const link = activeLink(db, taskId, streamId)
   if (!link.t3ThreadId || !link.environmentId) return conflict("请先同步核对 T3 会话")
   const result = await showThreadMessages(link.t3ThreadId, link.environmentId, link.dispatchProject, limit, signal)
   // The task may have been archived or its binding detached while T3 was reading.
-  if (!isDeepStrictEqual(link, activeLink())) return conflict("T3 会话绑定已变更")
+  if (!isDeepStrictEqual(link, activeLink(db, taskId, streamId))) return conflict("T3 会话绑定已变更")
   return result
 }
 
@@ -53,7 +79,7 @@ export function taskExecution(db: DB, id: string): TaskExecution {
   )
   const links = rows<LinkRow>(
     db,
-    `SELECT l.id,l.stream_id,l.dispatch_code,l.dispatch_project,l.dispatch_base_ref,
+    `SELECT l.id,l.stream_id,l.dispatch_code,l.dispatch_project,l.dispatch_base_ref,l.dispatch_engine_json,
        l.environment_id,l.t3_thread_id,l.worktree_path,
        l.branch,l.run_status_raw,l.latest_run_id,l.pending_request_count,l.pull_requests_json,
        l.deep_link,l.sync_state,l.last_error,l.last_summary,l.last_synced_at
@@ -61,8 +87,9 @@ export function taskExecution(db: DB, id: string): TaskExecution {
      WHERE s.task_node_id=? AND s.cancelled_at IS NULL AND l.detached_at IS NULL
        AND l.is_stage_writer=1 ORDER BY s.position`,
     id,
-  ).map(({ pullRequestsJson, ...link }) => ({
+  ).map(({ pullRequestsJson, dispatchEngineJson, ...link }) => ({
     ...link,
+    dispatchEngine: storedEngine(dispatchEngineJson),
     status: t3Status(link),
     pullRequests: pullRequestsJson ? JSON.parse(pullRequestsJson) : [],
   }))

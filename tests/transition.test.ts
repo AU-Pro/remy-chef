@@ -26,10 +26,15 @@ async function atRest(page: Page) {
   )
 }
 
-async function flight(page: Page, id: string, from: Locator, to: Locator, route: string) {
+async function flight(page: Page, id: string, from: Locator, to: Locator, route: string, density: string) {
   const start = await from.boundingBox()
   assert.ok(start)
-  await from.getByRole("button", { name: route === "board" ? "去后厨看板" : "回菜品设计台定位" }).click()
+  if (route === "canvas" && density === "compact") {
+    await from.getByRole("button", { name: /^任务操作 ·/ }).click()
+    await page.locator("[data-slot=popover-content]").getByRole("button", { name: "回菜品设计台定位" }).click()
+  } else {
+    await from.getByRole("button", { name: route === "board" ? "去后厨看板" : "回菜品设计台定位" }).click()
+  }
   // Hold the real animations at a deterministic midpoint for geometry and visual checks.
   await page.waitForFunction(() => {
     const proxy = document.querySelector(".task-transfer")
@@ -44,8 +49,13 @@ async function flight(page: Page, id: string, from: Locator, to: Locator, route:
   assert.equal(await carrier.getAttribute("data-task-id"), id)
   assert.equal(await carrier.evaluate((el) => el.inert && el.getAttribute("aria-hidden") === "true"), true)
   const middle = carrier.locator(".task-card")
-  assert.match(await middle.textContent() ?? "", /整理高频开场/)
-  assert.match(await middle.textContent() ?? "", /建立可复用的稿件结构/)
+  assert.equal(await middle.evaluate((el) => el.closest<HTMLElement>("[data-board-density]")?.dataset.boardDensity), density)
+  if (density === "expanded") {
+    assert.match(await middle.textContent() ?? "", /整理高频开场/)
+    assert.match(await middle.textContent() ?? "", /建立可复用的稿件结构/)
+  } else {
+    assert.equal(await middle.locator(".lineage-chip").count(), 0)
+  }
   assert.match(await middle.textContent() ?? "", /核对案例引用清单/)
   assert.ok(await middle.evaluate((el) => getComputedStyle(el.parentElement!).opacity === "1"))
   assert.equal(await to.evaluate((el) => getComputedStyle(el.parentElement!).opacity), "0")
@@ -132,11 +142,55 @@ describe("工作台双向转场", () => {
     await page.goto("/canvas")
     await canvas.waitFor()
     await capture(page, "canvas-start")
-    await flight(page, task.id, canvas, card, "board")
+    await flight(page, task.id, canvas, card, "board", "standard")
     assert.ok(await page.locator("[data-board-scroll]").evaluate((el) => el.scrollLeft > 0))
     await page.getByText("正在聚焦：建立可复用的稿件结构").waitFor()
-    await flight(page, task.id, card, canvas, "canvas")
+    await flight(page, task.id, card, canvas, "canvas", "standard")
   })
+
+  for (const density of ["compact", "standard", "expanded"]) {
+    it(density + " 从画布飞入折叠行，避开表头和行头，再准确落回同 ID 的任务", async (t) => {
+      const { page, task, canvas, card } = await workbench(t)
+      await page.addInitScript(({ project, density }) => {
+        localStorage.setItem("remy.board.density.v1", density)
+        localStorage.setItem("remy.board.collapsed.v1", JSON.stringify([project]))
+      }, { project: task.projectId, density })
+      await page.setViewportSize({ width: 1040, height: 760 })
+      await page.goto("/canvas")
+      await canvas.waitFor()
+      await capture(page, "canvas-start")
+      await flight(page, task.id, canvas, card, "board", density)
+      await page.getByText("正在聚焦：建立可复用的稿件结构").waitFor()
+      const row = page.locator(`section[data-project-key="${task.projectId}"]`)
+      assert.equal(await row.locator("header button[aria-expanded]").getAttribute("aria-expanded"), "true")
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("remy.board.collapsed.v1")!)), [])
+      const geometry = await card.evaluate((el) => {
+        const board = el.closest<HTMLElement>("[data-board-scroll]")!
+        const header = board.querySelector<HTMLElement>("[data-board-header]")!
+        const row = el.closest("section[data-project-key]")!.querySelector("header")!
+        const box = el.getBoundingClientRect()
+        const area = board.getBoundingClientRect()
+        const style = getComputedStyle(board)
+        return {
+          horizontal: board.scrollLeft,
+          paddingTop: style.scrollPaddingTop, top: style.getPropertyValue("--board-stick-top"),
+          expectedTop: header.offsetHeight + row.offsetHeight + "px",
+          paddingLeft: style.scrollPaddingLeft, left: style.getPropertyValue("--board-stick-left").trim(),
+          visible: box.left >= area.left && box.right <= area.right && box.bottom <= area.bottom &&
+            box.top >= header.getBoundingClientRect().bottom && box.top >= row.getBoundingClientRect().bottom,
+          hits: [box.top + 2, box.bottom - 2].every((y) =>
+            el.contains(document.elementFromPoint(box.left + box.width / 2, y))),
+        }
+      })
+      assert.ok(geometry.horizontal > 0, JSON.stringify(geometry))
+      assert.equal(geometry.paddingTop, geometry.expectedTop)
+      assert.equal(geometry.paddingTop, geometry.top)
+      assert.equal(geometry.paddingLeft, "24px")
+      assert.equal(geometry.paddingLeft, geometry.left)
+      assert.ok(geometry.visible && geometry.hits, JSON.stringify(geometry))
+      await flight(page, task.id, card, canvas, "canvas", density)
+    })
+  }
 
   it("通用导航重叠换场，快速反向导航没有残影", async (t) => {
     const { page, nav, canvas } = await workbench(t)

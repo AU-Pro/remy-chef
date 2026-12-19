@@ -3,12 +3,25 @@ import { randomUUID } from "node:crypto"
 import { readFileSync, existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import { stages, stageNames, ThreadMessages, type HandoffPreview, type ThreadMessageLimit } from "@remy/shared"
+import {
+  normalizeT3Engine, stages, stageNames, T3Engine, T3EngineOption, ThreadMessages,
+  type HandoffPreview, type ThreadMessageLimit,
+} from "@remy/shared"
 import { z } from "zod"
 import { root, type DB } from "../db"
-import { invalid } from "./model"
+import { conflict, invalid } from "./model"
 
 export class T3Error extends Error {}
+
+const timeoutMs = () => Number(process.env.REMY_T3_TIMEOUT_MS || 30000)
+
+function diagnostic(stderr: string) {
+  // Never retain the process error, argv or stderr, even in activity events.
+  if (/option|argument|parameter|flag|参数|选项/i.test(stderr)) return "T3 参数无效，请检查模型选项"
+  if (/model|provider|模型|提供方/i.test(stderr)) return "模型或提供方不可用，请修改主控选择"
+  if (/project|workspace|项目/i.test(stderr)) return "T3 项目配置无效，请核对项目设置"
+  return "T3 命令失败，请核对本机连接和项目配置"
+}
 
 function cli(args: string[], input?: string, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -16,19 +29,19 @@ function cli(args: string[], input?: string, signal?: AbortSignal): Promise<unkn
       process.env.REMY_T3_BIN || "t3",
       ["thread", ...args],
       {
-        timeout: Number(process.env.REMY_T3_TIMEOUT_MS || 30000),
+        timeout: timeoutMs(),
         maxBuffer: 8 * 1024 * 1024,
         encoding: "utf8",
         signal,
       },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         if (error) {
           const message =
             error.code === "ENOENT"
               ? "找不到 T3 CLI，请检查安装路径"
               : error.killed
                 ? "T3 响应超时"
-                : "T3 命令失败，请检查本机 T3 和项目配置"
+                : diagnostic(stderr)
           reject(new T3Error(message))
           return
         }
@@ -39,8 +52,8 @@ function cli(args: string[], input?: string, signal?: AbortSignal): Promise<unkn
         }
       },
     )
-    // A CLI process can exit before it opens stdin, e.g. on an invalid project.
-    child.stdin?.on("error", () => reject(new T3Error("T3 未能接收交接内容")))
+    // An early exit closes stdin before execFile can classify the actual failure.
+    child.stdin?.on("error", () => {})
     child.stdin?.end(input)
   })
 }
@@ -48,6 +61,7 @@ function cli(args: string[], input?: string, signal?: AbortSignal): Promise<unkn
 const identifier = z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/)
 const reference = z.object({
   threadId: identifier,
+  projectId: z.string().optional(),
   title: z.string().optional(),
   environmentId: identifier.nullish(),
   link: z.string().nullish(),
@@ -76,38 +90,55 @@ function linkedEnvironment(ref: z.infer<typeof reference>) {
 }
 
 export function threadEnvironment(ref: z.infer<typeof reference>) {
-  return ref.environmentId ?? linkedEnvironment(ref)
+  const fromLink = linkedEnvironment(ref)
+  if (ref.environmentId && fromLink && ref.environmentId !== fromLink)
+    throw new T3Error("T3 会话环境与链接不一致，请先核对本机环境")
+  return ref.environmentId ?? fromLink
 }
 
 async function projectThreads(project: string) {
   const result = z.array(reference).safeParse(await cli(["list", "--project", project, "--json"]))
   if (!result.success) throw new T3Error("无法读取 T3 会话列表")
+  if (!isAbsolute(project) && result.data.some((thread) => thread.projectId && thread.projectId !== project))
+    throw new T3Error("T3 项目配置无效，请核对项目设置")
   return result.data
 }
 
-export async function verifyTarget(project: string, environment: string | null) {
+export async function verifyTarget(project: string, environment: string | null, retryCode?: string) {
   // An unmatched directory must remain editable, without a pending dispatch
   // that would keep looking up the wrong project on every subsequent retry.
-  let threads
+  const environments = new Set<string>()
   try {
-    threads = await projectThreads(project)
+    const threads = await projectThreads(project)
+    for (const thread of threads) {
+      const id = threadEnvironment(thread)
+      if (id) environments.add(id)
+    }
+    // A second list must still confirm that the original launch did not land.
+    if (retryCode && threads.some((thread) => !thread.title?.trim() || thread.title.startsWith("[" + retryCode + "]")))
+      conflict("原派发记录已变化，请重新同步核对")
   } catch (error) {
     if (!(error instanceof T3Error)) throw error
-    return invalid(error.message + "。请在 T3 中打开对应的 Git 项目，核对项目目录或标识。")
+    return invalid(error.message)
   }
-  if (!environment) return
   const home = process.env.T3CODE_HOME || join(homedir(), ".t3")
   const file = join(home, "userdata", "environment-id")
-  const local = threads.length ? threadEnvironment(threads[0]) : null
-  const actual = local || (existsSync(file) && readFileSync(file, "utf8").trim())
-  if (environment !== actual) invalid("T3 环境标识与本机环境不一致，请检查项目设置")
+  if (existsSync(file)) {
+    const local = identifier.safeParse(readFileSync(file, "utf8").trim())
+    if (local.success) environments.add(local.data)
+  }
+  if (environments.size > 1) invalid("T3 环境信息不一致，请先核对本机环境")
+  const [actual = null] = environments
+  if (retryCode && (!environment || !actual)) invalid("无法确认原派发环境，请先在 T3 核对会话")
+  if (environment && environment !== actual) invalid("T3 环境标识与本机环境不一致，请检查项目设置")
+  return actual
 }
 
 export async function findThread(project: string, code: string) {
   const threads = await projectThreads(project)
   const matches = threads.filter((thread) => thread.title?.startsWith(`[${code}]`))
   if (matches.length > 1) throw new T3Error("多个会话使用了同一派发编号，请在 T3 中核对")
-  if (!matches.length && threads.some((thread) => !thread.title?.trim()))
+  if (threads.some((thread) => !thread.title?.trim()))
     throw new T3Error("T3 会话标题不完整，无法核对派发编号")
   return matches[0]
 }
@@ -118,17 +149,17 @@ export async function startThread(
   baseRef: string,
   title: string,
   input: string,
+  engine: T3Engine,
 ) {
   const value = await cli(
     [
       "start",
       "--json",
       "--provider",
-      "codex",
+      engine.providerInstanceId,
       "--model",
-      "gpt-6.3-astra",
-      "--option",
-      "reasoningEffort=ultra",
+      engine.model,
+      ...engine.options.flatMap(({ id, value }) => ["--option", id + "=" + value]),
       "--worktree",
       baseRef,
       "--branch",
@@ -181,6 +212,61 @@ export async function showThreadMessages(
   if ((thread.environmentId ?? fromLink) !== environment || (thread.link && fromLink !== environment))
     throw new T3Error("无法核对 T3 环境")
   return { messages: messages.slice(-Number(limit)) }
+}
+
+const identity = reference.partial()
+const selection = z.object({
+  providerInstanceId: z.string(),
+  model: z.string(),
+  options: z.union([
+    z.record(z.string(), z.unknown()).transform((items) =>
+      Object.entries(items).map(([id, value]) => ({ id, value }))),
+    z.array(z.object({ id: z.string(), value: z.unknown() })),
+  ]).default([]),
+})
+const configuration = identity.extend({
+  thread: identity.extend({ modelSelection: selection.optional() }).optional(),
+  modelSelection: selection.optional(),
+  error: z.null().optional(),
+})
+
+export async function showThreadEngine(
+  id: string,
+  environment: string,
+  project: string | null,
+  signal: AbortSignal,
+): Promise<T3Engine | null> {
+  if (!identifier.safeParse(id).success || !identifier.safeParse(environment).success) return null
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(Math.min(timeoutMs(), 2500))])
+  const result = configuration.safeParse(await cli(["configure", "--json", id], undefined, deadline))
+  if (!result.success) return null
+  const config = result.data
+  const model = config.modelSelection ?? config.thread?.modelSelection
+  if (!model) return null
+
+  const matches = (ref: z.infer<typeof identity>) =>
+    (!ref.threadId || ref.threadId === id) &&
+    (!ref.environmentId || ref.environmentId === environment) &&
+    (!ref.link || linkedEnvironment({ ...ref, threadId: id }) === environment) &&
+    (!project || isAbsolute(project) || !ref.projectId || ref.projectId === project)
+  if (!matches(config) || (config.thread && !matches(config.thread))) return null
+  const ref = config.thread ?? config
+  if (!ref.threadId || !(ref.environmentId || ref.link)) {
+    const show = z.object({ thread: reference, error: z.null().optional() })
+      .safeParse(await cli(["show", "--messages", "0", "--json", id], undefined, deadline))
+    if (!show.success || !matches(show.data.thread) || threadEnvironment(show.data.thread) !== environment)
+      return null
+  }
+  const options = model.options
+    .filter(({ id }) => T3EngineOption.shape.id.safeParse(id).success)
+    .map(({ id, value }) => ({
+      id,
+      value: typeof value === "boolean" || typeof value === "number" ? String(value) : value,
+    }))
+  const engine = T3Engine.safeParse({
+    providerInstanceId: model.providerInstanceId, model: model.model, options, workflowMode: "inherit",
+  })
+  return engine.success ? normalizeT3Engine(engine.data) : null
 }
 
 export async function showThread(id: string) {

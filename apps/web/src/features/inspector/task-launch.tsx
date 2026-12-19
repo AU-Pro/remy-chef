@@ -43,6 +43,19 @@ export function TaskLaunchHost({ children }: { children: ReactNode }) {
   )
 }
 
+export function useTaskLaunch() {
+  const open = useContext(LaunchContext)
+  return ({ taskId, trigger }: { taskId: string; trigger: HTMLElement }) => {
+    if (!open) return
+    const retryMessage = { current: "" }
+    open({
+      taskId,
+      retryMessage,
+      finalFocus: () => trigger,
+    })
+  }
+}
+
 // A card always resolves the main stream, even if its status came from a batch.
 export function TaskLaunch({ taskId, title, historyScope, label = "T3", cardSize, disabled, stream, link }: LaunchProps) {
   const local = useLaunchDialog()

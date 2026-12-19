@@ -1,7 +1,18 @@
 import { useEffect, useState, type RefObject } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { streamDispatch, type HandoffPreview, type TaskExecution } from "@remy/shared"
+import {
+  DEFAULT_T3_ENGINE,
+  WORKFLOW_MODE_DIRECTIVES,
+  normalizeT3Engine,
+  streamDispatch,
+  t3EngineShortLabel,
+  type HandoffPreview,
+  type T3Engine,
+  type TaskExecution,
+  type ThreadEngineResult,
+} from "@remy/shared"
+import { EngineEditor, readLastEngine, writeLastEngine } from "@/components/t3/engine-editor"
 import { Failure, Field, Loading } from "@/components/common"
 import { Alert, AlertDescription } from "@/components/reui/alert"
 import { Button } from "@/components/ui/button"
@@ -49,6 +60,11 @@ export function LaunchDialog({
   const [message, setMessage] = useState<string>()
   const [baseRef, setBaseRef] = useState<string>()
   const [changed, setChanged] = useState(false)
+  const [lastEngine] = useState(readLastEngine)
+  const [selectedEngine, setSelectedEngine] = useState<T3Engine | null>(null)
+  const [projectEngine, setProjectEngine] = useState<T3Engine | null>(null)
+  const [engineValid, setEngineValid] = useState(true)
+  const [liveEngine, setLiveEngine] = useState<ThreadEngineResult | null>(null)
   const path = "/tasks/" + taskId + "/t3/preview" + (streamId ? "?streamId=" + encodeURIComponent(streamId) : "")
   // Keep the snapshot the user actually read. Live updates must not replace it
   // just as the user confirms. The server rejects a superseded version.
@@ -68,6 +84,13 @@ export function LaunchDialog({
   const preview = query.data
   const mode = preview?.mode
   const link = preview?.link
+  const preferred = mode === "retry" ? link?.dispatchEngine : preview?.projectDefaultEngine ?? lastEngine
+  const activeEngine = selectedEngine ?? preferred ?? preview?.defaultEngine ?? DEFAULT_T3_ENGINE
+  const engineSource = selectedEngine ? "本次选择"
+    : preview?.engineSource === "dispatch" ? "原派发"
+    : preview?.engineSource === "project" ? "项目默认"
+    : mode === "dispatch" && lastEngine ? "本机最近选择" : "系统默认"
+  useEffect(() => setLiveEngine(null), [preview])
   const config = preview?.configuration
   const dispatch = mode === "dispatch" || mode === "retry"
   const gap = mode === "send" && link?.syncState === "stage_pending"
@@ -92,7 +115,10 @@ export function LaunchDialog({
       if (!preview) return
       const url = "/streams/" + preview.stream.id
       if (command instanceof FormData && config) {
-        await api("/projects/" + config.id, "PATCH", Object.fromEntries(command))
+        await api("/projects/" + config.id, "PATCH", {
+          ...Object.fromEntries(command),
+          defaultT3Engine: projectEngine,
+        })
       } else if (command === "thaw") {
         // Move the row before the dialog restores focus to the new group or search.
         await write("/evolution/unfreeze", "POST", { nodeIds: [taskId] }, historyScope)
@@ -109,6 +135,7 @@ export function LaunchDialog({
           retry: mode === "retry" || undefined,
           message: note.trim() || undefined,
           expectedVersion,
+          engine: normalizeT3Engine(activeEngine),
         })
         if (!input.success) throw Error("请填写有效的分支、标签或提交号。")
         return api<TaskExecution>(url + "/dispatch", "POST", input.data)
@@ -124,9 +151,15 @@ export function LaunchDialog({
       }
       const result = execution.links.find((item) => item.streamId === preview?.stream.id)
       retryMessage.current = result?.t3ThreadId ? "" : note
-      if (mode === "send") toast.success("已续发到 T3")
-      else if (result?.t3ThreadId) toast.success("已关联 T3 会话")
-      else toast.warning(result?.lastError ?? "派发未确认，请先同步。")
+      if (!result?.t3ThreadId || result.lastError ||
+          (result.syncState !== "synced" && result.syncState !== "stage_pending")) {
+        toast.warning(result?.lastError ?? "会话状态未确认，请先同步核对。")
+      } else if (mode === "send") {
+        toast.success("已续发到 T3")
+      } else {
+        toast.success("已关联 T3 会话")
+        if (result.dispatchEngine) writeLastEngine(result.dispatchEngine)
+      }
       setOpen(false)
     },
   })
@@ -197,6 +230,16 @@ export function LaunchDialog({
                 <Field label="T3 环境标识（可选）">
                   <Input size="sm" name="t3EnvironmentId" defaultValue={config.t3EnvironmentId ?? ""} />
                 </Field>
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-muted-foreground">默认 T3 主控</span>
+                  <EngineEditor
+                    value={projectEngine}
+                    onChange={setProjectEngine}
+                    onValidityChange={setEngineValid}
+                    allowInherit
+                    disabled={busy}
+                  />
+                </div>
               </form>
             ) : (
               <>
@@ -220,6 +263,64 @@ export function LaunchDialog({
                     </div>
                   ))}
                 </dl>
+                {dispatch && (
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">T3 主控</span>
+                    <EngineEditor
+                      value={activeEngine}
+                      onChange={setSelectedEngine}
+                      onValidityChange={setEngineValid}
+                      allowInherit={false}
+                      disabled={busy}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      来源：{engineSource}
+                    </p>
+                    {WORKFLOW_MODE_DIRECTIVES[activeEngine.workflowMode] && (
+                      <p className="text-xs text-muted-foreground">{WORKFLOW_MODE_DIRECTIVES[activeEngine.workflowMode]}</p>
+                    )}
+                    {t3EngineShortLabel(activeEngine) !== "Codex" && (
+                      <p className="text-xs text-muted-foreground">自定义或非默认主控可能受目标环境的工作流规则影响。</p>
+                    )}
+                    {mode === "retry" && (
+                      <p className="text-xs text-muted-foreground">将优先查回原会话。确认未找到后才会按当前主控重新派发。</p>
+                    )}
+                  </div>
+                )}
+                {(mode === "send" || mode === "sync") && (
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">当前绑定主控</span>
+                    {link?.dispatchEngine ? (
+                      <p className="text-sm">
+                        {link.dispatchEngine.providerInstanceId} · {link.dispatchEngine.model}
+                        {link.dispatchEngine.options.map((item) => ` · ${item.id}=${item.value}`).join("")}
+                      </p>
+                    ) : liveEngine?.engine ? (
+                      <p className="text-sm">
+                        {liveEngine.engine.providerInstanceId} · {liveEngine.engine.model}
+                        {liveEngine.engine.options.map((item) => ` · ${item.id}=${item.value}`).join("")}
+                        {liveEngine.source === "live" ? " · 历史模式未知" : ""}
+                      </p>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">历史会话未记录主控</p>
+                    )}
+                    {!link?.dispatchEngine && preview.stream.id && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          void api<ThreadEngineResult>(`/tasks/${taskId}/streams/${preview.stream.id}/engine`)
+                            .then(setLiveEngine)
+                            .catch((error) => toast.error(error instanceof Error ? error.message : "核对失败"))
+                        }}
+                      >
+                        只读核对主控
+                      </Button>
+                    )}
+                  </div>
+                )}
                 {dispatch && (
                   <Field label="工作树起点（分支、标签或提交号）">
                     <Input size="sm" value={start} disabled={busy} onChange={(event) => setBaseRef(event.target.value)} />
@@ -273,14 +374,18 @@ export function LaunchDialog({
           </Button>
           {!query.error && preview && (
             editing ? (
-              <Button type="submit" form="t3-project-settings" size="sm" disabled={busy}>保存并核对</Button>
+              <Button type="submit" form="t3-project-settings" size="sm" disabled={busy || !engineValid}>保存并核对</Button>
             ) : refreshRequired ? (
               <Button type="button" size="sm" disabled={busy} onClick={reload}>刷新预览</Button>
             ) : (
               <>
                 {config && (mode === "dispatch" || mode === "configure") && (
                   <Button type="button" size="sm" variant="outline" disabled={busy}
-                    onClick={() => { action.reset(); setEditing(true) }}>
+                    onClick={() => {
+                      action.reset()
+                      setProjectEngine(preview.projectDefaultEngine)
+                      setEditing(true)
+                    }}>
                     编辑项目
                   </Button>
                 )}
@@ -299,10 +404,16 @@ export function LaunchDialog({
                     type="button"
                     size="sm"
                     className="remy-key-btn"
-                    disabled={busy || reviewing || (mode === "send" && !note.trim())}
+                    disabled={busy || reviewing || (mode === "send" && !note.trim()) || (dispatch && !engineValid)}
                     onClick={() => action.mutate("submit")}
                   >
-                    {action.isPending ? "处理中…" : mode === "send" ? "发送" : mode === "retry" ? "确认重试" : "确认派发"}
+                    {action.isPending
+                      ? "处理中…"
+                      : mode === "send"
+                        ? "发送"
+                        : mode === "retry"
+                          ? `用 ${t3EngineShortLabel(activeEngine)} 重试`
+                          : `用 ${t3EngineShortLabel(activeEngine)} 派发`}
                   </Button>
                 )}
               </>

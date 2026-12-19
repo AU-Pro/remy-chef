@@ -1,3 +1,4 @@
+import { normalizeT3Engine } from "@remy/shared"
 import type {
   LayoutPatch,
   frameCreate,
@@ -35,6 +36,11 @@ export function saveProject(
   patch(c.db, "projects", id, {
     name: v.name,
     kind: v.kind,
+    icon: v.icon,
+    color: v.color,
+    default_t3_engine_json: v.defaultT3Engine
+      ? JSON.stringify(normalizeT3Engine(v.defaultT3Engine))
+      : v.defaultT3Engine,
     local_path: v.localPath,
     t3_project_id: v.t3ProjectId,
     t3_environment_id: v.t3EnvironmentId,

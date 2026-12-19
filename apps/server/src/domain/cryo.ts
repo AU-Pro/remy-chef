@@ -9,20 +9,27 @@ import {
   type CryoThresholds,
   type MergeSuggestion,
   type ReminderInput,
+  type Stage,
 } from "@remy/shared"
 import { now, rows, run, withTransaction, type DB } from "../db"
-import { conflict, context, event, node, project, type Context } from "./model"
+import { taskSignals } from "./task-signals"
+import { conflict, context, event, node, project, taskStageSql, type Context } from "./model"
 
 const dayMs = 86_400_000
 export const localScan = "local-cryo"
 const reminderType = "cryo.reminder"
 export const suggestionType = "cryo.merge_suggested"
 
-function settings(db: DB) {
+export function getCryoThresholds(db: DB) {
   const record = db.prepare("SELECT value_json FROM app_settings WHERE key='cryoThresholds'").get()
   const thresholds: CryoThresholds = record
     ? JSON.parse(String(record.value_json))
     : defaultCryoThresholds
+  return thresholds
+}
+
+function settings(db: DB) {
+  const thresholds = getCryoThresholds(db)
   const scan = db.prepare("SELECT updated_at FROM app_settings WHERE key='cryoLastScan'").get()
   return { thresholds, lastScanAt: scan ? String(scan.updated_at) : null }
 }
@@ -40,7 +47,10 @@ function levelFor(days: number, manual: boolean, thresholds: CryoThresholds): Cr
   return days >= thresholds.chilled ? "chilled" : "dry"
 }
 
-type Entry = Omit<CryoNode, "level" | "days" | "reminder"> & { reminderJson: string | null }
+type Entry = Omit<CryoNode, "level" | "days" | "reminder" | "attention"> & {
+  reminderJson: string | null
+  stage: Stage | null
+}
 
 // Replaying a thaw restores its original cooling clock without erasing events.
 export const lastThawSql = `(
@@ -54,6 +64,7 @@ function entries(db: DB, thresholds: CryoThresholds, projectId?: string | null, 
   // Thawing restarts the cooling period without changing the date of actual work.
   const active = rows<Entry>(db, `
     SELECT n.id,n.title,n.node_kind,n.project_id,p.name AS project_name,n.status,n.cryo_override,n.last_progress_at,
+      n.importance,n.urgency,n.card_color,${taskStageSql} AS stage,
       MAX(n.last_progress_at,COALESCE(${lastThawSql},n.last_progress_at)) AS cooling_since,
       (SELECT payload_json FROM activity_events WHERE node_id=n.id AND type=?
        ORDER BY occurred_at DESC,rowid DESC LIMIT 1) AS reminder_json
@@ -62,7 +73,8 @@ function entries(db: DB, thresholds: CryoThresholds, projectId?: string | null, 
       AND (? OR n.project_id IS ?) AND (? IS NULL OR n.id=?)
     ORDER BY cooling_since,n.id`,
   reminderType, Number(projectId === undefined), projectId ?? null, nodeId ?? null, nodeId ?? null)
-  return active.map(({ reminderJson, ...item }): CryoNode => {
+  const signals = taskSignals(db, active, clock)
+  return active.map(({ reminderJson, stage, ...item }): CryoNode => {
     const days = Math.max(0, Math.floor((clock - Date.parse(item.coolingSince)) / dayMs))
     const level = levelFor(days, item.cryoOverride === "frozen", thresholds)
     const reminder = reminderJson && JSON.parse(reminderJson)
@@ -70,6 +82,7 @@ function entries(db: DB, thresholds: CryoThresholds, projectId?: string | null, 
       && (!reminder.automatic || days >= thresholds.frozen)
     return {
       ...item, days, level,
+      attention: signals.get(item.id)?.attention ?? null,
       reminder: current ? reminder.summary : null,
     }
   })

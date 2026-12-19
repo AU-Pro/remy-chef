@@ -11,7 +11,7 @@ import { transition } from "../apps/server/src/domain/stages"
 import { listen } from "../apps/server/src/routes/listen"
 import { setup } from "./support"
 
-it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和最后一列", async (t) => {
+it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末列", async (t) => {
   const dist = mkdtempSync(join(tmpdir(), "remy-board-layout-"))
   t.after(() => rmSync(dist, { recursive: true, force: true }))
   const web = join(root, "apps/web")
@@ -20,12 +20,12 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
 
   const { db, req, make, c } = setup(t, true)
   const projects = await req("GET", "/projects")
-  // Together with the four sample tasks, 37 cards, 16 in the first lane.
   const topics = ["整理选题清单", "补充案例来源", "核对文稿细节", "复查插图尺寸", "检查发布计划"]
-  for (let i = 0; i < 33; i++) {
+  for (let i = 0; i < 80; i++) {
     const title = i === 14 ? "检查本周选题中英文混排和超长标题是否可以正常换行" : topics[i % topics.length] + " " + (i + 1)
     const task = await make("task", title, projects[i % 2].id)
-    const steps = i < 15 ? 0 : i < 24 ? 1 + i % 2 : 3 + i % 3
+    // Each project gets ten cards per visible column. Consecutive stages can share a column.
+    const steps = [0, 1, 3, 6][Math.floor(i / 2) % 4]
     for (let step = 0; step < steps; step++) {
       transition(c, task.streamId, { action: "advance", expectedStageRevision: task.stageRevision + step })
     }
@@ -48,109 +48,147 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
   page.on("pageerror", (error) => errors.push(error.message))
   page.setDefaultTimeout(8000)
   const board = page.locator("[data-board-scroll]")
-  const lanes = board.locator(".board-lane")
-  const first = lanes.first()
-  const list = first.locator(".lane")
-  const scene = page.locator(".pipeline-header .kitchen")
-  const capture = async (name: string) => {
-    if (process.env.REMY_BOARD_SHOTS) {
-      await page.screenshot({ path: join(process.env.REMY_BOARD_SHOTS, name + ".png"), animations: "disabled" })
-    }
-  }
 
   await page.goto("/board")
-  const pot = scene.locator('image[data-layer="stew"]')
-  await pot.waitFor()
+  await board.locator(".task-card").first().waitFor()
   assert.equal(await board.locator(".board-corner, .header-art, .corner-scene").count(), 0)
-  await page.waitForFunction(() => document.querySelector(".stage-art")?.getAttribute("data-scene-playing") === "true")
-  assert.equal(await board.locator(".task-card").count(), 37)
-  assert.equal(await first.locator(".task-card").count(), 16)
-  const firstCard = list.locator(".task-card").first()
-  await firstCard.hover()
-  await page.waitForFunction(() => getComputedStyle(document.querySelector(".stage-accents")!).opacity === "1")
-  await page.mouse.move(0, 0)
-  await page.waitForFunction(() => getComputedStyle(document.querySelector(".stage-accents")!).opacity === "0")
-  await page.emulateMedia({ reducedMotion: "reduce" })
-  await firstCard.locator('[data-scene-static="true"]').waitFor()
+  assert.equal(await board.locator(".stage-art, .stage-scene").count(), 0)
+  assert.ok(await board.locator(".task-card").count() >= 80)
+  assert.ok(await board.locator("section[data-project-key]").count() >= 2)
+
+  const headerCols = board.locator("[data-board-header] [data-column-id]")
+  const firstRow = board.locator("section[data-project-key]").first()
+  const rowCols = firstRow.locator("[data-column-id]")
+  assert.equal(await headerCols.count(), await rowCols.count())
+  const headerBox = (await headerCols.first().boundingBox())!
+  const rowBox = (await rowCols.first().boundingBox())!
+  assert.ok(Math.abs(headerBox.x - rowBox.x) < 2)
+  assert.ok(Math.abs(headerBox.width - rowBox.width) < 2)
+
+  await page.getByRole("button", { name: "紧凑", exact: true }).click()
+  await page.waitForFunction(() => document.querySelector("[data-board-scroll]")?.getAttribute("data-board-density") === "compact")
+  const visible = await board.locator(".task-card").evaluateAll((cards) => {
+    const area = document.querySelector("[data-board-scroll]")!.getBoundingClientRect()
+    const header = document.querySelector("[data-board-header]")!.getBoundingClientRect()
+    return cards.filter((card) => {
+      const box = card.getBoundingClientRect()
+      const title = card.querySelector("button.task-title")!
+      return box.left >= area.left - 1 && box.right <= area.right + 1 &&
+        box.top >= header.bottom - 1 && box.bottom <= area.bottom + 1 && title.clientWidth > 0
+    }).length
+  })
+  assert.ok(visible >= 40, "compact visible cards: " + visible)
+
+  const firstTask = firstRow.locator(".task-card").first()
+  await firstTask.getByRole("button", { name: /^任务操作 ·/ }).click()
+  await page.getByRole("group", { name: /^任务操作 ·/ }).getByRole("button", { name: "编辑" }).click()
+  await page.locator('[data-slot="popover-content"]').waitFor({ state: "detached" })
+  await page.getByRole("complementary", { name: "Task 详情" }).getByLabel("关闭详情").click()
+  await page.getByRole("complementary", { name: "Task 详情" }).waitFor({ state: "hidden" })
+  await page.getByRole("button", { name: "标准", exact: true }).click()
   for (const [width, height, colorScheme] of [
     [1440, 900, "light"], [1280, 720, "dark"], [390, 844, "light"],
   ] as const) {
     await page.setViewportSize({ width, height })
     await page.emulateMedia({ colorScheme })
     await page.waitForFunction((dark) => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark")
-    await list.evaluate((el) => { el.scrollTop = 0 })
-    await board.evaluate((el) => { el.scrollLeft = 0 })
-    await capture("board-" + width)
-
-    const area = (await board.boundingBox())!
-    const left = (await first.boundingBox())!
-    assert.equal(left.width, 324)
-    const cardBox = (await firstCard.boundingBox())!
-    assert.equal(cardBox.width, await list.evaluate((el) => el.clientWidth))
-    const headerArt = (await scene.boundingBox())!
-    const stew = (await pot.boundingBox())!
-    assert.ok(stew.width > headerArt.width / 2 && stew.width < headerArt.width)
-    assert.ok(Math.abs(stew.width / stew.height - 520 / 350) < .01)
-    assert.ok(stew.y >= headerArt.y && stew.y + stew.height <= headerArt.y + headerArt.height)
-    assert.ok(headerArt.y + headerArt.height < (await page.getByLabel("新建 Task", { exact: true }).boundingBox())!.y)
-    const heights = await lanes.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
-    assert.ok(heights.every((h) => h === left.height))
-    assert.equal(left.height, await board.evaluate((el) => el.clientHeight - 8))
-    assert.ok(await board.evaluate((el) => el.scrollWidth > el.clientWidth && el.scrollHeight <= el.clientHeight))
-    assert.ok(await list.evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth))
-    const art = (await firstCard.locator(".stage-art").boundingBox())!
-    const progress = (await firstCard.getByRole("progressbar").boundingBox())!
-    assert.equal(art.width, 52)
-    assert.ok(progress.x > art.x + art.width)
-    assert.ok(progress.y > art.y && progress.y + progress.height < art.y + art.height)
-    assert.equal(await firstCard.locator(".stage-prop").evaluate((el) => getComputedStyle(el).animationName), "none")
-    assert.equal(await firstCard.locator("[data-launch-task]").evaluate((el) => getComputedStyle(el).opacity), "1")
-    await list.evaluate((el) => { el.scrollTop = el.scrollHeight })
-    const last = (await list.locator(".task-card").last().boundingBox())!
-    assert.ok(last.y >= left.y && last.y + last.height <= left.y + left.height)
-    assert.equal(await lanes.nth(1).locator(".lane").evaluate((el) => el.scrollTop), 0)
+    await board.evaluate((el) => { el.scrollLeft = 0; el.scrollTop = 0 })
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1))
     await board.evaluate((el) => { el.scrollLeft = el.scrollWidth })
-    const end = (await lanes.last().boundingBox())!
-    assert.ok(end.x >= area.x && end.x + end.width <= area.x + area.width + 1)
+    const last = (await headerCols.last().boundingBox())!
+    const area = (await board.boundingBox())!
+    assert.ok(last.x + last.width <= area.x + area.width + 2)
   }
+
+  await t.test("滚轮和捏合方向一致，切档保持首个完整可见任务的双向偏移", async () => {
+    await page.setViewportSize({ width: 820, height: 680 })
+    await board.evaluate((el) => { el.scrollLeft = 120; el.scrollTop = 218 })
+    const anchor = await board.evaluate((el) => {
+      const area = el.getBoundingClientRect()
+      const header = el.querySelector("[data-board-header]")!.getBoundingClientRect()
+      for (const card of el.querySelectorAll<HTMLElement>("[data-slot=kanban-item]")) {
+        const rect = card.getBoundingClientRect()
+        if (rect.left >= area.left && rect.right <= area.left + el.clientWidth &&
+            rect.top >= header.bottom && rect.bottom <= area.top + el.clientHeight) {
+          return { id: card.dataset.value, x: rect.left - area.left, y: rect.top - area.top }
+        }
+      }
+    })
+    assert.ok(anchor?.id)
+    const check = async (density: string) => {
+      await page.locator(`[data-board-scroll][data-board-density="${density}"]`).waitFor()
+      const offset = await board.locator(`[data-slot=kanban-item][data-value="${anchor.id}"]`).evaluate((item) => {
+        const rect = item.getBoundingClientRect()
+        const area = item.closest("[data-board-scroll]")!.getBoundingClientRect()
+        return { x: rect.left - area.left, y: rect.top - area.top }
+      })
+      assert.ok(Math.abs(offset.x - anchor.x) <= 1 && Math.abs(offset.y - anchor.y) <= 1,
+        JSON.stringify({ density, offset, anchor }))
+    }
+    for (const [modifier, deltaY, density] of [
+      ["ctrlKey", -70, "expanded"], ["metaKey", 70, "standard"],
+      ["ctrlKey", 70, "compact"], ["metaKey", -70, "standard"],
+    ] as const) {
+      const cancelled = await board.evaluate((el, { modifier, deltaY }) =>
+        !el.dispatchEvent(new WheelEvent("wheel", { [modifier]: true, deltaY, cancelable: true, bubbles: true })),
+      { modifier, deltaY })
+      assert.ok(cancelled)
+      await check(density)
+      await page.waitForTimeout(260) // Advance beyond the 250 ms gesture cooldown.
+    }
+    for (const [scale, density] of [[1.15, "expanded"], [0.87, "standard"]] as const) {
+      await board.evaluate((el, scale) => {
+        for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+          el.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+            { scale: type === "gesturestart" ? 1 : scale }))
+        }
+      }, scale)
+      await check(density)
+      await page.waitForTimeout(260)
+    }
+    await page.keyboard.press("Alt+Digit3")
+    await check("expanded")
+    await page.getByRole("button", { name: "标准", exact: true }).click()
+    await check("standard")
+  })
+
   await page.setViewportSize({ width: 1280, height: 720 })
-  await board.evaluate((el) => { el.scrollLeft = 0 })
-  await list.evaluate((el) => { el.scrollTop = el.scrollHeight })
-  const left = (await first.boundingBox())!
-  const handle = (await first.locator("[data-slot=kanban-column-handle]").boundingBox())!
-  await page.mouse.move(handle.x + 10, handle.y + 10)
+  await board.evaluate((el) => { el.scrollLeft = 0; el.scrollTop = 0 })
+  const handle = board.locator("[data-board-header] [data-slot=kanban-column-handle]").first()
+  const handleBox = (await handle.boundingBox())!
+  await page.mouse.move(handleBox.x + 8, handleBox.y + 8)
   await page.mouse.down()
-  await page.mouse.move(handle.x + 26, handle.y + 24, { steps: 4 })
-  const preview = page.locator("[data-column-preview]")
-  await preview.waitFor()
-  const scrollTop = await list.evaluate((el) => el.scrollTop)
-  assert.ok(scrollTop > 0)
-  assert.equal(await preview.locator(".lane").evaluate((el) => el.scrollTop), scrollTop)
-  assert.ok(Math.abs((await preview.boundingBox())!.height - left.height) < 1)
-  assert.equal((await preview.boundingBox())!.width, left.width)
+  await page.mouse.move(handleBox.x + 40, handleBox.y + 12, { steps: 4 })
+  await page.locator("[data-column-preview]").waitFor()
   await page.keyboard.press("Escape")
   await page.mouse.up()
-  await preview.waitFor({ state: "detached" })
+  await page.locator("[data-column-preview]").waitFor({ state: "detached" })
 
-  const tail = first.locator("[data-slot=kanban-item]").last()
-  const id = await tail.getAttribute("data-value")
-  const grip = (await tail.locator("[data-slot=kanban-item-handle]").boundingBox())!
-  const target = (await lanes.nth(1).locator(".task-card").first().boundingBox())!
-  await page.mouse.move(grip.x + 10, grip.y + 10)
+  const writes: string[] = []
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/board/moves")
+      writes.push(request.postData() ?? "")
+  })
+  const rows = board.locator("section[data-project-key]")
+  assert.ok(await rows.count() >= 2)
+  const source = rows.nth(0).locator("[data-column-id]").first().locator("[data-slot=kanban-item]").last()
+  const other = rows.nth(1).locator("[data-column-id]").first()
+  await other.evaluate((el) => el.scrollIntoView({ block: "center" }))
+  const grip = source.locator("[data-slot=kanban-item-handle]")
+  await grip.evaluate((el) => el.scrollIntoView({ block: "center" }))
+  const from = (await grip.boundingBox())!
+  const to = (await other.boundingBox())!
+  await page.mouse.move(from.x + 8, from.y + 8)
   await page.mouse.down()
-  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 10 })
-  const moved = lanes.nth(1).locator(`[data-value="${id}"]`)
-  await moved.waitFor()
-  const response = page.waitForResponse("**/api/board/moves")
+  await page.mouse.move(to.x + to.width / 2, to.y + 20, { steps: 10 })
+  await page.locator(".task-card[inert]").waitFor()
   await page.mouse.up()
-  assert.ok((await response).ok())
   await page.locator(".task-card[inert]").waitFor({ state: "detached" })
-  await moved.getByRole("progressbar", { name: "任务进度 规划" }).waitFor()
-  for (const operation of ["undo", "redo"] as const) {
-    const saved = page.waitForResponse("**/api/history/" + operation)
-    await page.keyboard.press(operation === "undo" ? "Control+z" : "Control+Shift+z")
-    assert.ok((await saved).ok())
-    await (operation === "undo" ? first : lanes.nth(1)).locator(`[data-value="${id}"]`).waitFor()
+  assert.deepEqual(writes, [])
+
+  const empty = firstRow.locator("[data-column-id]").filter({ hasNot: page.locator(".task-card") }).first()
+  if (await empty.count()) {
+    assert.equal(await empty.locator("[data-slot=empty], button").count(), 0)
   }
 
   await req("PATCH", "/settings", { navDock: "left", navCollapsed: false })
@@ -188,5 +226,37 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
       assert.ok(await toolbar.getByRole("button", { name: "T3 批次" }).evaluate((el) => el === document.activeElement))
     })
   }
+  await t.test("自定义项目泳道滚到中段后切档，阅读卡片相对泳道顶部的偏移保持在 2px 内", async () => {
+    const project = await req("POST", "/projects", { name: "独立滚动泳道" }, 201)
+    await req("PUT", "/projects/" + project.id + "/board-mode", { mode: "custom" })
+    for (let i = 0; i < 32; i++) await make("task", "阅读任务 " + (i + 1), project.id)
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await page.goto("/board?project=" + project.id)
+    const lane = board.locator(".lane").filter({ hasText: "阅读任务 1" })
+    const anchor = lane.locator("[data-slot=kanban-item]").nth(15)
+    await anchor.waitFor()
+    assert.equal(await board.getAttribute("data-board-density"), "standard")
+    assert.equal(await board.locator("[data-board-header]").count(), 0)
+    const id = await anchor.getAttribute("data-value")
+    assert.ok(id)
+    await anchor.evaluate((item) => {
+      const list = item.closest(".lane")!
+      list.scrollTop += item.getBoundingClientRect().top - list.getBoundingClientRect().top - 12
+    })
+    const position = () => lane.locator(`[data-value="${id}"]`).evaluate((item) => {
+      const list = item.closest(".lane")!
+      const rect = item.getBoundingClientRect()
+      const top = rect.top - list.getBoundingClientRect().top
+      return { top, visible: top >= 0 && top + rect.height <= list.clientHeight, scrollTop: list.scrollTop }
+    })
+    const initial = await position()
+    assert.ok(initial.visible && initial.scrollTop > 0 && Math.abs(initial.top - 12) <= 1, JSON.stringify(initial))
+    for (const [label, density] of [["紧凑", "compact"], ["宽览", "expanded"]]) {
+      await page.getByRole("button", { name: label, exact: true }).click()
+      await page.locator(`[data-board-scroll][data-board-density="${density}"]`).waitFor()
+      const current = await position()
+      assert.ok(current.visible && Math.abs(current.top - initial.top) <= 2, JSON.stringify({ density, initial, current }))
+    }
+  })
   assert.deepEqual(errors, [])
 })

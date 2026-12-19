@@ -615,3 +615,25 @@ it("布局中未移动的对象不产生空步骤，也不会使前一步失效"
   await page.redo()
   assert.deepEqual([node(db, x.id).x, node(db, y.id).x], [90, 100])
 })
+
+it("全览中的项目行移动归入 all 历史，同状态重试后旧撤销记录失效", async (t) => {
+  const { app, db, req, make } = setup(t)
+  const project = await req("POST", "/projects", { name: "矩阵" }, 201)
+  const task = await make("task", "主线", project.id)
+  db.prepare(`INSERT INTO t3_thread_links(id,stream_id,dispatch_code,is_stage_writer,sync_state)
+    VALUES('original',?,'code',1,'error')`).run(task.streamId)
+  const all = tab(app, "all")
+  const local = tab(app, project.id, all.session)
+  await all.edit("POST", "/board/moves", {
+    view: { track: "global", filter: project.id }, taskId: task.id,
+    fromColumnId: task.globalBoardColumnId, toColumnId: "global_plan", expectedStageRevision: 1,
+  })
+  await local.request("POST", "/history/undo", { id: all.state().undo!.id }, 409)
+  await all.undo()
+  assert.equal(node(db, task.id).stage, "clarify")
+  await all.redo()
+  assert.equal(node(db, task.id).stage, "plan")
+  db.prepare(`INSERT INTO activity_events(id,node_id,stream_id,thread_link_id,actor_kind,actor_id,source,type,payload_json)
+    VALUES('retry',?,?,'original','human','local','http','t3.retry','{}')`).run(task.id, task.streamId)
+  await unchangedConflict(db, all, "undo")
+})

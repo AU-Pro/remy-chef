@@ -20,6 +20,7 @@ import { PipelineHeader } from "@/features/header/pipeline-header"
 import { FloatingDock } from "@/features/dock/floating-dock"
 import { useDraftSync } from "@/features/scratchpad/use-scratchpad"
 import { PreferencesDialog } from "@/features/settings/preferences-dialog"
+import { ProjectDialog } from "@/components/project-dialog"
 import { workViewMotion } from "./motion"
 import "./task-transfer.css"
 import { useHotkeys } from "./use-hotkeys"
@@ -244,6 +245,7 @@ function WorkbenchShell() {
         {convertUsed && <ConvertDialog />}
       </Suspense>
       <PreferencesDialog />
+      <ProjectDialog />
     </main>
   )
 }

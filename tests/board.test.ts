@@ -351,3 +351,27 @@ describe("6 · 双轨投影、筛选排序、模板往返与删列", () => {
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
   })
 })
+
+it("全局矩阵按项目完整顺序核对相邻卡，拒绝跨项目、隐藏邻居和陈旧版本", async (t) => {
+  const { req, make, db } = setup(t)
+  const a = await req("POST", "/projects", { name: "甲" }, 201)
+  const b = await req("POST", "/projects", { name: "乙" }, 201)
+  const first = await make("task", "第一", a.id)
+  const other = await make("task", "其他项目", b.id)
+  const hidden = await make("task", "隐藏", a.id)
+  const last = await make("task", "最后", a.id)
+  const moving = await make("task", "移动", a.id)
+  const command = {
+    ...drag(moving, "global_inbox"), view: { track: "global", filter: a.id },
+    afterTaskId: hidden.id, beforeTaskId: last.id,
+  }
+  const before = snapshot(db)
+  for (const invalid of [
+    { taskId: other.id }, { afterTaskId: first.id }, { beforeTaskId: other.id },
+    { afterTaskId: other.id }, { expectedStageRevision: 2 },
+  ]) await req("POST", "/board/moves", { ...command, ...invalid }, 409)
+  assert.deepEqual(snapshot(db), before)
+  await req("POST", "/board/moves", command)
+  const board = await req("GET", "/board?track=global&filter=all")
+  assert.deepEqual(board.tasks.map((n: WorkNode) => n.id), [first.id, other.id, hidden.id, moving.id, last.id])
+})

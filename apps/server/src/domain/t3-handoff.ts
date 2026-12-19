@@ -2,22 +2,25 @@ import { createHash } from "node:crypto"
 import { statSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import {
-  kindNames, stageNames,
+  DEFAULT_T3_ENGINE, kindNames, stageNames,
   type ExecutionStream, type HandoffPreview, type HandoffSection, type T3Link, type WorkNode,
 } from "@remy/shared"
 import { rows, type DB } from "../db"
-import { conflict, invalid, node, project, taskStageSql } from "./model"
+import { conflict, invalid, node, project, storedEngine, taskStageSql } from "./model"
 import { getStream } from "./stages"
 import { runStatus, t3Status } from "./t3-status"
 
 export type Binding = Omit<T3Link, "status" | "pullRequests"> & { awaitingReport: number }
 
 export function binding(db: DB, streamId: string) {
-  return rows<Binding>(
+  const row = rows<Omit<Binding, "dispatchEngine"> & { dispatchEngineJson: string | null }>(
     db,
     "SELECT * FROM t3_thread_links WHERE stream_id=? AND detached_at IS NULL AND is_stage_writer=1",
     streamId,
   )[0]
+  if (!row) return row
+  const { dispatchEngineJson, ...link } = row
+  return { ...link, dispatchEngine: storedEngine(dispatchEngineJson) }
 }
 
 type Source = Pick<WorkNode, "id" | "nodeKind" | "title" | "bodyMd" | "targetVersion" | "bodyRevision"> & {
@@ -181,18 +184,22 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
     SELECT summary FROM stage_history WHERE stream_id=? AND round_no=? AND action='returned'`
   ).get(stream.id, stream.roundNo)
   if (feedback?.summary) sections.push({ nodeKind: "note", heading: "人工退回意见", content: String(feedback.summary) })
-  if (stream.kind === "main") {
-    const batches = rows<Pick<ExecutionStream, "title" | "stage" | "required" | "handoffReadyAt">>(db, `
-      SELECT title,stage,required,handoff_ready_at FROM task_work_streams
+  const batches = rows<Pick<ExecutionStream, "id" | "title" | "stage" | "stageRevision" | "roundNo" | "required" | "handoffReadyAt">>(db, `
+      SELECT id,title,stage,stage_revision,round_no,required,handoff_ready_at FROM task_work_streams
       WHERE task_node_id=? AND kind='batch' AND cancelled_at IS NULL ORDER BY position`, task.id)
-    if (batches.length) sections.push({
+  if (stream.kind === "main" && batches.length) {
+    sections.push({
       nodeKind: "task", heading: "批次进度（本次只派发主线）",
       content: batches.map((b) => `${b.title} · ${b.required ? "必需" : "可选"} · ${b.handoffReadyAt ? "已交付" : stageNames[b.stage]}`).join("\n"),
     })
   }
   const sources = appendRelatedContext(db, task, sections)
   const { id, kind, title, roundNo, stage, stageRevision } = stream
-  const preview = {
+  const projectDefaultEngine = p?.defaultT3Engine ?? null
+  const preview: Omit<HandoffPreview, "version"> = {
+    projectDefaultEngine,
+    defaultEngine: DEFAULT_T3_ENGINE,
+    engineSource: link?.dispatchEngine ? "dispatch" : !link && projectDefaultEngine ? "project" : "default",
     taskId: task.id,
     stream: { id, kind, title, roundNo, stage, stageRevision },
     destination: target ? { project: target, environment } : null,
@@ -200,6 +207,7 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
     issue,
     configuration,
     link: link ? {
+      dispatchEngine: link.dispatchEngine,
       status: t3Status(link),
       syncState: link.syncState,
       pendingRequestCount: link.pendingRequestCount,
@@ -209,11 +217,13 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
     sections,
   }
   // Last sync timestamps and random stage report event IDs must not invalidate
-  // the review. A successful send consumes it even when the next run is queued.
-  const lastSend = link && db.prepare(`
-    SELECT id FROM activity_events WHERE stream_id=? AND type='t3.send' ORDER BY rowid DESC LIMIT 1`).get(id)
+  // the review. Consume it before the CLI call, even if delivery cannot be confirmed.
+  const lastEvent = db.prepare(`
+    SELECT id FROM activity_events WHERE stream_id=? AND type=? ORDER BY rowid DESC LIMIT 1`)
   const version = createHash("sha256").update(JSON.stringify([
-    preview, task.projectId, task.bodyRevision, sources, link?.id, lastSend?.id,
+    preview, task.projectId, task.bodyRevision, sources, batches, link?.id,
+    link?.dispatchProject, link?.environmentId, link?.t3ThreadId,
+    lastEvent.get(id, "t3.send_attempt")?.id, lastEvent.get(id, "t3.send")?.id, lastEvent.get(id, "t3.retry")?.id,
   ])).digest("hex")
   return { ...preview, version }
 }

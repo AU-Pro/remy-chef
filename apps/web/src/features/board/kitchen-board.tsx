@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { BoardDensity } from "./use-board-density"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { kindIcons } from "@/components/node-meta"
 import { NewTaskIcon } from "@/components/scenes/rubber-hose-icons"
@@ -8,6 +9,7 @@ import {
   stageNames,
   stages,
   type Board,
+  type BoardTask,
   type BoardView,
   type Column,
   type WorkNode,
@@ -32,13 +34,26 @@ import { BoardLane } from "./board-lane"
 import { boardColors, colorLabels } from "./board-colors"
 import { TaskCard } from "./task-card"
 import { useBoardCommit, type Columns } from "./use-board-commit"
+import { BoardColumnHeader } from "./board-column-header"
+import { ProjectRow } from "./project-row"
+import {
+  EMPTY_KEY,
+  buildProjectRows,
+  emptyGroups,
+  groupTasks,
+  matchesQuick,
+  readCollapsed,
+  writeCollapsed,
+  type QuickFilter,
+} from "./board-matrix"
+import { useBoardDensity } from "./use-board-density"
+import { useTaskLaunch } from "@/features/inspector/task-launch"
+import "./board-density.css"
 
 const typeLabels = ["待办", "进行", "审核", "完成", "自定义"]
 
-
 type Mini = { requirementId: string; filter: string; completed?: WorkNode }
 
-/** 后厨看板. With `mini`, renders only the requirement's child Tasks for the execution window. */
 export function KitchenBoard({ mini }: { mini?: Mini }) {
   const wb = useWorkbench()
   const ask = usePrompt()
@@ -50,6 +65,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
   const q = useResource<Board>(boardPath(track, filter, mini?.requirementId))
   const addChild = useChildTask(mini?.requirementId ?? "")
   const [hoverReq, setHoverReq] = useState<string | null>(null)
+  const matrix = !mini && track === "global"
   const scope =
     track === "project" && project?.boardMode === "custom"
       ? { scope: "project" as const, projectId: project.id }
@@ -57,7 +73,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
   const canEdit =
     !mini && (track === "global" || project?.boardMode === "custom")
 
-  const createTask = () =>
+  const createTask = (projectId?: string | null) =>
     mini
       ? addChild()
       : act(async () => {
@@ -72,7 +88,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
                   ["none", "无项目"],
                   ...wb.projects.map((p) => [p.id, p.name] as [string, string]),
                 ],
-                value: project?.id ?? (wb.space === "none" ? "none" : wb.space),
+                value: projectId === null ? "none" : projectId ?? project?.id ?? (wb.space === "none" ? "none" : wb.space),
               },
             ],
             submit: "创建 Task",
@@ -190,8 +206,19 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
     </div>
   ) : !q.data ? (
     <BoardSkeleton mini={!!mini} />
+  ) : matrix ? (
+    <MatrixBoard
+      data={q.data}
+      view={view}
+      canEdit={canEdit}
+      dimFor={focusId ?? hoverReq}
+      edit={edit}
+      remove={remove}
+      createTask={createTask}
+      setHoverReq={setHoverReq}
+    />
   ) : (
-    <BoardContent
+    <LaneBoard
       data={q.data}
       view={view}
       mini={!!mini}
@@ -199,11 +226,11 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
       dimFor={focusId ?? hoverReq}
       edit={edit}
       remove={remove}
-      add={mini?.completed ? undefined : createTask}
+      add={mini?.completed ? undefined : () => void createTask()}
       emptyAction={
         mini?.completed
           ? { label: "查看需求", run: () => wb.openInspector(mini.completed!) }
-          : { label: mini ? "新增子 Task" : "新建 Task", run: createTask }
+          : { label: mini ? "新增子 Task" : "新建 Task", run: () => void createTask() }
       }
       setHoverReq={setHoverReq}
     />
@@ -218,7 +245,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
             size="sm"
             variant="outline"
             className="self-start"
-            onClick={createTask}
+            onClick={() => void createTask()}
           >
             <NewTaskIcon />
             新增子 Task
@@ -229,60 +256,181 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
     )
 
   return (
-    <section
-      aria-label="后厨看板"
-      className="flex h-full min-h-0 flex-col gap-3 pt-(--header-h) pb-4"
-    >
-      <div className="@container flex flex-col gap-3 pr-(--inset-r) pl-(--inset-l)">
-        <BoardToolbar
-          data={q.data}
-          canEdit={canEdit}
-          createTask={() => void createTask()}
-          addColumn={() => void edit()}
-        />
-        <AnimatePresence initial={false}>
-          {focusId && (
-            <motion.div key="focus" {...alert}>
-              <Alert variant="info">
-                <kindIcons.requirement />
-                <AlertTitle className="text-foreground">
-                  正在聚焦：{focusTitle ?? "所选需求"}
-                  <span className="text-muted-foreground tabular-nums">
-                    {" "}
-                    · {focusCount} 个子 Task
-                  </span>
-                </AlertTitle>
-                <AlertAction className="flex gap-1">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      wb.locateOnCanvas({ id: focusId, projectId: focusProject })
-                    }
-                  >
-                    回菜品设计台
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => wb.setBoardFocus(null)}
-                  >
-                    退出聚焦
-                  </Button>
-                </AlertAction>
-              </Alert>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-      <div data-board-scroll className="board-scroll mr-(--inset-r) ml-(--inset-l) flex min-h-0 flex-1 flex-col overflow-auto overscroll-x-contain">
-        {body}
-      </div>
-    </section>
+    <BoardChrome
+      data={q.data}
+      canEdit={canEdit}
+      createTask={() => void createTask()}
+      addColumn={() => void edit()}
+      focusId={focusId}
+      focusTitle={focusTitle}
+      focusCount={focusCount}
+      focusProject={focusProject}
+      alert={alert}
+      body={body}
+      matrix={matrix}
+    />
   )
 }
+
+function BoardChrome({
+  data,
+  canEdit,
+  createTask,
+  addColumn,
+  focusId,
+  focusTitle,
+  focusCount,
+  focusProject,
+  alert,
+  body,
+  matrix,
+}: {
+  data?: Board
+  canEdit: boolean
+  createTask: () => void
+  addColumn: () => void
+  focusId: string | null
+  focusTitle: string | null | undefined | false
+  focusCount: number
+  focusProject: string | null
+  alert: ReturnType<typeof reveal>
+  body: ReactNode
+  matrix: boolean
+}) {
+  const wb = useWorkbench()
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [quick, setQuick] = useState<QuickFilter[]>([])
+  const clearFilters = () => {
+    wb.setBoardFilter("all")
+    wb.setBoardFocus(null)
+    setQuick([])
+  }
+  const [showEmpty, setShowEmpty] = useState(() => localStorage.getItem(EMPTY_KEY) === "1")
+  const [dragging, setDragging] = useState(false)
+  const locatedFocus = useRef<string | null>(null)
+  useEffect(() => {
+    if (!data) return
+    const firstFocus = focusId && focusId !== locatedFocus.current
+    locatedFocus.current = focusId
+    if (!wb.boardLocate && !firstFocus) return
+    const targets = wb.boardLocate
+      ? data.tasks.filter((task) => task.id === wb.boardLocate!.id)
+      : data.tasks.filter((task) => data.lineage[task.id]?.requirement?.id === focusId)
+    const target = targets.find((task) => matchesQuick(task, quick, data.stalledThresholdDays)) ?? targets[0]
+    if (!target) return
+    const matching = quick.filter((filter) => matchesQuick(target, [filter], data.stalledThresholdDays))
+    if (matching.length !== quick.length) setQuick(matching)
+    if (!wb.boardLocate) wb.locateBoardTask(target.id)
+  }, [data, focusId, quick, wb.boardLocate])
+  const { density, setDensity } = useBoardDensity({
+    enabled: true,
+    dragging,
+    scrollRef,
+    onBeforeChange: () => wb.transfer.cancel(),
+  })
+  useEffect(() => {
+    localStorage.setItem(EMPTY_KEY, showEmpty ? "1" : "0")
+  }, [showEmpty])
+  useLayoutEffect(() => {
+    const node = scrollRef.current
+    if (!node) return
+    const header = node.querySelector<HTMLElement>("[data-board-header]")
+    const rows = [...node.querySelectorAll<HTMLElement>("section[data-project-key] > header")]
+    const measure = () => {
+      const rowHeight = Math.max(0, ...rows.map((row) => row.offsetHeight))
+      node.style.setProperty("--board-stick-top", (header?.offsetHeight ?? 0) + rowHeight + "px")
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    if (header) observer.observe(header)
+    for (const row of rows) observer.observe(row)
+    return () => observer.disconnect()
+  }, [density, data, quick, showEmpty, wb.projects, matrix])
+  return (
+    <BoardFilterContext.Provider value={{ quick, clearFilters, showEmpty, density, dragging, setDragging }}>
+      <section
+        aria-label="后厨看板"
+        className="flex h-full min-h-0 flex-col gap-3 pt-(--header-h) pb-4"
+      >
+        <div inert={dragging} className="@container flex flex-col gap-3 pr-(--inset-r) pl-(--inset-l)">
+          <BoardToolbar
+            data={data}
+            canEdit={canEdit}
+            createTask={createTask}
+            addColumn={addColumn}
+            density={density}
+            setDensity={setDensity}
+            quick={quick}
+            setQuick={setQuick}
+            showEmpty={showEmpty}
+            setShowEmpty={setShowEmpty}
+            onClear={clearFilters}
+          />
+          <AnimatePresence initial={false}>
+            {focusId && (
+              <motion.div key="focus" {...alert}>
+                <Alert variant="info">
+                  <kindIcons.requirement />
+                  <AlertTitle className="text-foreground">
+                    正在聚焦：{focusTitle ?? "所选需求"}
+                    <span className="text-muted-foreground tabular-nums">
+                      {" "}
+                      · {focusCount} 个子 Task
+                    </span>
+                  </AlertTitle>
+                  <AlertAction className="flex gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        wb.locateOnCanvas({ id: focusId, projectId: focusProject })
+                      }
+                    >
+                      回菜品设计台
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => wb.setBoardFocus(null)}
+                    >
+                      退出聚焦
+                    </Button>
+                  </AlertAction>
+                </Alert>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+        <div
+          ref={scrollRef}
+          data-board-scroll
+          data-board-density={density}
+          className="board-scroll @container mr-(--inset-r) ml-(--inset-l) flex min-h-0 flex-1 flex-col overflow-auto overscroll-x-contain"
+        >
+          {body}
+        </div>
+      </section>
+    </BoardFilterContext.Provider>
+  )
+}
+
+const BoardFilterContext = createContext<{
+  quick: QuickFilter[]
+  clearFilters: () => void
+  showEmpty: boolean
+  density: BoardDensity
+  dragging: boolean
+  setDragging: (dragging: boolean) => void
+}>({
+  quick: [],
+  clearFilters: () => {},
+  showEmpty: false,
+  density: "standard",
+  dragging: false,
+  setDragging: () => {},
+})
 
 function BoardSkeleton({ mini }: { mini: boolean }) {
   return (
@@ -292,14 +440,13 @@ function BoardSkeleton({ mini }: { mini: boolean }) {
       className="flex w-max gap-3"
     >
       {Array.from({ length: mini ? 3 : 5 }, (_, i) => (
-        <Frame key={i} spacing="sm" className={mini ? "w-56" : "w-81"}>
+        <Frame key={i} spacing="sm" className={mini ? "w-56" : "board-col"}>
           <FrameHeader>
             <Skeleton className="h-5 w-24" />
           </FrameHeader>
           <FramePanel fit className="flex flex-col gap-2">
             <Skeleton className="h-4 w-3/4" />
             <Skeleton className="h-3 w-1/2" />
-            <Skeleton className="h-1 w-full" />
           </FramePanel>
         </Frame>
       ))}
@@ -307,7 +454,7 @@ function BoardSkeleton({ mini }: { mini: boolean }) {
   )
 }
 
-function BoardContent({
+function LaneBoard({
   data,
   view,
   mini,
@@ -331,64 +478,81 @@ function BoardContent({
   setHoverReq: (id: string | null) => void
 }) {
   const wb = useWorkbench()
-  const grouped = () =>
-    Object.fromEntries(
-      data.columns.map((c) => [
-        c.id,
-        data.tasks.filter(
-          (n) =>
-            (view.track === "global"
-              ? n.globalBoardColumnId
-              : n.boardColumnId) === c.id,
-        ).map((n) => n.id),
-      ]),
-    )
+  const filters = useContext(BoardFilterContext)
+  const grouped = () => groupTasks(
+    data.tasks.filter((task) => mini || matchesQuick(task, filters.quick, data.stalledThresholdDays)),
+    data.columns,
+    view.track,
+  )
   const tasksById = new Map(data.tasks.map((n) => [n.id, n]))
   const [groups, setGroups] = useState<Columns>(grouped)
   const [drag, setDrag] = useState<{ scrollTop: number } | null>(null)
-  const { highlight, transfer } = wb
-  // TaskCard has scrolled the highlighted lane into view by this point.
+  const { highlight, transfer, boardLocate, setBoardLocate } = wb
   useEffect(() => {
-    if (!mini && highlight) transfer.forTask("board", highlight.id)?.ready()
-  }, [mini, highlight, transfer, groups])
-  useEffect(() => setGroups(grouped()), [data, view.track])
-  const commit = useBoardCommit({ data, view, canEdit, setGroups })
+    if (mini || !boardLocate) return
+    const card = document.querySelector(`[data-board-scroll] [data-slot=kanban-item][data-value="${CSS.escape(boardLocate.id)}"] .task-card`)
+    if (!card) return
+    card.scrollIntoView({ block: "nearest", inline: "center" })
+    transfer.forTask("board", boardLocate.id)?.ready()
+    setBoardLocate(null)
+  }, [mini, boardLocate, setBoardLocate, transfer, groups])
+  useEffect(() => setGroups(grouped()), [data, view.track, filters.quick])
+  const historyScope = mini ? wb.historyScope : view.filter
+  const commit = useBoardCommit({
+    data,
+    view,
+    projectKey: view.filter,
+    historyScope,
+    fullGroups: groupTasks(data.tasks, data.columns, view.track),
+    quick: filters.quick,
+    canEdit,
+    setGroups,
+  })
   const focusRequirement = (id: string) => {
     if (mini) return
     wb.setBoardFocus(id)
     setHoverReq(null)
   }
+  const density = mini ? "standard" : filters.density
   return (
     <>
-      {/* Columns stretch to the tallest lane, capped by the board viewport. */}
       <Kanban
         className={cn("pointer-events-none flex min-h-0 w-max flex-col", !mini && "flex-1")}
         value={groups}
         onValueChange={setGroups}
-        onValueCommit={commit}
+        onValueCommit={commit.commit}
         getItemValue={(id) => id}
         restoreOnCancel
-        onDragStart={({ activatorEvent }) => {
+        onDragStart={({ activatorEvent, active }) => {
+          commit.capture(String(active.id))
           const source = activatorEvent.target
           const list = source instanceof Element ? source.closest(".board-lane")?.querySelector(".lane") : null
           setDrag({ scrollTop: list?.scrollTop ?? 0 })
+          filters.setDragging(true)
           setHoverReq(null)
         }}
-        onDragEnd={() => setDrag(null)}
-        onDragCancel={() => setDrag(null)}
+        onDragEnd={() => {
+          setDrag(null)
+          filters.setDragging(false)
+        }}
+        onDragCancel={() => {
+          commit.clear()
+          setDrag(null)
+          filters.setDragging(false)
+        }}
       >
         <KanbanBoard
           className={cn("flex min-h-0 w-max", mini ? "gap-2" : "gap-4 pb-2")}
         >
-          {Object.entries(groups).map(([id, tasks]) => {
-            const c = data.columns.find((k) => k.id === id)
-            if (!c) return null
+          {data.columns.map((c) => {
+            const tasks = groups[c.id] ?? []
             return (
               <BoardLane
-                key={id}
+                key={c.id}
                 column={c}
                 count={tasks.length}
                 mini={mini}
+                density={density}
                 canEdit={canEdit}
                 edit={edit}
                 remove={remove}
@@ -409,9 +573,11 @@ function BoardContent({
                     >
                       <TaskCard
                         n={n}
+                        project={wb.projects.find((p) => p.id === n.projectId)}
+                        column={c}
+                        density={density}
                         mini={mini}
                         dimmed={dimmed}
-                        laneColor={c.colorToken}
                         lineage={lineage}
                         isDragging={!!drag}
                         highlight={highlight}
@@ -433,16 +599,20 @@ function BoardContent({
             if (variant === "column") {
               const cards = groups[column.id] ?? []
               return <BoardLane preview previewScrollTop={drag?.scrollTop} column={column} count={cards.length} mini={mini}
-                canEdit={canEdit} edit={edit} remove={remove} add={add}>
+                density={density} canEdit={canEdit} edit={edit} remove={remove} add={add}>
                 {cards.map((id) => {
                   const task = tasksById.get(id)
-                  return task && <TaskCard key={id} preview mini={mini} n={task} laneColor={column.colorToken}
+                  return task && <TaskCard key={id} preview mini={mini} n={task} column={column} density={density}
                     lineage={data.lineage[id]} isDragging highlight={null} />
                 })}
               </BoardLane>
             }
             const task = tasksById.get(String(value))
-            return task && <TaskCard preview mini={mini} n={task} laneColor={column.colorToken} lineage={data.lineage[task.id]} isDragging highlight={null} />
+            return task && (
+              <Frame spacing={density === "compact" ? "xs" : "sm"} data-board-density={density} className="w-(--board-col-w)">
+                <TaskCard preview mini={mini} n={task} column={column} density={density} lineage={data.lineage[task.id]} isDragging highlight={null} />
+              </Frame>
+            )
           }}
         </KanbanOverlay>
       </Kanban>
@@ -460,5 +630,218 @@ function BoardContent({
         />
       )}
     </>
+  )
+}
+
+function MatrixBoard({
+  data,
+  view,
+  canEdit,
+  dimFor,
+  edit,
+  remove,
+  createTask,
+  setHoverReq,
+}: {
+  data: Board
+  view: BoardView
+  canEdit: boolean
+  dimFor: string | null
+  edit: (c: Column) => void
+  remove: (c: Column) => void
+  createTask: (projectId?: string | null) => void
+  setHoverReq: (id: string | null) => void
+}) {
+  const wb = useWorkbench()
+  const launch = useTaskLaunch()
+  const filters = useContext(BoardFilterContext)
+  // Keep the drag layout stable. ProjectRow still passes live data to useBoardCommit.
+  const [dragData, setDragData] = useState<Board | null>(null)
+  const layout = dragData ?? data
+  const setDragging = (active: boolean) => {
+    setDragData(active ? data : null)
+    filters.setDragging(active)
+  }
+  const rows = useMemo(() => buildProjectRows({
+    data: layout,
+    projects: wb.projects,
+    filter: view.filter,
+    track: view.track,
+    filters: { quick: filters.quick, showEmpty: filters.showEmpty || view.filter !== "all" },
+  }), [layout, wb.projects, view.filter, view.track, filters.quick, filters.showEmpty])
+  const keys = [...wb.projects.map((project) => project.id), "none"]
+  const [collapsed, setCollapsed] = useState(() => readCollapsed(keys))
+  const [headerGroups, setHeaderGroups] = useState(() => emptyGroups(data.columns))
+  const [rowGroups, setRowGroups] = useState<Record<string, Columns>>({})
+  const [columnDrag, setColumnDrag] = useState<"dragging" | "saving" | null>(null)
+
+  useEffect(() => {
+    setCollapsed((old) => {
+      const next = new Set([...old].filter((key) => keys.includes(key)))
+      writeCollapsed(next)
+      return next
+    })
+  }, [keys.join("|")])
+
+  useEffect(() => {
+    setHeaderGroups(emptyGroups(layout.columns))
+    const next: Record<string, Columns> = {}
+    for (const row of rows) next[row.key] = groupTasks(row.visibleTasks, layout.columns, view.track)
+    setRowGroups(next)
+  }, [layout, rows, view.track])
+
+  const { highlight, transfer, boardLocate, setBoardLocate } = wb
+  useEffect(() => {
+    const targetId = boardLocate?.id
+    if (!targetId) return
+    const task = data.tasks.find((item) => item.id === targetId)
+    if (!task) return
+    const key = task.projectId ?? "none"
+    if (collapsed.has(key)) {
+      setCollapsed((old) => {
+        const next = new Set(old)
+        next.delete(key)
+        writeCollapsed(next)
+        return next
+      })
+      return
+    }
+    const card = document.querySelector(`[data-board-scroll] [data-slot=kanban-item][data-value="${CSS.escape(targetId)}"] .task-card`)
+    if (!card) return
+    card.scrollIntoView({ block: "nearest", inline: "center" })
+    transfer.forTask("board", targetId)?.ready()
+    setBoardLocate(null)
+  }, [boardLocate, setBoardLocate, transfer, collapsed, rowGroups, data.tasks])
+
+  const focusRequirement = (id: string) => {
+    wb.setBoardFocus(id)
+    setHoverReq(null)
+  }
+
+  const endColumnDrag = () => {
+    setColumnDrag(null)
+    setDragging(false)
+  }
+
+  const reorder = (next: Columns) => {
+    setHeaderGroups(next)
+    // ReUI calls onDragEnd first. Keep the board locked through the PUT and refresh.
+    setColumnDrag("saving")
+    setDragging(true)
+    void act(async () => {
+      try {
+        const col = data.columns[0]
+        await write("/board/columns/order", "PUT", {
+          scope: col.scope,
+          projectId: col.projectId,
+          columnIds: Object.keys(next),
+        }, view.filter)
+      } catch (error) {
+        setHeaderGroups(emptyGroups(data.columns))
+        throw error
+      } finally {
+        endColumnDrag()
+      }
+    })
+  }
+
+  const orderedColumns = Object.keys(headerGroups)
+    .map((id) => layout.columns.find((column) => column.id === id))
+    .filter((column): column is Column => !!column)
+
+  return (
+    <div className="flex w-max min-w-full flex-col gap-3" inert={columnDrag === "saving"}>
+      <div data-board-header className="sticky top-0 z-20 bg-surface pb-1">
+        <Kanban
+          className="pointer-events-none flex w-max"
+          value={headerGroups}
+          onValueChange={setHeaderGroups}
+          onValueCommit={(next, meta) => {
+            if (meta.kind === "column") reorder(next)
+          }}
+          getItemValue={(id) => id}
+          restoreOnCancel
+          onDragStart={() => {
+            setColumnDrag("dragging")
+            setDragging(true)
+          }}
+          onDragEnd={endColumnDrag}
+          onDragCancel={() => {
+            setHeaderGroups(emptyGroups(data.columns))
+            endColumnDrag()
+          }}
+        >
+          <KanbanBoard className="board-header-row flex w-max">
+            {orderedColumns.map((column) => (
+              <BoardColumnHeader
+                key={column.id}
+                column={column}
+                count={data.tasks.filter((task) => (view.track === "global" ? task.globalBoardColumnId : task.boardColumnId) === column.id).length}
+                canEdit={canEdit}
+                edit={edit}
+                remove={remove}
+              />
+            ))}
+          </KanbanBoard>
+          <KanbanOverlay>
+            {({ value }) => {
+              const column = data.columns.find((item) => item.id === value)
+              return column && (
+                <div data-board-density={filters.density}>
+                  <BoardColumnHeader preview column={column} count={0} canEdit={canEdit} edit={edit} remove={remove} />
+                </div>
+              )
+            }}
+          </KanbanOverlay>
+        </Kanban>
+      </div>
+      {rows.map((row) => (
+        <ProjectRow
+          key={row.key}
+          row={row}
+          data={data}
+          view={view}
+          quick={filters.quick}
+          columns={orderedColumns}
+          groups={rowGroups[row.key] ?? emptyGroups(orderedColumns)}
+          setGroups={(next) => setRowGroups((old) => ({
+            ...old,
+            [row.key]: typeof next === "function" ? next(old[row.key] ?? emptyGroups(orderedColumns)) : next,
+          }))}
+          collapsed={collapsed.has(row.key)}
+          density={filters.density}
+          dimFor={dimFor}
+          dragging={filters.dragging}
+          columnDrag={!!columnDrag}
+          historyScope={view.filter === "all" ? "all" : view.filter}
+          highlight={highlight}
+          onToggle={(key) => setCollapsed((old) => {
+            const next = new Set(old)
+            if (next.has(key)) next.delete(key)
+            else next.add(key)
+            writeCollapsed(next)
+            return next
+          })}
+          onCreateTask={(projectId) => void createTask(projectId)}
+          onLaunchNext={(task, trigger) => {
+            wb.locateBoardTask(task.id)
+            launch({ taskId: task.id, trigger })
+          }}
+          onEditProject={(project) => wb.openProjectDialog(project)}
+          open={wb.openInspector}
+          focusRequirement={focusRequirement}
+          hoverRequirement={setHoverReq}
+          onDragState={setDragging}
+        />
+      ))}
+      {!rows.length && (
+        <Blank
+          title={filters.quick.length ? "没有匹配的 Task" : "还没有 Task"}
+          description={filters.quick.length ? "清除筛选后查看全部项目。" : "新建第一条 Task，开始跟进执行。"}
+          action={filters.quick.length ? "清除筛选" : "新建 Task"}
+          onClick={filters.quick.length ? filters.clearFilters : () => void createTask()}
+        />
+      )}
+    </div>
   )
 }

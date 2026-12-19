@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it } from "node:test"
 import { chromium } from "playwright"
+import { CARD_WIDTH, CARD_ROW_HEIGHT } from "../packages/shared/src"
 import { root, run, withTransaction } from "../apps/server/src/db"
 import { suggestMerge } from "../apps/server/src/domain/cryo"
 import { context } from "../apps/server/src/domain/model"
@@ -31,7 +32,9 @@ it("冷藏室支持巡检、设置、定位与解冻，合并预览直到人工�
   const b = await req("POST", "/nodes", {
     projectId: project.id, nodeKind: "proposal", title: "按月订购", x: 80, y: 400,
   }, 201)
-  const task = await make("task", "核对采购数量", project.id)
+  const task = await req("POST", "/nodes", {
+    projectId: project.id, nodeKind: "task", title: "核对采购数量", x: a.x + CARD_WIDTH + 32, y: a.y + 80,
+  }, 201)
   await make("task", "收集门店反馈")
   await make("note", "周一上午确认库存")
   const previousProgress = new Date(a.lastProgressAt)
@@ -71,7 +74,8 @@ it("冷藏室支持巡检、设置、定位与解冻，合并预览直到人工�
   const board = (await page.locator("[data-board-scroll]").boundingBox())!
   assert.ok(board.x + board.width <= bounds.x)
   assert.deepEqual(await panel.getByRole("list").evaluateAll((els) => els.map((el) => el.ariaLabel)),
-    ["冷冻 · 议题", "干爽 · Task", "干爽 · 提案", "干爽 · 便签"])
+    ["冷冻", "干爽"])
+  assert.equal(await panel.locator(".corner-scene").count(), 0)
   await pick("按类型筛选", "Task")
   await panel.getByText("找到 2 条").waitFor()
   await pick("按项目筛选", "采购")
@@ -123,6 +127,8 @@ it("冷藏室支持巡检、设置、定位与解冻，合并预览直到人工�
   const box = await preview.boundingBox()
   const dock = await page.getByRole("navigation", { name: "工作台导航" }).boundingBox()
   assert.ok(box && dock && box.x + box.width <= dock.x)
+  const position = await preview.evaluate((el) => ({ x: el.offsetLeft, y: el.offsetTop }))
+  assert.deepEqual(position, { x: task.x, y: task.y + CARD_ROW_HEIGHT })
   assert.equal(await preview.locator("path").count(), 2)
   assert.equal(await page.locator(".react-flow__node.selected").count(), 2)
   assert.equal(edges(), 0)
@@ -134,6 +140,8 @@ it("冷藏室支持巡检、设置、定位与解冻，合并预览直到人工�
   await button("确认合并").click()
   await preview.waitFor({ state: "hidden" })
   assert.equal(edges(), 2)
+  const created = db.prepare("SELECT x,y FROM nodes WHERE title='采购计划'").get()
+  assert.deepEqual({ ...created }, position)
   assert.equal((await req("GET", "/cryo")).suggestions.length, 0)
   await page.setViewportSize({ width: 390, height: 700 })
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" })

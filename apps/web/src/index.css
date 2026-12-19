@@ -624,50 +624,16 @@ button.dock-row:hover {
   box-shadow: 0 4px 0 color-mix(in srgb, var(--lane-title) 20%, transparent);
 }
 .task-surface { --frame-panel-radius: var(--radius-xl); }
-.task-surface, .task-card {
-  background: var(--task-bg, var(--material-raised));
-}
-.task-stripe {
-  position: absolute;
-  inset: 0 var(--radius-lg) auto;
-  height: 3px;
-  border-radius: var(--radius-lg);
-  background: var(--task-accent);
-  pointer-events: none;
-}
 .task-title {
-  @apply text-base leading-snug font-semibold;
+  @apply text-sm leading-snug font-semibold;
 }
 .task-actions {
-  margin: auto 6px calc(-1 * var(--card-spacing, 12px));
-  padding: 6px;
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--task-accent) 13%, var(--task-bg, var(--material-raised)));
-}
-.task-card > .task-actions { margin-inline: -6px; }
-.task-actions [data-slot="button-group"] {
-  border: 1px solid color-mix(in srgb, var(--task-accent) 22%, var(--border));
-  border-radius: var(--radius-lg);
+  padding: 0;
 }
 .task-actions [data-launch-task] { flex-grow: 1; }
-.task-card::before {
-  border: 1px solid color-mix(in srgb, var(--task-accent, var(--lane-title)) 22%, transparent);
-  transition: opacity 150ms;
-}
-.task-card::after {
-  border: 2px solid color-mix(in srgb, var(--task-accent, var(--lane-title)) 64%, transparent);
-  box-shadow: 0 4px 0 var(--card-hard-shadow);
-}
 .task-card {
   overflow: visible;
-  padding: 12px;
-  border-color: var(--task-border, var(--border));
-  box-shadow: 0 1px 3px rgb(16 24 40 / .07);
-  transition:
-    transform 200ms var(--lift-ease),
-    opacity 150ms;
 }
-.dark .task-card { box-shadow: 0 1px 4px rgb(0 0 0 / .4), inset 0 1px 0 rgb(255 255 255 / .04); }
 .board-scroll, .board-lane .lane {
   scroll-padding: 6px;
 }

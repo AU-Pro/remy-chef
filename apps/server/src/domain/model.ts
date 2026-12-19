@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { stages } from "@remy/shared"
-import { t3Status } from "./t3-status"
+import { normalizeT3Engine, stages, T3Engine } from "@remy/shared"
+import { taskSignals } from "./task-signals"
 import type {
   ActorContext,
   Canvas,
@@ -9,7 +9,6 @@ import type {
   Frame,
   NodeRef,
   Project,
-  T3Link,
   WorkNode,
 } from "@remy/shared"
 import { now, rows, run, type DB, type Value } from "../db"
@@ -83,20 +82,32 @@ export function event(
   )
   return id
 }
+// Migration 005 guarantees valid JSON. Never forward an unrecognized engine.
+export function storedEngine(json: string | null) {
+  if (!json) return null
+  const result = T3Engine.safeParse(JSON.parse(json))
+  return result.success ? normalizeT3Engine(result.data) : null
+}
+
+type ProjectRow = Omit<Project, "defaultT3Engine"> & { defaultT3EngineJson: string | null }
+
+function projectFromRow({ defaultT3EngineJson, ...row }: ProjectRow): Project {
+  return { ...row, defaultT3Engine: storedEngine(defaultT3EngineJson) }
+}
+
 export function projects(db: DB) {
-  return rows<Project>(
+  return rows<ProjectRow>(
     db,
     "SELECT * FROM projects WHERE archived_at IS NULL ORDER BY sort_key,id",
-  )
+  ).map(projectFromRow)
 }
 export function project(db: DB, id: string) {
-  return (
-    rows<Project>(
-      db,
-      "SELECT * FROM projects WHERE id=? AND archived_at IS NULL",
-      id,
-    )[0] ?? missing("项目不存在")
-  )
+  const row = rows<ProjectRow>(
+    db,
+    "SELECT * FROM projects WHERE id=? AND archived_at IS NULL",
+    id,
+  )[0]
+  return row ? projectFromRow(row) : missing("项目不存在")
 }
 // Project the earliest outstanding required stage, but keep the main stream's
 // identity and revision for existing commands. History always uses its own stream.
@@ -107,27 +118,29 @@ export const taskStageSql = `(SELECT w.stage FROM task_work_streams w
   ORDER BY CASE w.stage ${stageOrder} END LIMIT 1)`
 
 export function allNodes(db: DB, where: string, ...params: Value[]) {
-  type Card = WorkNode & Pick<T3Link, "runStatusRaw" | "syncState" | "pendingRequestCount">
-  return rows<Card>(
+  type Card = Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status">
+  const cards = rows<Card>(
     db,
     `SELECT n.*,p.name AS project_name,s.id AS stream_id,${taskStageSql} AS stage,s.stage_revision,s.round_no,
-       l.deep_link AS t3_deep_link,l.run_status_raw,l.sync_state,l.pending_request_count,
        (SELECT h.summary FROM task_work_streams w JOIN stage_history h ON h.stream_id=w.id
           JOIN activity_events a ON a.id=h.activity_event_id
           WHERE w.task_node_id=n.id AND w.cancelled_at IS NULL AND a.actor_kind='agent'
           AND h.summary IS NOT NULL ORDER BY h.rowid DESC LIMIT 1) AS t3_summary
      FROM nodes n LEFT JOIN projects p ON n.project_id=p.id
      LEFT JOIN task_work_streams s ON s.task_node_id=n.id AND s.kind='main' AND s.cancelled_at IS NULL
-     LEFT JOIN t3_thread_links l ON l.id=(
-       SELECT link.id FROM task_work_streams w JOIN t3_thread_links link ON link.stream_id=w.id
-       WHERE w.task_node_id=n.id AND w.cancelled_at IS NULL AND link.is_stage_writer=1
-       AND link.detached_at IS NULL ORDER BY w.position LIMIT 1)
      WHERE ` + where,
     ...params,
-  ).map(({ runStatusRaw, syncState, pendingRequestCount, ...card }): WorkNode => ({
-    ...card,
-    t3Status: syncState ? t3Status({ runStatusRaw, syncState, pendingRequestCount }) : null,
-  }))
+  )
+  const signals = taskSignals(db, cards)
+  return cards.map((card): WorkNode => {
+    const signal = signals.get(card.id)
+    return {
+      ...card,
+      attention: signal?.attention ?? null,
+      t3Status: signal?.status ?? null,
+      t3DeepLink: signal?.deepLink ?? null,
+    }
+  })
 }
 export function nodes(db: DB, where: string, ...params: Value[]) {
   return allNodes(db, "n.archived_at IS NULL AND " + where, ...params)

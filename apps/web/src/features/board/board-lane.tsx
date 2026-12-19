@@ -26,6 +26,7 @@ import {
   KanbanColumnHandle,
 } from "@/components/reui/kanban"
 import { laneStyle } from "./board-colors"
+import type { BoardDensity } from "./use-board-density"
 
 export function BoardLane({
   column,
@@ -34,6 +35,8 @@ export function BoardLane({
   canEdit,
   preview = false,
   previewScrollTop = 0,
+  showHeader = true,
+  density = "standard",
   edit,
   remove,
   add,
@@ -44,6 +47,8 @@ export function BoardLane({
   mini: boolean
   preview?: boolean
   previewScrollTop?: number
+  showHeader?: boolean
+  density?: BoardDensity
   canEdit: boolean
   edit: (c: Column) => void
   remove: (c: Column) => void
@@ -51,14 +56,14 @@ export function BoardLane({
   children: ReactNode
 }) {
   const c = column
-  const width = mini ? "w-56" : "w-81"
+  const width = mini ? "w-56" : "board-col"
   const lane = cn(
     "lane flex min-h-0 flex-col overflow-y-auto overscroll-y-contain pt-1 pb-1.5 *:shrink-0",
-    mini ? "gap-2" : "gap-3",
+    mini || density === "compact" ? "gap-1" : "gap-2",
   )
   const bindings = c.boundStages.map((stage) => stageNames[stage]).join("、")
   const description = c.subtitle || bindings
-  const header = (
+  const header = showHeader && (
     <FrameHeader className="shrink-0 gap-0.5">
       <div className="flex min-h-7 items-center gap-2">
         <span
@@ -141,7 +146,7 @@ export function BoardLane({
   )
   if (preview) return (
     <div className={cn(width, "grid h-full grid-rows-1")} data-column-preview inert aria-hidden="true">
-      <Frame spacing="sm" style={laneStyle(c.colorToken)} className="min-h-0">
+      <Frame spacing={density === "compact" ? "xs" : "sm"} style={laneStyle(c.colorToken)} className="min-h-0">
         {header}
         <div className={lane} ref={(el) => { if (el) el.scrollTop = previewScrollTop }}>{cards}</div>
       </Frame>
@@ -150,11 +155,18 @@ export function BoardLane({
   return (
     <KanbanColumn
       value={c.id}
-      render={<Frame spacing="sm" style={laneStyle(c.colorToken)} />}
+      data-column-id={c.id}
+      render={<Frame spacing={density === "compact" ? "xs" : "sm"} style={laneStyle(c.colorToken)} />}
       className={cn("board-lane pointer-events-auto min-h-0 shrink-0", width)}
     >
       {header}
-      <KanbanColumnContent value={c.id} className={lane} role="group" aria-label={c.name + "任务列表"}>
+      <KanbanColumnContent
+        value={c.id}
+        data-lane-scroll={c.id}
+        className={lane}
+        role="group"
+        aria-label={c.name + "任务列表"}
+      >
         {cards}
       </KanbanColumnContent>
     </KanbanColumn>

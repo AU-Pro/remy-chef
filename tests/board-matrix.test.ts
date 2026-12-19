@@ -1,0 +1,104 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import type { Board, BoardTask, Column, Project } from "../packages/shared/src"
+import {
+  buildProjectRows,
+  emptyGroups,
+  groupTasks,
+  insertHiddenNeighbors,
+  matchesQuick,
+  pickNextTask,
+  projectKeyOf,
+} from "../apps/web/src/features/board/board-matrix"
+
+const attention = (patch: Partial<BoardTask["attention"]> = {}): BoardTask["attention"] => ({
+  needsMe: false, running: false, abnormal: false, pendingRequestCount: 0,
+  stagePending: false, dispatchFailed: false, mainDispatched: false, stalledDays: 0,
+  ...patch,
+})
+
+const task = (id: string, patch: Partial<BoardTask> = {}): BoardTask => ({
+  id, title: id, nodeKind: "task", projectId: "p1", projectName: "项目一",
+  importance: 0, urgency: 0, cardColor: null, attention: attention(),
+  stage: "clarify", streamId: "s-" + id, stageRevision: 1, status: "open",
+  globalBoardColumnId: "c1", boardColumnId: "c1", globalBoardPosition: 1, boardPosition: 1,
+  createdAt: id, lastProgressAt: "2026-01-01T00:00:00.000Z",
+  ...patch,
+} as BoardTask)
+
+const column = (id: string, boundStages: Column["boundStages"] = ["clarify"]): Column =>
+  ({ id, name: id, boundStages, subtitle: null, columnType: "custom", colorToken: null } as Column)
+
+const project = (id: string, sortKey = 1): Project =>
+  ({ id, name: id, sortKey, kind: "workstream", icon: null, color: null } as Project)
+
+describe("看板矩阵纯函数", () => {
+  it("按项目分组并保留列内相对顺序，空列仍给出全部列键", () => {
+    const columns = [column("c1"), column("c2")]
+    const tasks = [
+      task("a", { globalBoardColumnId: "c1" }),
+      task("b", { globalBoardColumnId: "c2", projectId: "p2" }),
+      task("c", { globalBoardColumnId: "c1" }),
+    ]
+    assert.equal(projectKeyOf(task("n", { projectId: null })), "none")
+    assert.deepEqual(groupTasks(tasks.filter((item) => item.projectId === "p1"), columns, "global"), {
+      c1: ["a", "c"], c2: [],
+    })
+    assert.deepEqual(emptyGroups(columns), { c1: [], c2: [] })
+  })
+
+  it("快捷筛选按 AND 组合，停滞要求任务仍开放", () => {
+    const open = task("a", { attention: attention({ needsMe: true, stalledDays: 8 }), importance: 2, urgency: 2 })
+    assert.equal(matchesQuick(open, ["needsMe", "urgent"], 7), true)
+    assert.equal(matchesQuick(open, ["stalled"], 7), true)
+    assert.equal(matchesQuick({ ...open, status: "completed" }, ["stalled"], 7), false)
+    assert.equal(matchesQuick(task("b"), ["running"], 7), false)
+  })
+
+  it("项目行按需要我、优先级、最近推进排序，空项目默认隐藏且无项目垫底", () => {
+    const data = {
+      columns: [column("c1")],
+      stalledThresholdDays: 7,
+      lineage: {},
+      tasks: [
+        task("a", { projectId: "p1", attention: attention({ needsMe: true }) }),
+        task("b", { projectId: "p2", importance: 2, urgency: 2, lastProgressAt: "2026-02-01T00:00:00.000Z" }),
+        task("c", { projectId: null, projectName: null }),
+      ],
+    } as Board
+    const hidden = buildProjectRows({
+      data, projects: [project("p1"), project("p2"), project("p3")],
+      filter: "all", track: "global", filters: { quick: [], showEmpty: false },
+    })
+    assert.deepEqual(hidden.map((row) => row.key), ["p1", "p2", "none"])
+    const shown = buildProjectRows({
+      data, projects: [project("p1"), project("p2"), project("p3")],
+      filter: "all", track: "global", filters: { quick: [], showEmpty: true },
+    })
+    assert.ok(shown.some((row) => row.key === "p3" && row.total === 0))
+  })
+
+  it("派发下一个只选未派发主线，并按优先级和列位置稳定排序", () => {
+    const columns = [column("c1"), column("c2")]
+    const next = pickNextTask([
+      task("late", { importance: 2, urgency: 3, globalBoardColumnId: "c2", attention: attention() }),
+      task("early", { importance: 2, urgency: 3, globalBoardColumnId: "c1", attention: attention() }),
+      task("done", { stage: "completed", status: "completed" }),
+      task("sent", { attention: attention({ mainDispatched: true }) }),
+    ], columns, "global")
+    assert.equal(next?.id, "early")
+  })
+
+  it("隐藏邻居时按完整列计算前后锚点，空可见列追加到末尾", () => {
+    assert.deepEqual(insertHiddenNeighbors({
+      fullTarget: ["h1", "v1", "h2", "v2"],
+      visibleTarget: ["v1", "task", "v2"],
+      taskId: "task",
+    }), { order: ["h1", "v1", "h2", "task", "v2"], beforeTaskId: "v2", afterTaskId: "h2" })
+    assert.deepEqual(insertHiddenNeighbors({
+      fullTarget: ["h1", "h2"],
+      visibleTarget: ["task"],
+      taskId: "task",
+    }), { order: ["h1", "h2", "task"], beforeTaskId: undefined, afterTaskId: "h2" })
+  })
+})

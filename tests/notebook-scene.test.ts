@@ -44,12 +44,22 @@ it("顶栏场景让出画布角落点选和工具栏，草稿簿分栏、重试�
     const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }
     const page = await browser.newPage({ baseURL, viewport, hasTouch: mobile, reducedMotion: "reduce" })
     page.setDefaultTimeout(8000)
+    if (mobile) {
+      const projects = await req("GET", "/projects")
+      await page.addInitScript((ids: string[]) => {
+        for (const id of ids)
+          localStorage.setItem("remy.viewport." + id, JSON.stringify({ x: 24, y: 80, zoom: 1 }))
+      }, [...projects.map((project: { id: string }) => project.id), "none"])
+    }
     await page.goto("/canvas")
     const headerScene = page.locator(".pipeline-header .tabletop")
     const tray = page.locator(".creation-tray")
     const task = page.locator('.flow-tile[data-kind="task"]').first()
     const edit = task.getByRole("button", { name: "编辑", exact: true })
-    const send = task.getByRole("button", { name: /发送到 T3/ })
+    const send = task.locator("[data-launch-task]")
+    await task.waitFor()
+    await task.evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" }))
+    await task.hover()
     await send.waitFor()
     await headerScene.locator('image[data-layer="plate"]').waitFor()
     const art = await box(headerScene)
@@ -71,6 +81,7 @@ it("顶栏场景让出画布角落点选和工具栏，草稿簿分栏、重试�
     if (mobile) {
       const bar = await box(tray)
       assert.ok(art.y + art.height < bar.y)
+      await proposal.hover()
       assert.ok(await proposalEdit.evaluate((el) => el.checkVisibility({ checkOpacity: true })))
       await page.setViewportSize({ width: 320, height: 640 })
       const compact = await box(tray)

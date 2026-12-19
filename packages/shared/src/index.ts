@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { T3Engine } from "./t3"
 export * from "./cryo"
 export * from "./t3"
 export { detectStrategy, splitDraft, type SplitStrategy } from "./draft-split"
@@ -63,9 +64,50 @@ export const id = z.string().trim().min(1)
 const title = z.string().trim().min(1)
 const optionalText = z.string().nullable().optional()
 const point = { x: z.number(), y: z.number() }
-export const CARD_WIDTH = 308
-// A two-line title, two-line summary and Task footer fit in 200px, plus a 24px gap.
-export const CARD_ROW_HEIGHT = 224
+export const CARD_WIDTH = 256
+export const CARD_HEIGHT = 72
+export const CARD_ROW_HEIGHT = CARD_HEIGHT + 24
+
+type CardPosition = { x: number; y: number }
+
+export function availableCardY(y: number, occupied: { y: number }[]) {
+  for (const other of [...occupied].sort((a, b) => a.y - b.y)) {
+    while (Math.abs(other.y - y) < CARD_ROW_HEIGHT) y += CARD_ROW_HEIGHT
+  }
+  return y
+}
+
+export function mergePosition(sources: CardPosition[], nodes: CardPosition[]) {
+  const x = Math.max(...sources.map((source) => source.x)) + CARD_WIDTH + 32
+  const occupied = nodes.filter((node) => Math.abs(node.x - x) < CARD_WIDTH)
+  return { x, y: availableCardY(sources[0].y + 80, occupied) }
+}
+
+export const Priority = z.enum(["P0", "P1", "P2"])
+export type Priority = z.infer<typeof Priority>
+
+export function priorityOf(
+  importance: number,
+  urgency: number,
+): Priority | null {
+  if (importance >= 2 && urgency >= 2) return "P0"
+  if (urgency >= 2) return "P1"
+  if (importance >= 2) return "P2"
+  return null
+}
+
+export const TaskAttention = z.strictObject({
+  needsMe: z.boolean(),
+  running: z.boolean(),
+  abnormal: z.boolean(),
+  pendingRequestCount: z.number().int().nonnegative(),
+  stagePending: z.boolean(),
+  dispatchFailed: z.boolean(),
+  mainDispatched: z.boolean(),
+  stalledDays: z.number().int().nonnegative(),
+})
+
+export type TaskAttention = z.infer<typeof TaskAttention>
 
 const size = { width: z.number().positive(), height: z.number().positive() }
 const distinct = <T>(values: T[]) => new Set(values).size === values.length
@@ -75,6 +117,24 @@ const priority = z.number().int().min(0).max(3)
 const obj = z.strictObject
 export const CanvasSpace = id
 export type CanvasSpace = z.infer<typeof CanvasSpace>
+export const ProjectColor = z.enum([
+  "slate", "blue", "cyan", "teal", "emerald",
+  "amber", "orange", "rose", "violet", "pink",
+])
+export type ProjectColor = z.infer<typeof ProjectColor>
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+export const ProjectIcon = z.string().min(1).max(32).refine(
+  (value) => !/[\s\p{Cc}\p{Cs}]/u.test(value)
+    && /[^\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(value)
+    && [...graphemes.segment(value)].length === 1,
+  "请输入一个可见的项目图标",
+)
+export type ProjectIcon = z.infer<typeof ProjectIcon>
+const projectIdentity = {
+  icon: ProjectIcon.nullable(),
+  color: ProjectColor.nullable(),
+  defaultT3Engine: T3Engine.nullable(),
+}
 const projectFields = {
   name: title,
   kind: z.enum(["code", "workstream"]),
@@ -84,9 +144,10 @@ const projectFields = {
 }
 export const projectCreate = obj({
   ...projectFields,
+  ...obj(projectIdentity).partial().shape,
   kind: projectFields.kind.default("workstream"),
 })
-export const projectPatch = obj(projectFields).partial()
+export const projectPatch = obj({ ...projectFields, ...projectIdentity }).partial()
 export const boardMode = obj({ mode: z.enum(["global", "custom"]) })
 export const frameCreate = obj({
   projectId: id.nullable().default(null),
@@ -243,6 +304,7 @@ const common = { id, createdAt: z.string(), updatedAt: z.string() }
 export const Project = obj({
   ...common,
   ...projectFields,
+  ...projectIdentity,
   boardMode: boardMode.shape.mode,
   sortKey: z.number(),
   archivedAt: z.string().nullable(),
@@ -287,6 +349,7 @@ export const WorkNode = obj({
   stageRevision: Revision.nullable(),
   roundNo: z.number().nullable(),
   streamId: id.nullable(),
+  attention: TaskAttention.nullable(),
   t3DeepLink: z.string().nullish(),
   t3Status: z.string().nullish(),
   t3Summary: z.string().nullish(),
@@ -409,9 +472,18 @@ export const Canvas = obj({
   progress: z.record(id, RequirementProgress),
 })
 export type Canvas = z.infer<typeof Canvas>
+export const BoardTask = WorkNode.extend({
+  nodeKind: z.literal("task"),
+  stage: Stage,
+  streamId: id,
+  stageRevision: Revision,
+  attention: TaskAttention,
+})
+export type BoardTask = z.infer<typeof BoardTask>
 export const Board = obj({
   columns: z.array(Column),
-  tasks: z.array(WorkNode),
+  tasks: z.array(BoardTask),
+  stalledThresholdDays: z.number().int().positive(),
   lineage: z.record(id, TaskLineage),
 })
 export type Board = z.infer<typeof Board>

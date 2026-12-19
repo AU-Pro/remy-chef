@@ -1,15 +1,14 @@
 import { CARD } from "@/lib/geometry"
 import { createContext, useContext } from "react"
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react"
+import { useStore } from "@xyflow/react"
 import { cn } from "cn"
-import { kindNames, stageNames, stages, type WorkNode } from "@remy/shared"
-import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card"
-import { Progress } from "@/components/ui/progress"
+import { stageNames, type WorkNode } from "@remy/shared"
+import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/reui/badge"
-import { KindTile, StageBadge, summary } from "@/components/node-meta"
-import { taskStyle } from "@/features/board/board-colors"
+import { summary } from "@/components/node-meta"
 import { CardActions } from "@/features/inspector/card-actions"
-import { TaskFlame } from "./canvas-effects"
+import { SignalRow } from "@/components/signal-row"
 import { useWorkbench } from "@/app/workbench-state"
 
 export { CARD }
@@ -45,40 +44,49 @@ export type TileData = {
 }
 export type TileNode = Node<TileData, "tile">
 
+function canvasMeta(n: WorkNode, progress?: TileData["progress"]) {
+  const text = summary(n.bodyMd)
+  if (n.nodeKind === "idea" || n.nodeKind === "proposal")
+    return text || (n.status === "snoozed" ? "已冻结" : n.downstreamStage ? "下游 " + stageNames[n.downstreamStage] : "待推进")
+  if (n.nodeKind === "requirement")
+    return `${progress?.completed ?? 0}/${progress?.total ?? 0} 子 Task`
+  if (n.nodeKind === "task")
+    return [n.stage ? stageNames[n.stage] : null, n.roundNo && n.roundNo > 1 ? `第 ${n.roundNo} 轮` : null]
+      .filter(Boolean)
+      .join(" · ")
+  return text
+}
+
 export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) {
   const { n, progress } = data
   const actions = useContext(CanvasActionsContext)
-  const { highlight } = useWorkbench()
+  const { highlight, projects } = useWorkbench()
+  const lod = useStore((state) => state.transform[2] < 0.6)
   const lit = highlight?.id === n.id
-  const text = summary(n.bodyMd)
-  const task = n.nodeKind === "task"
-  const secondaryAction = cn(
-    "inline-flex transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:duration-100",
-    !selected && actions.editingId !== n.id && [
-      "[@media(hover:hover)_and_(pointer:fine)_and_(not_(any-pointer:coarse))]:opacity-0",
-      "[.flow-tile:is(:hover,:focus-within)_&]:opacity-100 [:focus-visible>.flow-tile_&]:opacity-100",
-    ],
-  )
+  const project = projects.find((item) => item.id === n.projectId)
   return (
     <>
       <Handle type="target" position={Position.Left} />
-      <div className={cn("flow-tile", actions.plopping.has(n.id) && "plop")} data-kind={n.nodeKind} data-frozen={n.status === "snoozed" || undefined}
-        style={task ? taskStyle(n.cardColor) : undefined}
+      <div
+        className={cn("flow-tile", actions.plopping.has(n.id) && "plop")}
+        data-kind={n.nodeKind}
+        data-frozen={n.status === "snoozed" || undefined}
+        style={{ width: CARD.width, minHeight: CARD.height }}
         onAnimationEnd={(event) => {
           if (event.target === event.currentTarget && event.animationName === "node-plop") actions.finishPlop(n.id)
-        }}>
+        }}
+      >
         <Card
           size="sm"
           data-selected={selected || undefined}
           data-editing={actions.editingId === n.id || undefined}
           className={cn(
             "flow-face relative",
-            task && "task-surface",
+            n.nodeKind === "task" && "task-surface",
             n.status === "merged" && "opacity-80",
           )}
           style={{ width: CARD.width }}
         >
-          <span aria-hidden="true" className={task ? "task-stripe" : "type-bar"} />
           {lit && (
             <span
               key={highlight.seq}
@@ -86,58 +94,31 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
               className="remy-highlight pointer-events-none absolute inset-0 z-10 rounded-[inherit] ring-2 ring-brand ring-inset"
             />
           )}
-          <CardHeader className="gap-2">
-            <div className="flex items-center gap-2">
-              <span className="type-icon size-7" aria-hidden="true">
-                {data.executing ? <TaskFlame /> : <KindTile kind={n.nodeKind} />}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {kindNames[n.nodeKind]}
-              </span>
-              <div className={cn("ml-auto flex shrink-0 items-center gap-1", task && "dark:[--primary:var(--board-tone-primary-title)]")}>
-                <StatusBadge n={n} />
-                {task ? (
-                  <>
-                    <StageBadge stage={n.stage} />
-                    {n.stage && (
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {stages.indexOf(n.stage) + 1}/{stages.length}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className={secondaryAction}>
-                    <CardActions node={n} edit={actions.edit} disabled={dragging} />
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className={task ? "task-title line-clamp-2 wrap-anywhere" : "line-clamp-2 text-sm leading-snug font-medium"}>
-              {n.title}
-            </div>
-          </CardHeader>
-          {text && (
-            <CardContent className="line-clamp-2 text-xs text-muted-foreground">
-              {text}
-            </CardContent>
-          )}
-          {n.nodeKind === "requirement" && (
-            <CardFooter className="flex-col items-stretch gap-2">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Progress
-                  value={Math.round((progress?.ratio ?? 0) * 100)}
-                  aria-label="子 Task 完成度"
-                  className="flex-1 gap-0 [&_[data-slot=progress-indicator]]:bg-brand"
+          <SignalRow
+            node={n}
+            project={project}
+            lod={lod}
+            titleLines={1}
+            meta={<span className="block min-h-4 truncate">{canvasMeta(n, progress)}</span>}
+            trailing={<StatusBadge n={n} />}
+            actions={
+              <span className={cn(
+                "absolute right-1 bottom-2 inline-flex bg-card transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:duration-100",
+                !selected && actions.editingId !== n.id && [
+                  "[@media(hover:hover)_and_(pointer:fine)_and_(not_(any-pointer:coarse))]:opacity-0",
+                  "[.flow-tile:is(:hover,:focus-within)_&]:opacity-100 [:focus-visible>.flow-tile_&]:opacity-100",
+                ],
+              )}>
+                <CardActions
+                  node={n}
+                  edit={actions.edit}
+                  kitchen={n.nodeKind === "task" ? actions.kitchen : undefined}
+                  compact
+                  disabled={dragging}
                 />
-                <span className="tabular-nums">
-                  {progress?.completed ?? 0}/{progress?.total ?? 0} 子 Task
-                </span>
-              </div>
-            </CardFooter>
-          )}
-          {task && (
-            <CardActions node={n} edit={actions.edit} kitchen={actions.kitchen} disabled={dragging} />
-          )}
+              </span>
+            }
+          />
         </Card>
       </div>
       <Handle type="source" position={Position.Right} />

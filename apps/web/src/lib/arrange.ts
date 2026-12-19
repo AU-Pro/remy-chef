@@ -1,4 +1,4 @@
-import type { Canvas, Edge, Frame, LayoutPatch, WorkNode } from "@remy/shared"
+import { CARD_ROW_HEIGHT, type Canvas, type Edge, type Frame, type LayoutPatch, type WorkNode } from "@remy/shared"
 import { CARD } from "./geometry"
 
 type Group = { frame: Frame | null; nodes: WorkNode[]; edges: Edge[] }
@@ -146,8 +146,9 @@ export function arrangeCanvas(canvas: Canvas, heights: ReadonlyMap<string, numbe
           frameId: frame?.id ?? null,
           expectedLayoutRevision: node.layoutRevision,
         })
-        const h = heights.get(node.id) ?? 0
-        nextY[col] += (Number.isFinite(h) && h > 0 ? h : CARD.height) + padding
+        const measured = heights.get(node.id) ?? 0
+        const cardHeight = Number.isFinite(measured) && measured > 0 ? measured : CARD.height
+        nextY[col] += cardHeight + (CARD_ROW_HEIGHT - CARD.height)
         width = Math.max(width, left + CARD.width + padding)
         height = Math.max(height, nextY[col])
       }

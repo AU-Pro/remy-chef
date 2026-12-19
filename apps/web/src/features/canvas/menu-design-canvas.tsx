@@ -25,6 +25,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import {
   kindNames,
+  mergePosition,
   type Canvas,
   type Edge,
   type LayoutPatch,
@@ -167,6 +168,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
     const effect = { id: ++burstId.current, kind, x: point.x - rect.x, y: point.y - rect.y }
     setBursts((old) => [...old, effect])
   }
+  const tiles = items.filter((item): item is TileNode => item.type === "tile")
   const selected = data.nodes.filter((n) => selection.has(n.id))
   const selectedFrames = data.frames.filter((f) => selection.has(f.id))
   const onlyFrame = !selected.length && selectedFrames.length === 1 ? selectedFrames[0] : null
@@ -376,7 +378,14 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
     const duration = reduced || transfer ? 0 : 300
     if (f.mergePreview) {
       const bounds = flow.getNodesBounds(ids)
-      const preview = { ...bounds, width: bounds.width + CARD.width + 32, height: bounds.height + 80 }
+      // Selection and dispatch both follow canvas order, even for a reordered suggestion.
+      const sources = data.nodes.filter((node) => ids.includes(node.id))
+      const target = mergePosition(sources, data.nodes)
+      const preview = {
+        ...bounds,
+        width: target.x + CARD.width - bounds.x,
+        height: Math.max(bounds.height, target.y + CARD.height - bounds.y),
+      }
       const viewport = getViewportForBounds(preview, width, height, 0.15, 1, {
         top: px(wb.headerHeight), bottom: px(narrow ? 176 : 136),
         left: px(side.left + 24), right: px(side.right + 24),
@@ -441,10 +450,10 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
     })
     while (
       data.nodes.some(
-        (n) => Math.abs(n.x - point.x) < CARD.width && Math.abs(n.y - point.y) < 130,
+        (n) => Math.abs(n.x - point.x) < CARD.width && Math.abs(n.y - point.y) < CARD.height,
       )
     )
-      point.y += 150
+      point.y += CARD.height + 24
     return point
   }
 
@@ -772,6 +781,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           }}
           panOnScroll
           zoomOnPinch
+          zoomActivationKeyCode={["Meta", "Control"]}
           zoomOnDoubleClick={false}
           panOnDrag={hand ? [0, 1, 2] : [1, 2]}
           selectionOnDrag={!hand}
@@ -789,7 +799,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
               paneWidth={width} insets={coveredInsets(wb, narrow, width, false)} onCrowded={onCrowded} />
           )}
           {canMerge(selected) && (
-            <MergePreview sources={items.filter((item): item is TileNode => item.type === "tile" && !!item.selected)} />
+            <MergePreview sources={tiles.filter((item) => item.selected)} nodes={tiles} />
           )}
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
           {wb.miniMap && (

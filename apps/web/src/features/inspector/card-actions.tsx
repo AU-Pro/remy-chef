@@ -31,7 +31,7 @@ function TaskMenu({ node, disabled }: { node: WorkNode; disabled?: boolean }) {
               ref={trigger}
               type="button"
               variant="ghost"
-              size="icon-sm"
+              size="icon-xs"
               aria-label={"更多任务操作 · " + node.title}
               title="更多操作"
               disabled={disabled}
@@ -57,7 +57,7 @@ function TaskMenu({ node, disabled }: { node: WorkNode; disabled?: boolean }) {
       </DropdownMenu>
       <Popover open={picking} onOpenChange={setPicking}>
         <PopoverContent anchor={trigger} finalFocus={trigger} align="end" className="nokey w-fit">
-          <PopoverTitle className="sr-only">设置卡片背景色 · {node.title}</PopoverTitle>
+          <PopoverTitle className="sr-only">设置卡片标记色 · {node.title}</PopoverTitle>
           <CardColorPicker n={node} />
         </PopoverContent>
       </Popover>
@@ -74,10 +74,10 @@ export function CardActions({ node, edit, kitchen, compact, disabled }: {
 }) {
   const { locateOnCanvas } = useWorkbench()
   const editButton = (
-    <Button
-      type="button"
-      variant={node.nodeKind === "task" ? "ghost" : "outline"}
-      size={compact ? "icon-sm" : "sm"}
+        <Button
+          type="button"
+          variant={node.nodeKind === "task" ? "ghost" : "outline"}
+          size={compact ? "icon-xs" : "sm"}
       className="nodrag nopan nokey grow"
       aria-label="编辑"
       title={compact ? "编辑任务" : undefined}
@@ -121,7 +121,7 @@ export function CardActions({ node, edit, kitchen, compact, disabled }: {
         <Button
           type="button"
           variant="ghost"
-          size={compact ? "icon-sm" : "sm"}
+          size={compact ? "icon-xs" : "sm"}
           className="grow"
           disabled={disabled}
           title={destination}
@@ -134,7 +134,7 @@ export function CardActions({ node, edit, kitchen, compact, disabled }: {
         <Separator orientation="vertical" />
         {editButton}
         <div className="flex grow bg-primary">
-          <TaskLaunch taskId={node.id} title={node.title} cardSize="sm" disabled={disabled} />
+          <TaskLaunch taskId={node.id} title={node.title} cardSize={compact ? "xs" : "sm"} disabled={disabled} />
         </div>
         <TaskMenu node={node} disabled={disabled} />
       </div>

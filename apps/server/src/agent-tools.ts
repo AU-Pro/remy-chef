@@ -19,7 +19,7 @@ export function agentError(error: unknown) {
     return { code: "invalid_input", message: "请检查参数", details: error.issues }
   return {
     code: "operation_failed",
-    message: error instanceof Error ? error.message : "Remy 操作失败",
+    message: "Remy 操作失败",
   }
 }
 

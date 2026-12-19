@@ -74,6 +74,8 @@ function useWorkbenchValue(projects: Project[]) {
     history.replaceState(null, "", "/" + view + query)
   }, [linkedProject, view, boardFilter, space, projects])
   const [boardFocus, setBoardFocus] = useState<string | null>(null)
+  const [projectDialog, setProjectDialog] = useState<{ project?: Project } | null>(null)
+  const [boardLocate, setBoardLocate] = useState<Highlight | null>(null)
   const [inspect, setInspect] = useState<NodeLink | null>(null)
   const inspectRef = useRef<NodeLink | null>(null)
   const opener = useRef<HTMLElement | null>(null)
@@ -181,8 +183,6 @@ function useWorkbenchValue(projects: Project[]) {
 
   const switchSpace = (id: string) => {
     choose(id)
-    setBoardFilter(id)
-    setBoardFocus(null)
     localStorage.setItem("remy.space", id)
     if (id !== space) {
       setArrivals([])
@@ -233,16 +233,22 @@ function useWorkbenchValue(projects: Project[]) {
     focusCanvas({ ids: group.nodeIds, select: true, mergePreview: true }, destination)
   }
 
+  const locateBoardTask = (id: string) => {
+    const target = { id, seq: next() }
+    setHighlight(target)
+    setBoardLocate(target)
+  }
+
   const openInKitchen = (target: {
     taskId?: string
     requirementId?: string | null
     projectId: string | null
   }) => {
     const pid = target.projectId ?? "none"
-    if (boardFilter !== "all" && boardFilter !== pid) setBoardFilter(pid)
+    if (boardFilter !== "all" && boardFilter !== pid) setBoardFilter("all")
     setBoardFocus(target.requirementId ?? null)
     setView("board", target.taskId)
-    if (target.taskId) setHighlight({ id: target.taskId, seq: next() })
+    if (target.taskId) locateBoardTask(target.taskId)
   }
 
   const toggleScratchpad = (open?: boolean) =>
@@ -298,6 +304,12 @@ function useWorkbenchValue(projects: Project[]) {
     boardTrack,
     boardFocus,
     setBoardFocus,
+    boardLocate,
+    setBoardLocate,
+    locateBoardTask,
+    projectDialog,
+    openProjectDialog: (project?: Project) => setProjectDialog({ project }),
+    closeProjectDialog: () => setProjectDialog(null),
     inspect,
     openInspector, closeInspector,
     focus,

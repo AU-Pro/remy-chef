@@ -1,0 +1,67 @@
+/* Row headers stick horizontally in their own row, outside the card lanes. */
+.board-scroll[data-board-scroll] {
+  --board-stick-left: 24px;
+  scroll-padding-left: var(--board-stick-left);
+  scroll-padding-top: var(--board-stick-top, 0px);
+}
+
+[data-board-density] {
+  --board-col-w: 280px;
+  --board-col-gap: 12px;
+  --board-card-gap: 8px;
+  --board-title-lines: 1;
+}
+
+[data-board-density="compact"] {
+  --board-col-w: 232px;
+  --board-col-gap: 8px;
+  --board-card-gap: 4px;
+  --board-title-lines: 1;
+}
+
+[data-board-density="standard"] {
+  --board-col-w: 280px;
+  --board-col-gap: 12px;
+  --board-card-gap: 8px;
+  --board-title-lines: 1;
+}
+
+[data-board-density="expanded"] {
+  --board-col-w: 320px;
+  --board-col-gap: 16px;
+  --board-card-gap: 8px;
+  --board-title-lines: 2;
+}
+
+[data-board-density] .board-col {
+  width: var(--board-col-w);
+}
+
+[data-board-density] .board-matrix-row,
+[data-board-density] .board-header-row {
+  display: flex;
+  width: max-content;
+  gap: var(--board-col-gap);
+}
+
+[data-board-density] .lane {
+  gap: var(--board-card-gap);
+}
+
+[data-board-density] button.task-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-board-density] .task-title {
+  -webkit-line-clamp: var(--board-title-lines);
+}
+
+[data-board-density="compact"] .signal-meta,
+[data-board-density="compact"] .lineage-chip {
+  display: none;
+}
+
+[data-board-density="expanded"] .task-title {
+  white-space: normal;
+}
