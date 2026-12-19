@@ -1,4 +1,5 @@
 import { QueryClient, useQuery } from "@tanstack/react-query"
+import type { Project } from "@remy/shared"
 import { useEffect, useRef } from "react"
 import { toast } from "sonner"
 import { currentScope, historySession, receiveHistory, trackWrite, type HistoryState } from "./history"
@@ -65,16 +66,38 @@ export const refreshWorkbench = () => client.invalidateQueries({
   predicate: ({ queryKey }) =>
     /^\/(board|canvas|cryo|nodes|pipeline|projects|tasks)\b/.test(String(queryKey[0])),
 })
+export async function refreshProjectLists() {
+  await client.invalidateQueries({ queryKey: ["/projects"] })
+  // Every global board filter shares the same lane counts. Skip queries for
+  // removed projects while their views close.
+  const projects = client.getQueryData<Project[]>(["/projects"]) ?? []
+  const filters = new Set(["all", "none", ...projects.map((p) => p.id)])
+  return client.invalidateQueries({
+    predicate: ({ queryKey }) => {
+      const path = String(queryKey[0])
+      if (path.startsWith("/board?")) {
+        const params = new URLSearchParams(path.slice("/board?".length))
+        return params.get("track") === "global" && !params.has("requirementId") && filters.has(params.get("filter")!)
+      }
+      return path === "/projects/archived" || path === "/cryo" ||
+        path.startsWith("/drafts?") || path === "/pipeline?space=all"
+    },
+  })
+}
 export function useLiveUpdates() {
   const previous = useRef<string | undefined>(undefined)
+  const archived = useRef<string | undefined>(undefined)
   const { data } = useQuery({
     queryKey: ["/changes"],
-    queryFn: () => api<{ external: number; threads: string | null; cryo: string | null }>("/changes"),
+    queryFn: () => api<{ external: number; threads: string | null; cryo: string | null; archived_projects: string }>("/changes"),
     refetchInterval: 3000,
   })
   useEffect(() => {
     if (!data) return
-    const stamp = JSON.stringify(data)
+    const { archived_projects, ...updates } = data
+    if (archived.current !== undefined && archived.current !== archived_projects) void refreshProjectLists()
+    archived.current = archived_projects
+    const stamp = JSON.stringify(updates)
     if (previous.current && previous.current !== stamp) void refreshWorkbench()
     previous.current = stamp
   }, [data])

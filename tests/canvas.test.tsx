@@ -34,7 +34,7 @@ describe("5 · 画布布局、正文并发与 Markdown", () => {
   })
   it("左右面板实际宽度遵守单开和双开上限", () => {
     assert.deepEqual(panelWidths(800, true), { left: 382, right: 382, cap: 382 })
-    assert.deepEqual(panelWidths(768, false), { left: 540, right: 440, cap: 744 })
+    assert.deepEqual(panelWidths(768, false), { left: 540, right: 560, cap: 744 })
     assert.equal(panelWidths(1440, false).left, 667.2)
     assert.equal(panelWidths(2000, false).left, 760)
     assert.equal(panelWidths(510, false).left, 486)
@@ -42,7 +42,9 @@ describe("5 · 画布布局、正文并发与 Markdown", () => {
   it("卡旁详情保留 Dock 和画布宽度，抽屉按真实表面避让", () => {
     const wb = { dock: { side: "right", collapsed: true }, scratchpad: { open: false } } as Workbench
     assert.equal(coveredInsets(wb, false, 1440, false).right, 88)
-    assert.equal(coveredInsets(wb, false, 1440, true).right, 464)
+    assert.equal(coveredInsets(wb, false, 1440, true).right, 584)
+    wb.inspectorWidth = 700
+    assert.equal(coveredInsets(wb, false, 1440, true).right, 724)
   })
   it("重叠命中、框和成员共同拖动、缩放保留世界坐标、混合冲突整批回滚", async (t) => {
     const { req, make, db } = setup(t)
@@ -145,11 +147,16 @@ describe("5 · 画布布局、正文并发与 Markdown", () => {
     release()
     await pending
     assert.deepEqual(sent, [1, 2])
+    assert.equal(drafts.read(n).value.bodyMd, "第二稿")
+    assert.equal(drafts.read(n).revision, 3)
+    const saved = (await req("GET", "/nodes/" + n.id)).node
+    drafts.receive(saved)
+    assert.equal(drafts.read(n).revision, 1)
     await req("PATCH", "/nodes/" + n.id, {
       bodyMd: "另一位编辑",
       expectedBodyRevision: 3,
     })
-    drafts.edit(n, { bodyMd: "本地草稿" })
+    drafts.edit(saved, { bodyMd: "本地草稿" })
     expect = 409
     await drafts.flush(n.id)
     assert.equal(drafts.entries.get(n.id)?.conflict, true)

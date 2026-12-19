@@ -9,7 +9,7 @@ import { setup, snapshot, temp } from "./support"
 describe("2 · 迁移、索引、参数绑定与事务", () => {
   it("STRICT、CHECK、部分唯一索引与先派发后绑定", async (t) => {
     const { db, make, req } = setup(t)
-    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 5)
+    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 7)
     for (const table of db
       .prepare("PRAGMA table_list")
       .all()
@@ -99,11 +99,11 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     assert.deepEqual(snapshot(b), s)
     b.close()
   })
-  for (const version of [0, 1, 2, 3, 4]) it(`真实 v${version} 文件升级到 v5，可重复打开`, (t) => {
+  for (const version of [0, 1, 2, 3, 4, 5, 6]) it(`真实 v${version} 文件升级到 v7，可重复打开`, (t) => {
     const dir = temp(), path = join(dir, "old.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
     const old = new DatabaseSync(path)
-    for (const migration of ["001", "002", "003", "004"].slice(0, version))
+    for (const migration of ["001", "002", "003", "004", "005", "006"].slice(0, version))
       old.exec(readFileSync(new URL(`../apps/server/src/db/${migration}.sql`, import.meta.url), "utf8"))
     if (version) old.exec(`
       INSERT INTO projects(id,name,kind) VALUES('p','旧项目','code');
@@ -113,11 +113,44 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
       INSERT INTO task_work_streams(id,task_node_id,kind,title,position,required,stage)
         VALUES('s','task','main','主线',0,1,'clarify');
       INSERT INTO t3_thread_links(id,stream_id,t3_thread_id,is_stage_writer) VALUES('l','s','legacy',1);`)
+    if (version === 5) old.exec(`
+      INSERT INTO nodes(id,node_kind,title,x,y) VALUES('other','proposal','提案',500,0);
+      INSERT INTO node_edges(id,source_node_id,target_node_id,relation,is_visual_only)
+        VALUES('ref','old','other','reference',1),('split','old','other','split',0);
+    `)
+    if (version === 4) old.exec(`
+      UPDATE t3_thread_links SET dispatch_project='/old',dispatch_code='old-code',dispatch_base_ref='main'
+    `)
+    if (version === 6) old.exec(`
+      UPDATE projects SET description='保留描述';
+      UPDATE t3_thread_links SET dispatch_worktree=0,dispatch_directory='/existing';
+    `)
     old.close()
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path)
-      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 5)
+      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 7)
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+      if (version === 6) {
+        assert.equal(db.prepare("SELECT description FROM projects").get()!.description, "保留描述")
+        const link = db.prepare("SELECT * FROM t3_thread_links").get()!
+        assert.equal(link.dispatch_worktree, 0)
+        assert.equal(link.dispatch_directory, "/existing")
+      }
+      if (version === 5) {
+        const edges = db.prepare("SELECT source_side,target_side FROM node_edges").all()
+        assert.deepEqual(edges.map((e) => [e.source_side, e.target_side]), [["right", "left"], ["right", "left"]])
+        assert.throws(() => db.exec("UPDATE node_edges SET target_side='center'"), /CHECK/)
+        assert.throws(() => db.exec("UPDATE node_edges SET source_side=NULL"), /NOT NULL/)
+      }
+      if (version === 4) {
+        assert.equal(db.prepare("SELECT description FROM projects").get()!.description, null)
+        const link = db.prepare("SELECT * FROM t3_thread_links").get()!
+        assert.equal(link.dispatch_directory, "/old")
+        assert.equal(link.dispatch_base_ref, "main")
+        assert.equal(link.dispatch_worktree, 1)
+        assert.equal(link.dispatch_branch, null)
+        assert.throws(() => db.exec("UPDATE t3_thread_links SET dispatch_worktree=2"), /CHECK/)
+      }
       if (version) {
         assert.deepEqual(Object.values(db.prepare("SELECT icon,color,default_t3_engine_json FROM projects").get()!), [null, null, null])
         assert.equal(db.prepare("SELECT dispatch_engine_json FROM t3_thread_links").get()!.dispatch_engine_json, null)
@@ -134,7 +167,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
       db.close()
     }
   })
-  it("005 最后一列冲突时连同 004 及项目字段整体回滚", (t) => {
+  it("007 最后一列冲突时连同 004 至 006 及项目字段整体回滚", (t) => {
     const dir = temp(), path = join(dir, "rollback.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
     const before = new DatabaseSync(path)
@@ -173,7 +206,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     const after = new DatabaseSync(path)
     assert.equal(after.prepare("PRAGMA user_version").get()!.user_version, 0)
     assert.deepEqual(Object.keys(snapshot(after)), ["md_drafts"])
-    after.exec("PRAGMA user_version=6")
+    after.exec("PRAGMA user_version=8")
     after.close()
     assert.throws(() => openDatabase(path), /不支持此数据库版本/)
   })

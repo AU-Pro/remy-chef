@@ -142,6 +142,321 @@ describe("工作台撤销与重做", () => {
     return { ...api, page, readNode, checkPosition }
   }
 
+  it("设计台混选多张卡片和引用，焦点在页面时 Delete 一步删除、撤销及重做", async (t) => {
+    const { page, req } = await workbench(t)
+    const project = await req("POST", "/projects", { name: "混选" }, 201)
+    const create = async (title: string, x: number, y: number) => req("POST", "/nodes", {
+      nodeKind: "note", title, projectId: project.id, x, y,
+    }, 201)
+    const a = await create("甲", 150, 170), b = await create("乙", 760, 170)
+    const c = await create("丙", 150, 480), d = await create("丁", 760, 480)
+    const ref = await req("POST", "/edges", { sourceNodeId: c.id, targetNodeId: d.id }, 201)
+    const first = page.getByTestId("rf__node-" + a.id)
+    const second = page.getByTestId("rf__node-" + b.id)
+    const edge = page.getByTestId("rf__edge-" + ref.id)
+    await page.goto("/canvas?project=" + project.id)
+    await edge.focus()
+    await page.keyboard.press("Enter")
+    await first.click({ modifiers: ["Shift"] })
+    await second.click({ modifiers: ["Shift"] })
+    await page.getByText("已选 2 张卡片").waitFor()
+    await edge.locator(".kitchen-edge-flow").waitFor({ state: "attached" })
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    assert.equal(await page.evaluate(() => document.activeElement === document.body), true)
+    const [saved] = await Promise.all([
+      page.waitForResponse("**/api/canvas/delete"),
+      page.keyboard.press("Delete"),
+    ])
+    const session = historySession(saved, project.id)
+    const body = saved.request().postDataJSON()
+    assert.deepEqual(new Set(body.nodeIds), new Set([a.id, b.id]))
+    assert.deepEqual(body.edgeIds, [ref.id])
+    const check = async (state: "attached" | "detached") => {
+      for (const item of [first, second, edge]) await item.waitFor({ state })
+      for (const item of [c, d]) await page.getByTestId("rf__node-" + item.id).waitFor()
+      assert.equal(await page.getByRole("alertdialog").count(), 0)
+    }
+    await check("detached")
+    await replay(page, "Control+z", project.id, session)
+    await check("attached")
+    await replay(page, "Control+Shift+z", project.id, session)
+    await check("detached")
+    await checkMenu(page, true, false)
+  })
+
+  it("框选擦过背景框只批删卡片，主动 Shift 混选才会一起删框", async (t) => {
+    const { page, req, readNode } = await workbench(t)
+    const frame = await req("POST", "/frames", { title: "保留分组", x: 350, y: 230, width: 830, height: 455 }, 201)
+    const proposal = await req("POST", "/nodes", { nodeKind: "proposal", title: "提案", x: 440, y: 320 }, 201)
+    const child = await req("POST", "/evolution/quick-task", { sourceId: proposal.id, title: "子任务" }, 201)
+    await req("PATCH", "/canvas/layout", {
+      space: "none", frames: [], nodes: [proposal, child].map((n, i) => ({
+        id: n.id, frameId: frame.id, expectedLayoutRevision: n.layoutRevision, x: 440 + i * 360, y: 320,
+      })),
+    })
+    await page.goto("/canvas")
+    const box = page.getByTestId("rf__node-" + frame.id)
+    const first = page.getByTestId("rf__node-" + proposal.id)
+    const second = page.getByTestId("rf__node-" + child.id)
+    const tray = page.locator(".selection-tray")
+    for (const count of [1, 2]) {
+      const a = (await first.boundingBox())!
+      const end = (await (count === 1 ? first : second).boundingBox())!
+      await page.mouse.move(a.x - 16, a.y - 16)
+      await page.mouse.down()
+      await page.mouse.move(end.x + 50, end.y + 24, { steps: 10 })
+      await page.mouse.up()
+      await tray.getByText("已选 " + count + " 张卡片", { exact: true }).waitFor()
+      const [saved] = await Promise.all([
+        page.waitForResponse("**/api/canvas/delete"),
+        page.keyboard.press("Backspace"),
+      ])
+      const removed = await saved.json()
+      assert.deepEqual(removed.frameIds, [])
+      assert.deepEqual(removed.edgeIds, [])
+      assert.deepEqual(removed.nodeIds.sort(), [proposal.id, child.id].slice(0, count).sort())
+      await first.waitFor({ state: "detached" })
+      assert.ok(await box.isVisible())
+      if (count === 1) assert.equal((await readNode(child.id)).canvasFrameId, frame.id)
+      await replay(page, "Meta+z", "none", historySession(saved, "none"))
+      await first.waitFor()
+      await second.waitFor()
+    }
+    await box.locator(".frame-handle").click()
+    await first.click({ modifiers: ["Shift"] })
+    await tray.getByText("已选 1 张卡片、1 个框").waitFor()
+    const [removed] = await Promise.all([
+      page.waitForResponse("**/api/canvas/delete"),
+      page.keyboard.press("Delete"),
+    ])
+    assert.deepEqual(await removed.json(), { nodeIds: [proposal.id], frameIds: [frame.id], edgeIds: [] })
+    assert.equal((await readNode(child.id)).canvasFrameId, null)
+  })
+
+  it("Delete 和 Backspace 可删演进线、矩形框、引用和卡片，编辑、浮层及拖动时受保护", async (t) => {
+    const { page, req } = await workbench(t)
+    const parent = await req("POST", "/nodes", { nodeKind: "requirement", title: "需求", x: 180, y: 160 }, 201)
+    const task = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
+    const note = await req("POST", "/nodes", { nodeKind: "note", title: "便签", x: 180, y: 520 }, 201)
+    const ref = await req("POST", "/edges", { sourceNodeId: note.id, targetNodeId: task.id }, 201)
+    const frame = await req("POST", "/frames", { title: "空框", x: 950, y: 160, width: 240, height: 180 }, 201)
+    const canvas: Canvas = await req("GET", "/canvas?space=none")
+    const edge = page.getByTestId("rf__edge-" + ref.id)
+    const evolution = page.getByTestId("rf__edge-" + canvas.edges.find((e) => e.relation === "derive")!.id)
+    const card = page.getByTestId("rf__node-" + note.id)
+    const writes: string[] = []
+    page.on("request", (request) => {
+      if (request.url().endsWith("/api/canvas/delete")) writes.push(request.postData()!)
+    })
+    await page.goto("/canvas")
+    const boxNode = page.getByTestId("rf__node-" + frame.id)
+    await card.click()
+    await card.press("Shift+Delete")
+    await card.dispatchEvent("keydown", { key: "Delete", isComposing: true })
+    await page.locator(".selection-tray").getByRole("button", { name: "归档", exact: true }).click()
+    const dialog = page.getByRole("alertdialog")
+    await dialog.waitFor()
+    await page.keyboard.press("Delete")
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "hidden" })
+    await card.dblclick()
+    const title = page.locator(".canvas-inspector").getByRole("textbox", { name: "标题", exact: true })
+    await title.press("End")
+    await title.press("Backspace")
+    assert.equal(await title.inputValue(), "便")
+    await page.getByLabel("关闭详情").click()
+    const box = (await card.boundingBox())!
+    await page.mouse.move(box.x + 40, box.y + 28)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 76, box.y + 28, { steps: 4 })
+    await page.locator('[data-fx-enabled][data-dragging="true"]').waitFor()
+    await page.keyboard.press("Delete")
+    const layout = page.waitForResponse("**/api/canvas/layout")
+    await page.mouse.up()
+    await layout
+    assert.deepEqual(writes, [])
+    const remove = async (item: Locator, key = "Backspace") => {
+      const [saved] = await Promise.all([
+        page.waitForResponse("**/api/canvas/delete"),
+        page.keyboard.press(key),
+      ])
+      assert.equal(await page.getByRole("alertdialog").count(), 0)
+      await item.waitFor({ state: "detached" })
+      await replay(page, "Meta+z", "none", historySession(saved, "none"))
+      await item.waitFor({ state: "attached" })
+    }
+    await boxNode.locator(".frame-handle").click()
+    await remove(boxNode, "Delete")
+    await evolution.focus()
+    await page.keyboard.press("Enter")
+    await evolution.locator(".kitchen-edge-flow").waitFor({ state: "attached" })
+    await remove(evolution)
+    await edge.focus()
+    await page.keyboard.press("Enter")
+    await edge.locator(".kitchen-edge-flow").waitFor({ state: "attached" })
+    await remove(edge)
+    await card.click()
+    await remove(card)
+    await evolution.waitFor({ state: "attached" })
+    await page.getByTestId("rf__node-" + frame.id).waitFor()
+    assert.equal(writes.length, 4)
+  })
+
+  it("卡片四边都可拖出和接收引用，刷新后线段仍落在原连接点", async (t) => {
+    const { page, req } = await workbench(t)
+    const create = (title: string, x: number, y: number) =>
+      req("POST", "/nodes", { nodeKind: "note", title, x, y }, 201)
+    const start = await create("中心", 500, 340)
+    const targets = [
+      ["left", "right", await create("左", 40, 340)],
+      ["right", "left", await create("右", 960, 340)],
+      ["top", "bottom", await create("上", 500, 80)],
+      ["bottom", "top", await create("下", 500, 600)],
+    ] as const
+    await page.goto("/canvas")
+    const handle = (id: string, side: string) =>
+      page.getByTestId("rf__node-" + id).locator(`.react-flow__handle.source[data-handleid="${side}"]`)
+    const position = async (id: string, side: string) => {
+      const bounds = (await handle(id, side).boundingBox())!
+      return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+    }
+    for (const [sourceSide, targetSide, target] of targets) {
+      const from = await position(start.id, sourceSide)
+      const to = await position(target.id, targetSide)
+      await page.mouse.move(from.x, from.y)
+      await page.mouse.down()
+      await page.mouse.move(to.x, to.y, { steps: 10 })
+      const [saved] = await Promise.all([page.waitForResponse("**/api/edges"), page.mouse.up()])
+      assert.equal(saved.status(), 201)
+      assert.deepEqual(saved.request().postDataJSON(), {
+        sourceNodeId: start.id, targetNodeId: target.id, sourceSide, targetSide,
+      })
+      await page.getByTestId("rf__edge-" + (await saved.json()).id).waitFor({ state: "attached" })
+    }
+    await page.reload()
+    const canvas: Canvas = await req("GET", "/canvas?space=none")
+    assert.equal(canvas.edges.length, 4)
+    for (const [sourceSide, targetSide, target] of targets) {
+      const edge = canvas.edges.find((item) => item.targetNodeId === target.id)!
+      assert.deepEqual([edge.sourceSide, edge.targetSide], [sourceSide, targetSide])
+      const path = page.getByTestId("rf__edge-" + edge.id).locator(".react-flow__edge-path")
+      const endpoints = await path.evaluate((el: SVGPathElement) =>
+        [0, el.getTotalLength()].map((distance) => {
+          const point = el.getPointAtLength(distance).matrixTransform(el.getScreenCTM()!)
+          return { x: point.x, y: point.y }
+        }))
+      const expected = [await position(start.id, sourceSide), await position(target.id, targetSide)]
+      endpoints.forEach(({ x, y }, index) =>
+        assert.ok(Math.hypot(x - expected[index].x, y - expected[index].y) < 6, sourceSide + " → " + targetSide))
+    }
+  })
+
+  it("工具栏和详情属性逐级转换原卡，保存正文和目标版本后使用新版本，回退不再请求旧主线", async (t) => {
+    const { page, make, readNode } = await workbench(t)
+    const card = await make("proposal", "待确认")
+    const tile = page.getByTestId("rf__node-" + card.id)
+    const tray = page.locator(".selection-tray")
+    const panel = page.locator(".inspector-frame")
+    const properties = page.locator(".detail-subpanel")
+    const errors: string[] = []
+    page.on("response", (res) => {
+      if (res.status() >= 400 && res.url().includes("/api/")) errors.push(res.url())
+    })
+    const change = async (area: Locator, name: string, kind: string) => {
+      const [response] = await Promise.all([
+        page.waitForResponse("**/api/nodes/" + card.id + "/convert"),
+        area.getByRole("button", { name, exact: true }).click(),
+      ])
+      assert.equal(response.status(), 200)
+      assert.equal(response.headers()["x-remy-history"], undefined)
+      await tile.locator(`[data-kind="${kind}"]`).waitFor()
+      return response.request().postDataJSON()
+    }
+    await page.goto("/canvas")
+    await tile.click()
+    await change(tray, "转为需求", "requirement")
+    await tile.dblclick()
+    await panel.getByLabel("Markdown 正文").fill("刚输入的验收标准")
+    await panel.getByRole("button", { name: "属性" }).click()
+    await properties.getByLabel("目标版本").fill("v6")
+    const input = await change(properties, "转为 Task", "task")
+    assert.deepEqual(input, { fromKind: "requirement", toKind: "task", space: "none", expectedBodyRevision: 2 })
+    await panel.getByRole("button", { name: "执行阶段" }).waitFor()
+    const task = await readNode(card.id)
+    assert.deepEqual([task.bodyMd, task.targetVersion, task.stage], ["刚输入的验收标准", "v6", "clarify"])
+    assert.equal(await panel.getByLabel("Markdown 正文").inputValue(), task.bodyMd)
+    await panel.getByRole("button", { name: "属性" }).click()
+    await change(properties, "转为需求", "requirement")
+    await panel.getByRole("button", { name: "来源与子 Task" }).waitFor()
+    await change(tray, "转为提案", "proposal")
+    await panel.getByText("提案", { exact: true }).waitFor()
+    assert.deepEqual(errors, [])
+    await page.reload()
+    await tile.locator('[data-kind="proposal"]').waitFor()
+    assert.equal((await readNode(card.id)).bodyMd, task.bodyMd)
+  })
+
+  it("看板抽屉将 Task 转回需求后移出泳道，再转为 Task 恢复原主线", async (t) => {
+    const { page, make, readNode } = await workbench(t)
+    const task = await make("task", "独立工作")
+    const tile = page.locator(`[data-slot=kanban-item][data-value="${task.id}"]`)
+    const drawer = page.getByRole("complementary")
+    const properties = page.locator(".detail-subpanel")
+    const failures: string[] = []
+    page.on("response", (res) => {
+      if (res.status() >= 400 && res.url().includes("/api/")) failures.push(res.url())
+    })
+    await page.goto("/board")
+    await tile.getByRole("button", { name: task.title, exact: true }).click()
+    await drawer.getByRole("button", { name: "属性" }).click()
+    await properties.getByRole("button", { name: "转为需求" }).click()
+    await tile.waitFor({ state: "detached" })
+    await drawer.getByRole("button", { name: "来源与子 Task" }).waitFor()
+    assert.equal((await readNode(task.id)).streamId, null)
+    await drawer.getByRole("button", { name: "属性" }).click()
+    await properties.getByRole("button", { name: "转为 Task" }).click()
+    await tile.locator('[data-stage="clarify"]').waitFor()
+    await drawer.getByRole("button", { name: "执行阶段" }).waitFor()
+    assert.equal((await readNode(task.id)).streamId, task.streamId)
+    assert.deepEqual(failures, [])
+  })
+
+  it("目标版本写入失败或正文冲突时保留草稿，转换请求不会发出", async (t) => {
+    const { page, make, req, readNode } = await workbench(t)
+    const card = await make("requirement", "有编辑的需求")
+    const path = "/nodes/" + card.id
+    const requests: string[] = []
+    page.on("request", (request) => {
+      if (request.url().endsWith(path + "/convert")) requests.push(request.url())
+    })
+    await page.goto("/canvas")
+    await page.getByTestId("rf__node-" + card.id).dblclick()
+    const panel = page.locator(".inspector-frame")
+    const properties = page.locator(".detail-subpanel")
+    const failVersion = "**/api" + path
+    await page.route(failVersion, (route) => route.request().method() === "PATCH"
+      ? route.fulfill({ status: 503, json: { error: { code: "busy", message: "版本保存失败" } } })
+      : route.continue())
+    await panel.getByRole("button", { name: "属性" }).click()
+    await properties.getByLabel("目标版本").fill("v7")
+    const convert = properties.getByRole("button", { name: "转为 Task" })
+    await convert.click()
+    await page.getByText("版本保存失败").first().waitFor()
+    assert.equal(await properties.getByLabel("目标版本").inputValue(), "v7")
+    await page.unroute(failVersion)
+    await page.keyboard.press("Escape")
+    await properties.waitFor({ state: "hidden" })
+    await panel.getByLabel("Markdown 正文").fill("本地草稿")
+    await req("PATCH", path, { bodyMd: "另一端的正文", expectedBodyRevision: 1 })
+    await page.locator(".selection-tray").getByRole("button", { name: "转为 Task" }).click()
+    await panel.getByText("另一处已更新正文").waitFor()
+    await page.getByText("请先处理正文冲突，再转换卡片类型").waitFor()
+    assert.equal(await panel.getByLabel("Markdown 正文").inputValue(), "本地草稿")
+    assert.deepEqual(requests, [])
+    const saved = await readNode(card.id)
+    assert.deepEqual([saved.nodeKind, saved.bodyMd], ["requirement", "另一端的正文"])
+  })
+
   it("立即撤销先保存待提交的微调，连续撤销重做后新操作清空重做，同一项目跨视图共享历史", async (t) => {
     const { page, req, checkPosition: checkNodePosition } = await workbench(t)
     const project = await req("POST", "/projects", { name: "微调测试" }, 201)
@@ -394,10 +709,11 @@ describe("工作台撤销与重做", () => {
       assert.ok(box)
       return [box.x + box.width / 2, box.y + box.height / 2] as const
     }
-    await checkTask("global_inbox", "clarify")
+    const source = task.globalBoardColumnId!
+    await checkTask(source, task.stage!)
     const handle = { name: "拖动" + task.title, exact: true }
     const target = column("global_plan")
-    await page.mouse.move(...(await center(column("global_inbox").getByRole("button", handle))))
+    await page.mouse.move(...(await center(column(source).getByRole("button", handle))))
     await page.mouse.down()
     await page.mouse.move(...(await center(target.locator(".lane"))), { steps: 12 })
     await target.getByRole("button", handle).waitFor()
@@ -406,16 +722,20 @@ describe("工作台撤销与重做", () => {
     const session = historySession(await moved, scope)
     await checkTask("global_plan", "plan")
     await replay(page, "Meta+z", scope, session)
-    await checkTask("global_inbox", "clarify")
+    await checkTask(source, task.stage!)
     await replay(page, "Shift+Meta+z", scope, session)
     await checkTask("global_plan", "plan")
   }
 
-  it("全部项目看板拖动换列，撤销和重做同时恢复列和任务阶段", async (t) => {
+  it("全部项目看板从执行中拖回方案中，撤销和重做同时恢复列和任务阶段", async (t) => {
     const app = await workbench(t)
     const task = await app.make("task", "准备复盘提纲")
+    const coding = await app.req("POST", "/board/moves", {
+      view: { track: "global", filter: "all" }, taskId: task.id,
+      fromColumnId: task.globalBoardColumnId, toColumnId: "global_build", expectedStageRevision: task.stageRevision,
+    })
     await app.page.goto("/board")
-    await checkBoardMove(app, task, "all")
+    await checkBoardMove(app, coding, "all")
   })
 
   it("项目看板与冷藏室并排时，拖动、菜单和键盘按各自范围回放", async (t) => {

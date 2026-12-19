@@ -1,12 +1,9 @@
 import type { Project } from "@remy/shared"
 import { act, write } from "@/lib/api"
 import { usePrompt } from "@/components/common"
-import { useWorkbench } from "@/app/workbench-state"
 
 export function useProjectActions() {
   const ask = usePrompt()
-  const wb = useWorkbench()
-  const editProject = (existing?: Project) => wb.openProjectDialog(existing)
   const toggleBoardMode = (p: Project) =>
     act(async () => {
       const custom = p.boardMode === "custom"
@@ -24,5 +21,5 @@ export function useProjectActions() {
         mode: custom ? "global" : "custom",
       })
     })
-  return { editProject, toggleBoardMode }
+  return { toggleBoardMode }
 }

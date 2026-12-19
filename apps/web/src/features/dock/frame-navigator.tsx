@@ -11,7 +11,7 @@ import { cn } from "cn"
 import type { Board, WorkNode } from "@remy/shared"
 import { useResource } from "@/lib/api"
 import { Skeleton } from "@/components/ui/skeleton"
-import { boardPath, useWorkbench } from "@/app/workbench-state"
+import { boardPath, useWorkbench, type Locatable } from "@/app/workbench-state"
 
 function Row({
   current,
@@ -164,8 +164,8 @@ export function RequirementFocusList({ dismiss }: { dismiss?: () => void }) {
     enabled: wb.view === "board",
   })
   const requirements = q.data ? requirementOptions(q.data) : []
-  const focus = (id: string | null) => {
-    wb.setBoardFocus(id)
+  const focus = (requirement: Locatable | null) => {
+    wb.setBoardFocus(requirement)
     dismiss?.()
   }
   return (
@@ -189,7 +189,7 @@ export function RequirementFocusList({ dismiss }: { dismiss?: () => void }) {
               icon={<kindIcons.requirement />}
               label={r.title}
               meta={r.count}
-              onClick={() => focus(r.id)}
+              onClick={() => focus(r)}
             />
           ))}
         </ScrollArea>
@@ -201,12 +201,12 @@ export function RequirementFocusList({ dismiss }: { dismiss?: () => void }) {
 export function requirementOptions(board: Board) {
   const map = new Map<
     string,
-    { id: string; title: string; count: number }
+    Locatable & { title: string; count: number }
   >()
   for (const t of board.tasks) {
     const r = board.lineage[t.id]?.requirement
     if (!r) continue
-    const entry = map.get(r.id) ?? { id: r.id, title: r.title, count: 0 }
+    const entry = map.get(r.id) ?? { id: r.id, projectId: t.projectId, title: r.title, count: 0 }
     entry.count++
     map.set(r.id, entry)
   }

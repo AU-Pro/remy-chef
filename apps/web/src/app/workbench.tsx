@@ -20,12 +20,13 @@ import { PipelineHeader } from "@/features/header/pipeline-header"
 import { FloatingDock } from "@/features/dock/floating-dock"
 import { useDraftSync } from "@/features/scratchpad/use-scratchpad"
 import { PreferencesDialog } from "@/features/settings/preferences-dialog"
-import { ProjectDialog } from "@/components/project-dialog"
+import { ProjectDialog } from "@/features/dock/project-dialog"
 import { workViewMotion } from "./motion"
 import "./task-transfer.css"
 import { useHotkeys } from "./use-hotkeys"
 import {
   InlineDetailRail,
+  PANEL,
   WorkbenchContext,
   WorkbenchProvider,
   type Workbench as WorkbenchState,
@@ -166,7 +167,7 @@ function WorkbenchShell() {
   const availableWidth = width - covered.left - covered.right
   const crowded = !narrow && availableWidth < 360
   // Reserve the external rail's width beside the board, including its gap from the drawer.
-  const railWidth = 44
+  const railWidth = PANEL.inspector.rail
   const inlineRail = narrow || availableWidth < railWidth
   const boardRail = wb.view === "board" && inspectorOpen && !inlineRail ? railWidth : 0
   const insetR = (covered.right === 24 ? 16 : covered.right + boardRail) + "px"
@@ -183,7 +184,7 @@ function WorkbenchShell() {
         "--panel-top": crowded ? "var(--header-h)" : "12px",
         "--panel-max-width": widths.cap + "px",
         "--notebook-width": widths.left + "px",
-        "--inspector-width": narrow ? "min(440px, calc(100vw - 24px))" : widths.right + "px",
+        "--inspector-width": widths.right + "px",
       } as CSSProperties}
     >
       <Suspense
@@ -226,6 +227,7 @@ function WorkbenchShell() {
                 key={wb.inspect.id}
                 id={wb.inspect.id}
                 task={wb.inspect.nodeKind === "task"}
+                maxWidth={narrow ? undefined : widths.cap}
                 open={wb.openInspector}
                 close={() => wb.closeInspector(wb.inspect!.id)}
                 brand={
@@ -245,7 +247,7 @@ function WorkbenchShell() {
         {convertUsed && <ConvertDialog />}
       </Suspense>
       <PreferencesDialog />
-      <ProjectDialog />
+      {wb.projectDialog && <ProjectDialog project={wb.projectDialog.project} onClosed={wb.closeProjectDialog} />}
     </main>
   )
 }

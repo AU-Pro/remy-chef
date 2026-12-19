@@ -1,4 +1,6 @@
-import { databaseFiles, localAuthority } from "../local"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { privateFiles, localAuthority } from "../local"
 import { Hono, type Context as Http } from "hono"
 import { readFileSync, realpathSync, statSync } from "node:fs"
 import { join, relative, resolve, isAbsolute, sep } from "node:path"
@@ -24,12 +26,15 @@ import {
   missing,
   Problem,
   projects,
+  projectSummaries,
   recordEdge,
 } from "../domain/model"
 import {
   archive,
   complete,
+  convertNode,
   createNode,
+  deleteSelection,
   derive,
   detail,
   duplicate,
@@ -44,6 +49,7 @@ import {
   deleteFrame,
   layout,
   saveProject,
+  setProjectArchived,
   updateFrame,
 } from "../domain/layout"
 import {
@@ -59,6 +65,7 @@ import { pipeline } from "../domain/pipeline"
 import { getSettings, updateSettings } from "../domain/settings"
 import { transition } from "../domain/stages"
 import { createHistory, type Operation } from "../domain/history"
+import { readMedia, uploadMedia } from "../domain/media"
 import { registerCryo } from "./cryo"
 import { registerT3 } from "./t3"
 
@@ -98,7 +105,7 @@ const allowedOrigins = new Set([
 export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   const app = new Hono<{ Bindings: { incoming?: { url?: string } } }>(),
     c = context(db),
-    privateFiles = databaseFiles(db.location())
+    privatePaths = privateFiles(db.location())
   app.use("*", async (h, next) => {
     const host = h.req.header("host") ?? ""
     if (!localAuthority(host))
@@ -198,11 +205,24 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   // background jobs use this connection, so include their own update stamps.
   const changes = db.prepare(`
     SELECT data_version AS external,
+      (SELECT json_group_array(id ORDER BY id) FROM projects WHERE archived_at IS NOT NULL) AS archived_projects,
       (SELECT max(updated_at) FROM t3_thread_links) AS threads,
       (SELECT updated_at FROM app_settings WHERE key='cryoLastScan') AS cryo
     FROM pragma_data_version
   `)
   app.get("/api/changes", (h) => h.json(changes.get()))
+  app.post("/api/media", async (h) => h.json(await uploadMedia(db, h.req.raw), 201))
+  app.get("/api/media/:id", (h) => {
+    const id = h.req.param("id")
+    if (h.req.path !== "/api/media/" + id || new URL(h.req.url).search) return missing("图片不存在")
+    const file = readMedia(db, id)
+    if (!file) return missing("图片不存在")
+    return h.body(file.bytes, 200, {
+      "Content-Type": file.mime,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, max-age=31536000, immutable",
+    })
+  })
   registerCryo(app, db)
   registerT3(app, db)
   app.get("/api/drafts", (h) =>
@@ -222,7 +242,29 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   app.get("/api/pipeline", (h) =>
     h.json(pipeline(db, S.CanvasSpace.parse(h.req.query("space") ?? "all"))),
   )
+  app.post("/api/projects/pick-directory", async (h) => {
+    await body(h, empty, true)
+    if (process.platform !== "darwin") return invalid("系统选目录仅支持 macOS，请手填绝对路径")
+    const script = `try
+      return POSIX path of (choose folder with prompt "选择项目目录")
+    on error number -128
+      return ""
+    end try`
+    try {
+      const { stdout } = await promisify(execFile)("/usr/bin/osascript", ["-e", script])
+      const path = stdout.replace(/\n$/, "")
+      return h.json({ directory: path === "/" ? path : path.replace(/\/$/, "") || null })
+    } catch {
+      return invalid("无法打开系统目录选择器，请重试或手填绝对路径")
+    }
+  })
   app.get("/api/projects", (h) => h.json(projects(db)))
+  app.get("/api/projects/archived", (h) => h.json(projectSummaries(db)))
+  app.get("/api/projects/:id/impact", (h) =>
+    h.json(projectSummaries(db, h.req.param("id"))[0] ?? missing("项目不存在或已删除")),
+  )
+  write("delete", "/projects/:id", empty, (_, id) => setProjectArchived(c, id, true), { optional: true })
+  write("post", "/projects/:id/restore", empty, (_, id) => setProjectArchived(c, id, false), { optional: true })
   write("post", "/projects", S.projectCreate, (v) => saveProject(c, v), { created: true })
   write("patch", "/projects/:id", S.projectPatch, (v, id) =>
     saveProject(c, v, id),
@@ -243,10 +285,12 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
     { optional: true, history: "删除矩形框" },
   )
   write("patch", "/canvas/layout", S.LayoutPatch, (v) => layout(c, v), { history: "调整布局" })
+  write("post", "/canvas/delete", S.CanvasDelete, (v) => deleteSelection(c, v), { history: "删除画布所选内容" })
   write("post", "/nodes", S.nodeCreate, (v) => createNode(c, v), {
     created: true, history: (v) => ({ label: "新建" + (v.nodeKind === "task" ? " Task" : S.kindNames[v.nodeKind]) }),
   })
   app.get("/api/nodes/:id", (h) => h.json(detail(db, h.req.param("id"))))
+  write("post", "/nodes/:id/convert", S.nodeConvert, (v, id) => convertNode(c, id, v))
   write("patch", "/nodes/:id", S.nodePatch, (v, id) => updateNode(c, id, v), {
     history: (v) => v.title === undefined && v.bodyMd === undefined && v.targetVersion === undefined
       ? { label: "调整任务" } : undefined,
@@ -276,7 +320,7 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
     "post",
     "/edges",
     S.visualEdge,
-    (v) => recordEdge(c, v.sourceNodeId, v.targetNodeId, "reference"),
+    (v) => recordEdge(c, v.sourceNodeId, v.targetNodeId, "reference", v.sourceSide, v.targetSide),
     { created: true, history: "添加引用" },
   )
   write(
@@ -354,8 +398,8 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
         isAbsolute(rel) ||
         rel.split(sep).some((part) => part.startsWith(".")) ||
         /\.sqlite(?:$|[-.])/.test(rel) ||
-        privateFiles.has(file) ||
-        privateFiles.has(join(root, "apps/web/public", rel)) ||
+        privatePaths.has(resolve(base, name)) ||
+        privatePaths.has(join(root, "apps/web/public", rel)) ||
         !statSync(file).isFile()
       )
         return missing()

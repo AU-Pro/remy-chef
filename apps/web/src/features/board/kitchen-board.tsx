@@ -29,6 +29,7 @@ import { Blank, Failure, usePrompt } from "@/components/common"
 import { useChildTask } from "@/components/use-child-task"
 import { reveal } from "@/app/motion"
 import { boardPath, useWorkbench, type Track } from "@/app/workbench-state"
+import { requirementOptions } from "@/features/dock/frame-navigator"
 import { BoardToolbar } from "./board-toolbar"
 import { BoardLane } from "./board-lane"
 import { boardColors, colorLabels } from "./board-colors"
@@ -186,18 +187,12 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
     })
 
   const focusId = mini ? null : wb.boardFocus
-  const focusTitle =
-    focusId &&
-    (q.data &&
-      Object.values(q.data.lineage).find((l) => l.requirement?.id === focusId)
-        ?.requirement?.title)
-  const focusCount = q.data
-    ? q.data.tasks.filter((t) => q.data.lineage[t.id]?.requirement?.id === focusId)
-        .length
-    : 0
-  const focusProject =
-    q.data?.tasks.find((t) => q.data.lineage[t.id]?.requirement?.id === focusId)
-      ?.projectId ?? null
+  const focus = focusId && q.data ? requirementOptions(q.data).find((r) => r.id === focusId) : undefined
+  const { setBoardFocus } = wb
+  useEffect(() => {
+    // Wait for fresh lineage after a canvas edit or conversion.
+    if (focusId && q.isSuccess && !q.isFetching && !focus) setBoardFocus(null)
+  }, [focusId, q.isSuccess, q.isFetching, focus, setBoardFocus])
   const alert = reveal(reduced, { y: -4 })
 
   const body = q.error ? (
@@ -261,10 +256,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
       canEdit={canEdit}
       createTask={() => void createTask()}
       addColumn={() => void edit()}
-      focusId={focusId}
-      focusTitle={focusTitle}
-      focusCount={focusCount}
-      focusProject={focusProject}
+      focus={focus}
       alert={alert}
       body={body}
       matrix={matrix}
@@ -277,10 +269,7 @@ function BoardChrome({
   canEdit,
   createTask,
   addColumn,
-  focusId,
-  focusTitle,
-  focusCount,
-  focusProject,
+  focus,
   alert,
   body,
   matrix,
@@ -289,15 +278,13 @@ function BoardChrome({
   canEdit: boolean
   createTask: () => void
   addColumn: () => void
-  focusId: string | null
-  focusTitle: string | null | undefined | false
-  focusCount: number
-  focusProject: string | null
+  focus?: ReturnType<typeof requirementOptions>[number]
   alert: ReturnType<typeof reveal>
   body: ReactNode
   matrix: boolean
 }) {
   const wb = useWorkbench()
+  const focusId = focus?.id ?? null
   const scrollRef = useRef<HTMLDivElement>(null)
   const [quick, setQuick] = useState<QuickFilter[]>([])
   const clearFilters = () => {
@@ -324,6 +311,7 @@ function BoardChrome({
   }, [data, focusId, quick, wb.boardLocate])
   const { density, setDensity } = useBoardDensity({
     enabled: true,
+    zoom: wb.boardZoom / 100,
     dragging,
     scrollRef,
     onBeforeChange: () => wb.transfer.cancel(),
@@ -367,15 +355,15 @@ function BoardChrome({
             onClear={clearFilters}
           />
           <AnimatePresence initial={false}>
-            {focusId && (
+            {focus && (
               <motion.div key="focus" {...alert}>
                 <Alert variant="info">
                   <kindIcons.requirement />
                   <AlertTitle className="text-foreground">
-                    正在聚焦：{focusTitle ?? "所选需求"}
+                    正在聚焦：{focus.title}
                     <span className="text-muted-foreground tabular-nums">
                       {" "}
-                      · {focusCount} 个子 Task
+                      · {focus.count} 个子 Task
                     </span>
                   </AlertTitle>
                   <AlertAction className="flex gap-1">
@@ -384,7 +372,7 @@ function BoardChrome({
                       size="xs"
                       variant="outline"
                       onClick={() =>
-                        wb.locateOnCanvas({ id: focusId, projectId: focusProject })
+                        wb.locateOnCanvas(focus)
                       }
                     >
                       回菜品设计台
@@ -406,6 +394,11 @@ function BoardChrome({
         <div
           ref={scrollRef}
           data-board-scroll
+          onClick={({ target, currentTarget }) => {
+            if (!(target instanceof Element) || !currentTarget.contains(target)) return
+            if (target.closest("[data-slot=kanban-item], button, a, [data-dragging=true]")) return
+            wb.setBoardFocus(null)
+          }}
           data-board-density={density}
           className="board-scroll @container mr-(--inset-r) ml-(--inset-l) flex min-h-0 flex-1 flex-col overflow-auto overscroll-x-contain"
         >
@@ -510,14 +503,17 @@ function LaneBoard({
   })
   const focusRequirement = (id: string) => {
     if (mini) return
-    wb.setBoardFocus(id)
+    wb.setBoardFocus(requirementOptions(data).find((r) => r.id === id) ?? null)
     setHoverReq(null)
   }
+  const zoom = mini ? 1 : wb.boardZoom / 100
   const density = mini ? "standard" : filters.density
   return (
     <>
       <Kanban
         className={cn("pointer-events-none flex min-h-0 w-max flex-col", !mini && "flex-1")}
+        style={{ zoom }}
+        {...commit.dragEvents}
         value={groups}
         onValueChange={setGroups}
         onValueCommit={commit.commit}
@@ -598,18 +594,22 @@ function LaneBoard({
             if (!column) return null
             if (variant === "column") {
               const cards = groups[column.id] ?? []
-              return <BoardLane preview previewScrollTop={drag?.scrollTop} column={column} count={cards.length} mini={mini}
-                density={density} canEdit={canEdit} edit={edit} remove={remove} add={add}>
-                {cards.map((id) => {
-                  const task = tasksById.get(id)
-                  return task && <TaskCard key={id} preview mini={mini} n={task} column={column} density={density}
-                    lineage={data.lineage[id]} isDragging highlight={null} />
-                })}
-              </BoardLane>
+              return (
+                <div className="h-full" style={{ zoom }} data-board-density={density}>
+                  <BoardLane preview previewScrollTop={drag?.scrollTop} column={column} count={cards.length} mini={mini}
+                    density={density} canEdit={canEdit} edit={edit} remove={remove} add={add}>
+                    {cards.map((id) => {
+                      const task = tasksById.get(id)
+                      return task && <TaskCard key={id} preview mini={mini} n={task} column={column} density={density}
+                        lineage={data.lineage[id]} isDragging highlight={null} />
+                    })}
+                  </BoardLane>
+                </div>
+              )
             }
             const task = tasksById.get(String(value))
             return task && (
-              <Frame spacing={density === "compact" ? "xs" : "sm"} data-board-density={density} className="w-(--board-col-w)">
+              <Frame style={{ zoom }} spacing={density === "compact" ? "xs" : "sm"} data-board-density={density} className="w-(--board-col-w)">
                 <TaskCard preview mini={mini} n={task} column={column} density={density} lineage={data.lineage[task.id]} isDragging highlight={null} />
               </Frame>
             )
@@ -653,6 +653,7 @@ function MatrixBoard({
   setHoverReq: (id: string | null) => void
 }) {
   const wb = useWorkbench()
+  const zoom = wb.boardZoom / 100
   const launch = useTaskLaunch()
   const filters = useContext(BoardFilterContext)
   // Keep the drag layout stable. ProjectRow still passes live data to useBoardCommit.
@@ -714,7 +715,7 @@ function MatrixBoard({
   }, [boardLocate, setBoardLocate, transfer, collapsed, rowGroups, data.tasks])
 
   const focusRequirement = (id: string) => {
-    wb.setBoardFocus(id)
+    wb.setBoardFocus(requirementOptions(data).find((r) => r.id === id) ?? null)
     setHoverReq(null)
   }
 
@@ -753,7 +754,8 @@ function MatrixBoard({
     <div className="flex w-max min-w-full flex-col gap-3" inert={columnDrag === "saving"}>
       <div data-board-header className="sticky top-0 z-20 bg-surface pb-1">
         <Kanban
-          className="pointer-events-none flex w-max"
+          className="flex w-max"
+          style={{ zoom }}
           value={headerGroups}
           onValueChange={setHeaderGroups}
           onValueCommit={(next, meta) => {
@@ -787,7 +789,7 @@ function MatrixBoard({
             {({ value }) => {
               const column = data.columns.find((item) => item.id === value)
               return column && (
-                <div data-board-density={filters.density}>
+                <div style={{ zoom }} data-board-density={filters.density}>
                   <BoardColumnHeader preview column={column} count={0} canEdit={canEdit} edit={edit} remove={remove} />
                 </div>
               )
@@ -799,6 +801,7 @@ function MatrixBoard({
         <ProjectRow
           key={row.key}
           row={row}
+          zoom={zoom}
           data={data}
           view={view}
           quick={filters.quick}

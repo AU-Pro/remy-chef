@@ -7,6 +7,7 @@ import {
   allNodes,
   conflict,
   event,
+  inActiveProject,
   missing,
   node,
   nodeRef,
@@ -25,7 +26,7 @@ function readDrafts(db: DB, where: string, ...params: Value[]): S.MdDraft[] {
   const drafts = rows<DraftRow>(
     db,
     `SELECT d.*,p.name AS project_name FROM md_drafts d LEFT JOIN projects p ON p.id=d.project_id
-     WHERE ${where} ORDER BY d.pinned DESC,d.updated_at DESC,d.rowid DESC`,
+     WHERE p.archived_at IS NULL AND ${where} ORDER BY d.pinned DESC,d.updated_at DESC,d.rowid DESC`,
     ...params,
   ).map(({ convertedNodeIdsJson, pinned, ...row }) => ({
     row: { ...row, pinned: Boolean(pinned) },
@@ -113,7 +114,7 @@ export function updateDraft(
 }
 
 export function deleteDraft(c: Context, id: string) {
-  if (!run(c.db, "DELETE FROM md_drafts WHERE id=?", id).changes)
+  if (!run(c.db, `DELETE FROM md_drafts WHERE id=? AND ${inActiveProject("md_drafts")}`, id).changes)
     missing("草稿不存在")
   return { id }
 }

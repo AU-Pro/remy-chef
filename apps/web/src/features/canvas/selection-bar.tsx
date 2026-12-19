@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Frame, FramePanel } from "@/components/reui/frame"
 import { freezeAction } from "@/features/inspector/node-actions"
+import { NodeConversion } from "@/features/inspector/node-conversion"
 import { canMerge } from "./merge-preview"
 import { FrameInlineEditor } from "./frame-inline-editor"
 
@@ -62,6 +63,7 @@ export function SelectionBar({
       <FramePanel className="flex items-center gap-1">
         <span className="px-1.5 text-xs text-muted-foreground tabular-nums">
           {onlyFrame ? "矩形框" : nodes.length ? `已选 ${nodes.length} 张卡片` : `已选 ${frames.length} 个框`}
+          {nodes.length > 0 && frames.length > 0 && `、${frames.length} 个框`}
         </span>
         {onlyFrame && <>
           <Divider />
@@ -72,6 +74,7 @@ export function SelectionBar({
           <Button type="button" size="sm" variant="ghost" onClick={(e) => edit(one, e.currentTarget)}><PenLine />编辑</Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => focus(one.id)}><Focus />聚焦</Button>
           <Button type="button" size="sm" variant="ghost" onClick={() => duplicate(one)}><Copy />复制</Button>
+          {!frames.length && <NodeConversion node={one} />}
           {one.nodeKind === "task" && <>
             <Divider />
             <Button type="button" size="sm" variant="ghost" onClick={() => kitchen(one)}>去后厨看板<ArrowUpRight data-icon="inline-end" /></Button>

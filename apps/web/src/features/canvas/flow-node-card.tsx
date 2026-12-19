@@ -3,7 +3,7 @@ import { createContext, useContext } from "react"
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react"
 import { useStore } from "@xyflow/react"
 import { cn } from "cn"
-import { stageNames, type WorkNode } from "@remy/shared"
+import { stages, stageNames, type WorkNode } from "@remy/shared"
 import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/reui/badge"
 import { summary } from "@/components/node-meta"
@@ -51,7 +51,7 @@ function canvasMeta(n: WorkNode, progress?: TileData["progress"]) {
   if (n.nodeKind === "requirement")
     return `${progress?.completed ?? 0}/${progress?.total ?? 0} 子 Task`
   if (n.nodeKind === "task")
-    return [n.stage ? stageNames[n.stage] : null, n.roundNo && n.roundNo > 1 ? `第 ${n.roundNo} 轮` : null]
+    return [n.stage ? stageNames[n.stage] : null, n.stage ? `${stages.indexOf(n.stage) + 1}/${stages.length}` : null, n.roundNo && n.roundNo > 1 ? `第 ${n.roundNo} 轮` : null]
       .filter(Boolean)
       .join(" · ")
   return text
@@ -66,7 +66,9 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
   const project = projects.find((item) => item.id === n.projectId)
   return (
     <>
-      <Handle type="target" position={Position.Left} />
+      {[Position.Left, Position.Right, Position.Top, Position.Bottom].map((side) =>
+        <Handle key={side} type="source" id={side} position={side} />,
+      )}
       <div
         className={cn("flow-tile", actions.plopping.has(n.id) && "plop")}
         data-kind={n.nodeKind}
@@ -113,7 +115,6 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
                   node={n}
                   edit={actions.edit}
                   kitchen={n.nodeKind === "task" ? actions.kitchen : undefined}
-                  compact
                   disabled={dragging}
                 />
               </span>
@@ -121,7 +122,6 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
           />
         </Card>
       </div>
-      <Handle type="source" position={Position.Right} />
     </>
   )
 }

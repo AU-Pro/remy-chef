@@ -18,7 +18,6 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
 import { Badge } from "@/components/reui/badge"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
-import { useProjectActions } from "@/features/dock/use-project-actions"
 import { act, refresh, write } from "@/lib/api"
 import { TaskLaunch } from "./task-launch"
 import { ThreadContext } from "./thread-context"
@@ -135,8 +134,7 @@ function StreamRow({ task, stream, project, link, latest }: StreamProps & {
 
 export function TaskBatches({ task, execution }: { task: WorkNode; execution: TaskExecution }) {
   const ask = usePrompt()
-  const { projects } = useWorkbench()
-  const { editProject } = useProjectActions()
+  const { projects, openProjectDialog } = useWorkbench()
   const project = projects.find((item) => item.id === task.projectId)
   const configured = project?.localPath?.trim() || project?.t3ProjectId?.trim()
   const streams = execution.streams.filter((stream) => !stream.cancelledAt)
@@ -179,7 +177,7 @@ export function TaskBatches({ task, execution }: { task: WorkNode; execution: Ta
             {project ? (
               <>
                 请填写项目的本机目录或 T3 项目标识。
-                <Button type="button" size="sm" variant="outline" onClick={() => editProject(project)}>
+                <Button type="button" size="sm" variant="outline" onClick={() => openProjectDialog(project)}>
                   编辑项目
                 </Button>
               </>

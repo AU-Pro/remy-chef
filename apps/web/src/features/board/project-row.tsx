@@ -22,6 +22,7 @@ const priorityVariant = { P0: "destructive-light", P1: "warning-light", P2: "inf
 
 export function ProjectRow({
   row,
+  zoom,
   data,
   view,
   quick,
@@ -44,6 +45,7 @@ export function ProjectRow({
   hoverRequirement,
   onDragState,
 }: {
+  zoom: number
   row: Row
   data: Board
   view: BoardView
@@ -132,7 +134,8 @@ export function ProjectRow({
           派发下一个
         </Button>
         {row.project && (
-          <Button type="button" size="xs" variant="ghost" onClick={() => onEditProject(row.project!)}>
+          <Button type="button" size="xs" variant="ghost" aria-label={row.project.name + " · 项目设置"}
+            onClick={() => onEditProject(row.project!)}>
             项目设置
           </Button>
         )}
@@ -140,6 +143,8 @@ export function ProjectRow({
       {!collapsed && (
         <Kanban
           className="pointer-events-none flex w-max"
+          style={{ zoom }}
+          {...commit.dragEvents}
           value={groups}
           onValueChange={setGroups}
           onValueCommit={commit.commit}
@@ -206,7 +211,7 @@ export function ProjectRow({
               const task = tasksById.get(String(value))
               const column = columns.find((item) => (groups[item.id] ?? []).includes(String(value)))
               return task && (
-                <Frame variant="ghost" spacing="xs" data-board-density={density} className="w-(--board-col-w)">
+                <Frame style={{ zoom }} variant="ghost" spacing="xs" data-board-density={density} className="w-(--board-col-w)">
                   <TaskCard
                     preview
                     n={task}

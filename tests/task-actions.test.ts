@@ -72,7 +72,8 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       const edit = group.getByRole("button", { name: "编辑", exact: true })
       const send = group.getByRole("button", { name: launchName })
       const more = group.getByRole("button", { name: "更多任务操作 · " + task.title })
-      const navigate = group.getByRole("button", { name: view === "canvas" ? "去后厨看板" : "回菜品设计台定位" })
+      const destination = view === "canvas" ? "去后厨看板" : "回菜品设计台定位"
+      const navigate = group.getByRole("button", { name: destination })
       await page.mouse.move(1, 1)
       await send.waitFor()
       const checkOpacity = async (expected: "0" | "1") => {
@@ -85,11 +86,28 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       }
       await checkOpacity(touch ? "1" : "0")
       await card.hover()
+      if (view === "board") {
+        // A preview positioned from the short title can cover the grip or actions.
+        const preview = page.locator("[data-slot=hover-card-content]")
+        await preview.waitFor()
+        const area = (await card.boundingBox())!
+        const popup = (await preview.boundingBox())!
+        assert.ok(popup.x >= area.x + area.width || popup.x + popup.width <= area.x ||
+          popup.y >= area.y + area.height || popup.y + popup.height <= area.y, JSON.stringify({ area, popup }))
+      }
       await checkOpacity("1")
       await page.evaluate(() => document.fonts.ready)
       assert.equal(await edit.getAttribute("aria-label"), "编辑")
-      assert.equal(await send.innerText(), "T3")
-      assert.equal(await send.getAttribute("title"), "发送到 T3 推进")
+      assert.equal(await group.innerText(), "")
+      assert.deepEqual(await group.locator("button img.rh-art").evaluateAll((images) =>
+        images.map((el) => el.getAttribute("src"))), [
+        "/icons/ui/locate-24.png", "/cursors/pencil.png", "/icons/ui/send-t3-24.png", "/icons/ui/more-24.png",
+      ])
+      assert.ok(await group.locator("button img").evaluateAll(async (images: HTMLImageElement[]) => {
+        await Promise.all(images.map((img) => img.decode()))
+        return images.every((img) => !img.draggable && img.alt === "" && img.getAttribute("aria-hidden") === "true")
+      }))
+      assert.equal(await card.locator('[data-slot=button-group], [data-slot=separator]').count(), 0)
       assert.equal(await group.getByRole("button").count(), 4)
       assert.equal(await card.getByRole("button", { name: /设置卡片标记色/ }).count(), 0)
       const styles = await card.evaluate((el) => {
@@ -114,9 +132,18 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       await capture(card, view + "-" + viewport.width)
       await page.mouse.move(1, 1)
       await checkOpacity(touch ? "1" : "0")
+      const tooltip = (label: string) => page.locator("[data-slot=tooltip-content][data-open]").filter({ hasText: label })
+      if (!touch) {
+        for (const [button, label] of [[navigate, destination], [edit, "编辑"], [send, "发送到 T3"], [more, "更多操作"]] as const) {
+          await button.hover()
+          await tooltip(label).waitFor()
+        }
+        await page.mouse.move(0, 0)
+      }
       await edit.focus()
       await page.keyboard.press("Shift+Tab")
       await navigate.and(focus).waitFor()
+      await tooltip(destination).waitFor()
       await checkOpacity("1")
       if (touch) await more.tap()
       else await more.press("ArrowDown")
@@ -177,16 +204,20 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
 
       if (view === "board" && !touch) {
         const handle = card.getByRole("button", { name: "拖动" + task.title })
+        await dialog.waitFor({ state: "detached" })
         const box = (await handle.boundingBox())!
         const height = (await card.boundingBox())!.height
+        await page.mouse.move(1, 1)
+        await handle.focus()
         await handle.hover()
         await page.mouse.down()
-        await page.mouse.move(box.x + 32, box.y + 24, { steps: 4 })
+        await page.mouse.move(box.x - 40, box.y + box.height / 2, { steps: 4 })
         const preview = page.locator(".task-card[inert]")
         await preview.waitFor()
         assert.ok(await edit.isDisabled() && await send.isDisabled())
         assert.ok(await more.isDisabled() && await navigate.isDisabled())
         assert.equal(await card.locator("button.task-title").evaluate((el) => getComputedStyle(el).pointerEvents), "none")
+        assert.equal(await preview.locator(".task-actions button").count(), 4)
         assert.equal(await preview.locator(".task-actions button:enabled").count(), 0)
         assert.ok(Math.abs((await preview.boundingBox())!.height - height) <= 8)
         await page.keyboard.press("Escape")
@@ -195,6 +226,37 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
         assert.ok(await edit.isEnabled() && await send.isEnabled())
         await navigate.click()
         await page.getByTestId("rf__node-" + task.id).waitFor()
+      } else if (view === "board") {
+        const projectFilter = page.getByRole("combobox", { name: "项目筛选" })
+        await page.getByRole("button", { name: "清除项目筛选" }).tap()
+        await projectFilter.and(focus).waitFor()
+        assert.equal(await projectFilter.innerText(), "全部项目")
+        assert.equal(await page.getByRole("listbox").count(), 0)
+
+        const title = card.locator("button.task-title")
+        await title.tap()
+        await inspector.getByRole("button", { name: "关闭详情" }).tap()
+        await inspector.waitFor({ state: "hidden" })
+        const box = (await title.boundingBox())!
+        const x = box.x + box.width / 2
+        const y = box.y + box.height / 2
+        const session = await page.context().newCDPSession(page)
+        const touchAt = (type: "touchStart" | "touchMove" | "touchEnd", dx = 0) =>
+          session.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: x + dx, y }] })
+        const preview = page.locator(".task-card[inert]")
+        await touchAt("touchStart")
+        await preview.waitFor()
+        await touchAt("touchMove", -40)
+        await page.keyboard.press("Escape")
+        await touchAt("touchEnd")
+        await preview.waitFor({ state: "detached" })
+        await touchAt("touchStart")
+        // Verify the swipe itself, before Chromium applies momentum on release.
+        for (let dx = -18; dx >= -126; dx -= 18) await touchAt("touchMove", dx)
+        await page.waitForFunction(() => document.querySelector("[data-board-scroll]")!.scrollLeft > 0)
+        await touchAt("touchEnd")
+        assert.equal(await preview.count(), 0)
+        assert.equal(await inspector.count(), 0)
       }
     }
     assert.deepEqual(writes, [])

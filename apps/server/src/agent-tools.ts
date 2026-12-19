@@ -8,6 +8,7 @@ import {
 import {
   createColumn, move, removeColumn, reorder, updateColumn,
 } from "./domain/board"
+import { resolveMedia } from "./domain/media"
 import { detail, processDetail } from "./domain/nodes"
 import { listCryoNodes, recordReminder, suggestMerge } from "./domain/cryo"
 import { listSyncGaps, reportStage, taskExecution } from "./domain/t3"
@@ -84,12 +85,15 @@ export const agentTools = [
        ORDER BY n.last_progress_at DESC, n.id`,
       Number(projectId === undefined), projectId ?? null, nodeKind ?? null, nodeKind ?? null,
     ).map(({ bodyMd, ...summary }) => summary)),
-  tool("remy_get_node", "nodes show", "读取正文、上下游来源、Task 流转与各批次的回报版本。",
+  tool("remy_get_node", "nodes show", "读取正文、本机图片路径、上下游来源、Task 流转与各批次的回报版本。",
     z.strictObject({ nodeId: S.id }), "read", ({ db }, { nodeId }) => {
       const d = detail(db, nodeId)
-      if (d.node.nodeKind !== "task") return d
+      const urls = new Set(S.extractMediaImages(d.node.bodyMd).map(({ url }) => url))
+      const media = Array.from(urls, (url) => ({ url, path: resolveMedia(db, url) }))
+      if (d.node.nodeKind !== "task") return { ...d, media }
       return {
         ...d,
+        media,
         process: processDetail(db, nodeId),
         ...taskExecution(db, nodeId),
       }

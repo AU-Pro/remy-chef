@@ -1,4 +1,5 @@
 import {
+  stageNames,
   stages,
   type ExecutionStream,
   type Stage,
@@ -7,11 +8,13 @@ import {
   type WorkNode,
 } from "@remy/shared"
 import { now, rows, run, type DB } from "../db"
-import { conflict, event, missing, node, stale, type Context } from "./model"
+import { conflict, event, inActiveProject, missing, node, stale, type Context } from "./model"
 import { mapStage } from "./placement"
 
+// A move back is inferred by the board and isn't a public stage command.
+export type TransitionAction = StageCommand["action"] | "moveBack"
 type Transition = {
-  action: StageCommand["action"]
+  action: TransitionAction
   target: Stage
   history: string
 }
@@ -33,12 +36,14 @@ export function getStream(db: DB, id: string) {
   return (
     rows<ExecutionStream>(
       db,
-      "SELECT * FROM task_work_streams WHERE id=? AND cancelled_at IS NULL",
+      `SELECT s.* FROM task_work_streams s JOIN nodes n ON n.id=s.task_node_id
+       WHERE s.id=? AND s.cancelled_at IS NULL AND ${inActiveProject("n")}`,
       id,
     )[0] ?? missing("执行线不存在")
   )
 }
 
+type ReportSource = { report: StageReport; reportDigest?: string }
 type HistoryTarget = Pick<WorkNode, "id" | "streamId" | "stage" | "stageRevision" | "roundNo">
 
 export function writeHistory(
@@ -47,8 +52,9 @@ export function writeHistory(
   from: Stage | null,
   action: string,
   summary: string | null,
-  report?: StageReport,
+  source?: ReportSource,
 ) {
+  const report = source?.report
   const link = c.db
     .prepare(
       "SELECT id FROM t3_thread_links WHERE stream_id=? AND is_stage_writer=1 AND detached_at IS NULL",
@@ -58,7 +64,7 @@ export function writeHistory(
     c,
     "stage." + action,
     task.id,
-    { from, to: task.stage, roundNo: task.roundNo, summary, report },
+    { from, to: task.stage, roundNo: task.roundNo, summary, ...source },
     task.streamId,
     link ? String(link.id) : null,
   )
@@ -77,7 +83,7 @@ export function writeHistory(
     report?.evidence === undefined ? null : JSON.stringify(report.evidence),
     eventId,
   )
-  // An entered event can also describe a local undo/redo. It never acknowledges a T3 run.
+  // Local moves back and undo/redo use "entered" and never acknowledge a T3 run.
   if (link && action !== "entered") {
     run(
       c.db,
@@ -94,10 +100,11 @@ export function writeHistory(
 export function transition(
   c: Context,
   streamId: string,
-  cmd: StageCommand,
-  source?: StageReport | "board",
+  cmd: Omit<StageCommand, "action"> & { action: TransitionAction },
+  source?: ReportSource | "board",
 ) {
-  const report = source === "board" ? undefined : source
+  const submission = source === "board" ? undefined : source
+  const report = submission?.report
   const stream = getStream(c.db, streamId)
   const task = node(c.db, stream.taskNodeId)
   if (report && report.taskId !== task.id) conflict("执行线不属于该 Task")
@@ -108,7 +115,17 @@ export function transition(
     stale(stream)
   if (task.status === "snoozed") conflict("请先解冻 Task")
   if (task.status !== "open" || stream.handoffReadyAt) conflict("任务已完成或批次已交付")
-  const rule = transitions.get(stream.stage)?.find((t) => t.action === cmd.action)
+  // A required batch can make the card look earlier than the main stream.
+  // Never rewind a hidden main stage on the strength of that projection.
+  let rule = transitions.get(stream.stage)?.find((t) => t.action === cmd.action)
+  if (
+    cmd.action === "moveBack" && source === "board" && cmd.toStage &&
+    task.stage === stream.stage &&
+    stages.indexOf(stream.stage) < stages.indexOf("human_accept") &&
+    stages.indexOf(cmd.toStage) < stages.indexOf(stream.stage)
+  ) {
+    rule = { action: "moveBack", target: cmd.toStage, history: "entered" }
+  }
   if (!rule) return conflict("当前阶段不能执行此操作")
   const target = cmd.toStage ?? rule.target
   if (target !== rule.target) {
@@ -161,13 +178,16 @@ export function transition(
     clock,
     task.id,
   )
+  const summary = cmd.action === "moveBack"
+    ? `从${stageNames[stream.stage]}拖回${stageNames[target]}`
+    : cmd.reason?.trim() || null
   writeHistory(
     c,
     { id: task.id, streamId, roundNo, stageRevision: stream.stageRevision + 1, stage: target },
     stream.stage,
     ready ? "batch_ready" : rule.history,
-    cmd.reason?.trim() || null,
-    report,
+    summary,
+    submission,
   )
   const updated = node(c.db, task.id)
   if (updated.stage === task.stage) return updated

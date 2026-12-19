@@ -120,12 +120,13 @@ describe("一键整理", () => {
     const patch = LayoutPatch.parse(arrangeCanvas(input, heights))
     assert.equal(patch.space, input.space)
     assert.deepEqual(patch.frames.map((f) => [f.id, f.width, f.height, f.expectedLayoutRevision]), [
-      ["A", 1076, 524, 4], ["B", 1076, 524, 4], ["C", 1076, 300, 4],
+      ["A", 1076, 524, 4], ["C", 1076, 300, 4], ["B", 1076, 524, 4],
     ])
-    const [a, b, c] = patch.frames
-    assert.equal(a.y, b.y)
-    assert.ok(b.x >= a.x + a.width + 32)
-    assert.ok(c.y >= a.y + a.height + 32)
+    const [a, c, b] = patch.frames
+    assert.equal(a.y, c.y)
+    assert.ok(c.x >= a.x + a.width + 32)
+    assert.equal(b.x, c.x)
+    assert.ok(b.y >= a.y + a.height + 32)
     const frames = new Map(patch.frames.map((f) => [f.id, f]))
     const relative = Object.fromEntries(patch.nodes.map((n) => {
       const f = frames.get(n.frameId!)!
@@ -144,6 +145,39 @@ describe("一键整理", () => {
       edges: [...input.edges].reverse(),
     }
     assert.deepEqual(arrangeCanvas(reversed, heights), patch)
+  })
+
+  it("三个普通框横排，按框内演进线分到左边和下方，框名、单独需求和引用线不影响分类", () => {
+    const input = canvas(
+      [
+        node("r", "requirement", "A"),
+        node("source", "proposal", "B"), node("child", "proposal", "B"),
+        node("job", "task", "C"), node("second", "task", "C"),
+        node("idea", "idea", "D"), node("result", "requirement", "D"),
+        node("proposal", "proposal", "E"),
+        node("loose", "note"),
+      ],
+      [
+        edge("split", "source", "child"), edge("reference", "job", "second"),
+        edge("merge", "idea", "result"), edge("derive", "r", "job"),
+      ],
+      ["A", "B", "C", "D", "E"].map((id) => ({ ...frame(id, 370, 300), title: "演进分组" })),
+    )
+    const heights = new Map([["job", 460], ["second", 281]])
+    const patch = arrangeCanvas(input, heights)
+    const [left, a, c, e, below] = patch.frames
+    assert.deepEqual(patch.frames.map((f) => f.id), ["B", "A", "C", "E", "D"])
+    assert.deepEqual([left.y, a.y, c.y, e.y], [80, 80, 80, 80])
+    for (const [first, next] of [[left, a], [a, c], [c, e]])
+      assert.ok(next.x >= first.x + first.width + 32)
+    assert.equal(c.height, 56 + 460 + 24 + 281 + 24)
+    assert.equal(below.x, a.x)
+    assert.ok(below.y >= c.y + c.height + 32)
+    assert.ok(patch.nodes.find((n) => n.id === "loose")!.y >= below.y + below.height + 32)
+    assert.deepEqual(arrangeCanvas({
+      ...input,
+      frames: input.frames.reverse(), nodes: input.nodes.reverse(), edges: input.edges.reverse(),
+    }, heights), patch)
   })
 
   it("只按框内连线分带，跨框边和位置不改变归属，失效的框编号按框外处理", () => {
@@ -182,11 +216,11 @@ describe("一键整理", () => {
     )
     const heights = new Map([["t1", 360], ["r2", 190], ["n", NaN]])
     const patch = arrangeCanvas(input, heights)
-    const [a, empty, c] = patch.frames
+    const [a, c, empty] = patch.frames
     assert.deepEqual([a.width, a.height], [612, 56 + 360 + 56 + 190 + 24])
     assert.deepEqual([empty.width, empty.height], [420, 240])
-    assert.ok(empty.x >= a.x + a.width + 32)
-    assert.ok(c.y >= a.y + a.height + 32)
+    assert.ok(c.x >= a.x + a.width + 32)
+    assert.ok(empty.y >= a.y + a.height + 32)
     assert.deepEqual([c.width, c.height], [304, 152])
     assert.deepEqual(patch.nodes.map((n) => [n.id, n.x, n.y]), [
       ["r1", a.x + 24, a.y + 56], ["t1", a.x + 332, a.y + 56],

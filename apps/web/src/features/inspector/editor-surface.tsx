@@ -1,5 +1,5 @@
 import { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { Columns2, Eye, Maximize2, PenLine, X } from "lucide-react"
+import { Columns2, Eye, ImagePlus, Maximize2, PenLine, X } from "lucide-react"
 import { kindNames, type NodeKind } from "@remy/shared"
 import { modKey } from "@/app/use-hotkeys"
 import { useOptionalWorkbench, type NodeLink } from "@/app/workbench-state"
@@ -11,6 +11,47 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { Body } from "@/lib/drafts"
+import {
+  bindEditorBridge, cancelUpload, clearInsertedImageHint, consumeCaret, dismissUpload, insertedImageHint, retryUpload, useNodeUploads,
+} from "@/lib/media"
+import { useEditorImages } from "./use-editor-images"
+
+function UploadStatus({ nodeId }: { nodeId: string }) {
+  const jobs = useNodeUploads(nodeId)
+  const active = jobs.filter((job) => job.phase === "uploading" || job.phase === "waiting_ime")
+  const failed = jobs.filter((job) => job.phase === "error")
+  if (!active.length && !failed.length) return null
+  const waiting = active.some((job) => job.phase === "waiting_ime")
+  return (
+    <div className="flex min-w-0 flex-col gap-2" aria-label="图片上传">
+      {active.length > 0 && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {waiting ? "等待输入结束后插入图片…" : "正在上传图片 " + active.length}
+        </p>
+      )}
+      {active.map((job) => (
+        <div key={job.id} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+          <span className="min-w-0 truncate font-medium text-foreground">{job.name}</span>
+          <Button type="button" size="xs" variant="ghost" aria-label={"取消 " + job.name} onClick={() => cancelUpload(job.id)}>
+            取消
+          </Button>
+        </div>
+      ))}
+      {failed.map((job) => (
+        <div key={job.id} role="status" className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+          <span className="min-w-0 truncate font-medium text-foreground">{job.name}</span>
+          <span className="text-destructive">{job.message}</span>
+          <Button type="button" size="xs" variant="outline" aria-label={"重试 " + job.name} onClick={() => retryUpload(job.id)}>
+            重试
+          </Button>
+          <Button type="button" size="xs" variant="ghost" aria-label={"关闭 " + job.name} onClick={() => dismissUpload(job.id)}>
+            关闭
+          </Button>
+        </div>
+      ))}
+    </div>
+  )
+}
 
 export type EditorMode = "write" | "preview" | "split"
 export function ModeToggle({
@@ -51,6 +92,8 @@ export function ModeToggle({
 }
 
 type EditorProps = {
+  nodeId: string
+  projectId: string | null
   kind: NodeKind
   value: Body
   edit: (field: keyof Body, text: string, composing: boolean) => void
@@ -100,7 +143,7 @@ function restore(el: HTMLInputElement | HTMLTextAreaElement, position?: Position
 
 const Preview = memo(MarkdownPreview)
 
-export function EditorSurface({ kind, value, edit, composing, save, status, conflict, sync }: EditorProps) {
+export function EditorSurface({ nodeId, projectId, kind, value, edit, composing, save, status, conflict, sync }: EditorProps) {
   const target = useOptionalWorkbench()?.inspect
   const [reading] = useState<Reading>(() => (target && focused.get(target)) ?? { mode: "write" })
   const [mode, setMode] = useState(reading.mode)
@@ -114,6 +157,19 @@ export function EditorSurface({ kind, value, edit, composing, save, status, conf
   const previewText = useDeferredValue(value.bodyMd)
   const count = useMemo(() => Array.from(value.bodyMd.replace(/\s/g, "")).length, [value.bodyMd])
   const Icon = kindIcons[kind]
+  const modeRef = useRef(mode)
+  const pendingCaret = useRef<{ start: number; end: number } | null>(null)
+  modeRef.current = mode
+  const images = useEditorImages({
+    nodeId,
+    projectId,
+    body: () => value.bodyMd,
+    selection: () => {
+      const field = body.current
+      if (!field || modeRef.current === "preview") return null
+      return { start: field.selectionStart ?? 0, end: field.selectionEnd ?? 0 }
+    },
+  })
 
   const remember = useCallback(() => {
     if (title.current) reading.title = capture(title.current)
@@ -122,6 +178,34 @@ export function EditorSurface({ kind, value, edit, composing, save, status, conf
   }, [reading])
   // Snapshot the outgoing canvas editor before the drawer takes its place.
   useLayoutEffect(() => remember, [remember])
+  useLayoutEffect(() => {
+    bindEditorBridge(nodeId, {
+      mode: () => modeRef.current,
+      selection: () => {
+        const field = body.current
+        if (!field || modeRef.current === "preview") return null
+        return { start: field.selectionStart ?? 0, end: field.selectionEnd ?? 0 }
+      },
+      note: (start, end) => {
+        reading.field = "bodyMd"
+        reading.bodyMd = { start, end, direction: "none", scroll: reading.bodyMd?.scroll ?? 0 }
+        pendingCaret.current = { start, end }
+      },
+    })
+    return () => bindEditorBridge(nodeId, null)
+  }, [nodeId, reading])
+  useLayoutEffect(() => {
+    const queued = consumeCaret(nodeId)
+    const caret = pendingCaret.current ?? queued
+    pendingCaret.current = null
+    if (!caret) return
+    reading.field = "bodyMd"
+    reading.bodyMd = { start: caret.start, end: caret.end, direction: "none", scroll: reading.bodyMd?.scroll ?? 0 }
+    const field = body.current
+    if (!field || mode === "preview") return
+    field.setSelectionRange(caret.start, caret.end)
+    reading.bodyMd = capture(field)
+  }, [value.bodyMd, mode, nodeId, reading])
 
   const focusTarget = useCallback(() => {
     if (reading.field === "title") return title.current
@@ -154,12 +238,22 @@ export function EditorSurface({ kind, value, edit, composing, save, status, conf
     }
   }, [expanded, mode, reading, focusTarget])
 
-  const modes = (
-    <ModeToggle mode={mode} setMode={(next) => {
-      remember()
-      reading.mode = next
-      setMode(next)
-    }} />
+  function chooseMode(next: EditorMode) {
+    remember()
+    reading.mode = next
+    if (next !== "write") clearInsertedImageHint(nodeId)
+    setMode(next)
+  }
+  const modes = <ModeToggle mode={mode} setMode={chooseMode} />
+  const uploadButton = expanded ? (
+    <Button type="button" size="sm" variant="outline" aria-label="上传图片" title="上传图片" onClick={images.openPicker}>
+      <ImagePlus />
+      上传图片
+    </Button>
+  ) : (
+    <Button type="button" size="icon-sm" variant="outline" aria-label="上传图片" title="上传图片" onClick={images.openPicker}>
+      <ImagePlus />
+    </Button>
   )
   const fieldProps = (field: keyof Body) => ({
     value: value[field],
@@ -200,10 +294,11 @@ export function EditorSurface({ kind, value, edit, composing, save, status, conf
       {expanded ? (
         <>
           <div className="editor-toolbar flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Icon />
               <DialogTitle>专注编辑</DialogTitle>
               <span className="hidden text-xs text-muted-foreground sm:inline">{kindNames[kind]}</span>
+              {uploadButton}
             </div>
             <DialogDescription className="sr-only">编辑标题和 Markdown 正文，自动保存。按 Esc 返回详情。</DialogDescription>
             {modes}
@@ -227,17 +322,24 @@ export function EditorSurface({ kind, value, edit, composing, save, status, conf
         <>
           <Input {...titleProps} className="font-semibold text-foreground" />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={toggleFocus}
-              aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
-              title={"专注编辑 (" + modKey() + " Shift Enter)"}>
-              <Maximize2 />
-              专注编辑
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={toggleFocus}
+                aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"
+                title={"专注编辑 (" + modKey() + " Shift Enter)"}>
+                <Maximize2 />
+                专注编辑
+              </Button>
+              {uploadButton}
+            </div>
             {modes}
           </div>
         </>
       )}
-      <div className="editor-panes grid min-h-0 flex-1 auto-rows-fr grid-cols-1 gap-3">
+      <input {...images.inputProps} />
+      <div
+        className={"editor-panes grid min-h-0 min-w-0 flex-1 auto-rows-fr grid-cols-1 gap-3 transition-colors" + (images.dragOver ? " bg-accent" : "")}
+        {...images.dragProps}
+      >
         {mode !== "preview" && (
           <Textarea
             {...fieldProps("bodyMd")}
@@ -245,26 +347,35 @@ export function EditorSurface({ kind, value, edit, composing, save, status, conf
             aria-label="Markdown 正文"
             placeholder="记录背景、要做的事和验收标准…"
             className="editor-text min-h-0 resize-none field-sizing-fixed leading-relaxed overscroll-contain"
+            onPaste={images.onPaste}
           />
         )}
         {mode !== "write" && (
           <div ref={preview} tabIndex={0} role="region" aria-label="Markdown 预览"
-            className="editor-preview min-h-0 min-w-0 overflow-auto overscroll-contain px-3 py-2 text-sm focus-visible:outline-ring">
+            className="editor-preview min-h-0 min-w-0 overflow-auto overscroll-contain px-3 py-2 text-sm focus-visible:outline-ring"
+            onPaste={images.onPaste}>
             {previewText ? <Preview text={previewText} /> : (
               <Button type="button" variant="ghost" size="sm" onClick={() => {
-                reading.mode = "write"
                 reading.field = "bodyMd"
-                setMode("write")
-              }}><PenLine />开始写作</Button>
+                chooseMode("write")
+              }}>
+                <PenLine />开始写作
+              </Button>
             )}
           </div>
         )}
       </div>
+      <UploadStatus nodeId={nodeId} />
       {conflict}
       <div className="editor-meta flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <span className="tabular-nums">{count.toLocaleString("zh-CN")} 字</span>
         <span aria-hidden className="size-1 shrink-0 rounded-full bg-muted-foreground/40" />
         {status}
+        {mode === "write" && insertedImageHint(nodeId) && (
+          <Button type="button" size="xs" variant="outline" onClick={() => chooseMode("preview")}>
+            已插入图片 · 查看预览
+          </Button>
+        )}
         <div className="ml-auto flex items-center gap-3">
           {expanded && <span className="hidden sm:inline">{modKey()} S 保存</span>}
           {sync}

@@ -624,6 +624,7 @@ button.dock-row:hover {
   box-shadow: 0 4px 0 color-mix(in srgb, var(--lane-title) 20%, transparent);
 }
 .task-surface { --frame-panel-radius: var(--radius-xl); }
+.task-card button.task-title { cursor: grab; user-select: none; }
 .task-title {
   @apply text-sm leading-snug font-semibold;
 }
@@ -858,7 +859,32 @@ button.dock-row:hover {
   background: color-mix(in srgb, var(--scene-lavender) 7%, var(--muted));
   box-shadow: 0 3px 0 color-mix(in srgb, var(--brand) 22%, var(--surface)), var(--elevation-sm);
 }
-.canvas-inspector { height: min(500px, var(--available-height)); }
+.canvas-inspector {
+  position: relative;
+  max-height: var(--available-height);
+  /* Track the pointer directly while the popover keeps its entrance animation. */
+  transition-property: transform, opacity;
+}
+main:has(.inspector > .inspector-resize:active) .header-position { transition: none; }
+.inspector > .inspector-resize {
+  inset-block: 16px;
+  left: -7px;
+  width: 18px;
+  cursor: ew-resize;
+}
+.canvas-inspector .inspector-resize {
+  bottom: 0;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  cursor: nwse-resize;
+}
+.canvas-inspector[data-side=left] .inspector-resize {
+  right: auto;
+  left: 0;
+  cursor: nesw-resize;
+}
+.canvas-inspector[data-side=left] .inspector-resize svg { scale: -1 1; }
 .detail-subpanel { max-height: var(--available-height); }
 @media (min-width: 768px) {
   .detail-rail[aria-orientation="vertical"] {

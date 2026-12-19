@@ -37,6 +37,22 @@ try {
     })
     server.once("exit", () => reject(Error("生产服务启动失败")))
   })
+  const origin = "http://127.0.0.1:" + port
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  )
+  const upload = await fetch(origin + "/api/media", {
+    method: "POST", body: png, headers: { origin, "content-type": "image/png" },
+  })
+  assert.equal(upload.status, 201)
+  const { url } = await upload.json()
+  assert.match(url, /^\/api\/media\/[0-9a-f-]{36}$/)
+  const image = await fetch(origin + url)
+  assert.equal(image.status, 200)
+  assert.equal(image.headers.get("content-type"), "image/png")
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png)
+  console.log("生产端图片上传和读取通过")
   const font = readdirSync(join(root, "apps/web/dist/assets")).find((n) =>
     n.endsWith(".woff2"),
   )

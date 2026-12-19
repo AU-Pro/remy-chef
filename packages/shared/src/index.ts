@@ -2,6 +2,7 @@ import { z } from "zod"
 import { T3Engine } from "./t3"
 export * from "./cryo"
 export * from "./t3"
+export * from "./media"
 export { detectStrategy, splitDraft, type SplitStrategy } from "./draft-split"
 
 export const stages = [
@@ -138,6 +139,7 @@ const projectIdentity = {
 const projectFields = {
   name: title,
   kind: z.enum(["code", "workstream"]),
+  description: optionalText,
   localPath: optionalText,
   t3EnvironmentId: optionalText,
   t3ProjectId: optionalText,
@@ -178,6 +180,28 @@ export const LayoutPatch = obj({
   nodes: z.array(nodeLayout).refine((v) => distinct(v.map((o) => o.id))),
 })
 export type LayoutPatch = z.infer<typeof LayoutPatch>
+export const CanvasDelete = obj({
+  space: CanvasSpace,
+  nodeIds: z.array(id).refine(distinct),
+  edgeIds: z.array(id).refine(distinct),
+  frameIds: z.array(id).refine(distinct).default([]),
+}).refine(({ nodeIds, edgeIds, frameIds }) =>
+  nodeIds.length + edgeIds.length + frameIds.length > 0, "请先选择卡片、连线或矩形框")
+export type CanvasDelete = z.infer<typeof CanvasDelete>
+export const conversionTargets: Record<NodeKind, readonly NodeKind[]> = {
+  idea: [],
+  proposal: ["requirement"],
+  requirement: ["proposal", "task"],
+  task: ["requirement"],
+  note: [],
+}
+export const nodeConvert = obj({
+  space: CanvasSpace,
+  fromKind: NodeKind,
+  toKind: NodeKind,
+  expectedBodyRevision: Revision,
+})
+export type NodeConvert = z.infer<typeof nodeConvert>
 export const content = obj({ title, bodyMd: z.string().optional() })
 export const nodeCreate = obj({
   ...content.shape,
@@ -222,7 +246,13 @@ export const split = obj({
 })
 export const quickTask = obj({ sourceId: id, title })
 export const freeze = obj({ nodeIds: ids })
-export const visualEdge = obj({ sourceNodeId: id, targetNodeId: id })
+export const EdgeSide = z.enum(["left", "right", "top", "bottom"])
+export const visualEdge = obj({
+  sourceNodeId: id,
+  targetNodeId: id,
+  sourceSide: EdgeSide.default("right"),
+  targetSide: EdgeSide.default("left"),
+})
 export const StageCommand = obj({
   action: z.enum(["advance", "return", "accept"]),
   expectedStageRevision: Revision,
@@ -290,7 +320,11 @@ export const ErrorCode = z.enum([
   "not_found",
   "invalid_input",
   "revision_conflict",
+  "t3_project_unregistered",
   "conflict",
+  "media_unavailable",
+  "media_too_large",
+  "unsupported_media_type",
   "internal_error",
 ])
 export const ApiError = obj({
@@ -310,6 +344,10 @@ export const Project = obj({
   archivedAt: z.string().nullable(),
 })
 export type Project = z.infer<typeof Project>
+export type ProjectSummary = Pick<Project, "id" | "name" | "archivedAt"> & {
+  nodeCount: number
+  draftCount: number
+}
 export const Column = obj({
   ...common,
   ...scope,
@@ -456,8 +494,7 @@ export const Pipeline = obj({
 export type Pipeline = z.infer<typeof Pipeline>
 export const Edge = obj({
   id,
-  sourceNodeId: id,
-  targetNodeId: id,
+  ...visualEdge.shape,
   relation: z.enum(["reference", "split", "merge", "derive"]),
   isVisualOnly: z.number(),
   activityEventId: id.nullable(),

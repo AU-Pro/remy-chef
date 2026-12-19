@@ -1,8 +1,9 @@
-import { useRef, useState } from "react"
-import { Archive, ArrowUpRight, LocateFixed, MoreHorizontal, Palette, Snowflake, Sun } from "lucide-react"
+import { useRef, useState, type ReactElement } from "react"
+import { Archive, Palette, Snowflake, Sun } from "lucide-react"
 import type { WorkNode } from "@remy/shared"
 import { useWorkbench } from "@/app/workbench-state"
 import { act } from "@/lib/api"
+import { LocateIcon, MoreIcon } from "@/components/scenes/rubber-hose-icons"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -12,10 +13,19 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTitle } from "@/components/ui/popover"
-import { Separator } from "@/components/ui/separator"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { CardColorPicker } from "@/features/board/card-color-picker"
 import { freezeControl, useArchiveNode } from "./node-actions"
 import { TaskLaunch } from "./task-launch"
+
+function ActionTooltip({ label, children }: { label: string; children: ReactElement }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={children} />
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  )
+}
 
 function TaskMenu({ node, disabled }: { node: WorkNode; disabled?: boolean }) {
   const trigger = useRef<HTMLButtonElement>(null)
@@ -25,21 +35,23 @@ function TaskMenu({ node, disabled }: { node: WorkNode; disabled?: boolean }) {
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              ref={trigger}
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={"更多任务操作 · " + node.title}
-              title="更多操作"
-              disabled={disabled}
-            />
-          }
-        >
-          <MoreHorizontal aria-hidden />
-        </DropdownMenuTrigger>
+        <ActionTooltip label="更多操作">
+          <DropdownMenuTrigger
+            render={
+              <Button
+                ref={trigger}
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="ml-auto"
+                aria-label={"更多任务操作 · " + node.title}
+                disabled={disabled}
+              />
+            }
+          >
+            <MoreIcon />
+          </DropdownMenuTrigger>
+        </ActionTooltip>
         {/* Portals sit outside the card's .nokey ancestor in the DOM. */}
         <DropdownMenuContent align="end" finalFocus={!picking} className="nokey">
           <DropdownMenuItem onClick={() => setPicking(true)}>
@@ -57,7 +69,7 @@ function TaskMenu({ node, disabled }: { node: WorkNode; disabled?: boolean }) {
       </DropdownMenu>
       <Popover open={picking} onOpenChange={setPicking}>
         <PopoverContent anchor={trigger} finalFocus={trigger} align="end" className="nokey w-fit">
-          <PopoverTitle className="sr-only">设置卡片标记色 · {node.title}</PopoverTitle>
+          <PopoverTitle className="sr-only">设置卡片背景色 · {node.title}</PopoverTitle>
           <CardColorPicker n={node} />
         </PopoverContent>
       </Popover>
@@ -65,79 +77,66 @@ function TaskMenu({ node, disabled }: { node: WorkNode; disabled?: boolean }) {
   )
 }
 
-export function CardActions({ node, edit, kitchen, compact, disabled }: {
+export function CardActions({ node, edit, kitchen, disabled }: {
   node: WorkNode
   edit?: (node: WorkNode, trigger: HTMLButtonElement) => void
   kitchen?: (node: WorkNode) => void
-  compact?: boolean
   disabled?: boolean
 }) {
   const { locateOnCanvas } = useWorkbench()
-  const editButton = (
-        <Button
-          type="button"
-          variant={node.nodeKind === "task" ? "ghost" : "outline"}
-          size={compact ? "icon-xs" : "sm"}
-      className="nodrag nopan nokey grow"
-      aria-label="编辑"
-      title={compact ? "编辑任务" : undefined}
-      disabled={disabled || !edit}
-      onClick={(event) => {
-        event.stopPropagation()
-        edit?.(node, event.currentTarget)
-      }}
-      onDoubleClick={(event) => event.stopPropagation()}
-    >
-      <img
-        src="/cursors/pencil.png"
-        srcSet="/cursors/pencil.png 1x, /cursors/pencil@2x.png 2x"
-        width={18}
-        height={18}
-        alt=""
-        aria-hidden
-        draggable={false}
-        data-icon={compact ? undefined : "inline-start"}
-        className="rh-art shrink-0 select-none"
-      />
-      {!compact && "编辑"}
-    </Button>
-  )
-  if (node.nodeKind !== "task") return editButton
-
+  const task = node.nodeKind === "task"
   const destination = kitchen ? "去后厨看板" : "回菜品设计台定位"
   return (
     <div
-      className="task-actions nodrag nopan nokey relative z-10"
+      role="group"
+      aria-label={(task ? "任务操作 · " : "卡片操作 · ") + node.title}
+      className="task-actions nodrag nopan nokey flex items-center gap-1"
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
     >
-      <div
-        role="group"
-        data-slot="button-group"
-        aria-label={"任务操作 · " + node.title}
-        className="flex items-center bg-card"
-      >
+      {task && (
+        <ActionTooltip label={destination}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            disabled={disabled}
+            aria-label={destination}
+            onClick={() => kitchen ? kitchen(node) : locateOnCanvas(node)}
+          >
+            <LocateIcon />
+          </Button>
+        </ActionTooltip>
+      )}
+      <ActionTooltip label="编辑">
         <Button
           type="button"
           variant="ghost"
-          size={compact ? "icon-xs" : "sm"}
-          className="grow"
-          disabled={disabled}
-          title={destination}
-          aria-label={destination}
-          onClick={() => kitchen ? kitchen(node) : locateOnCanvas(node)}
+          size="icon-xs"
+          aria-label="编辑"
+          disabled={disabled || !edit}
+          onClick={(event) => edit?.(node, event.currentTarget)}
         >
-          {kitchen ? <ArrowUpRight aria-hidden /> : <LocateFixed aria-hidden />}
-          {!compact && (kitchen ? destination : "定位设计台")}
+          <img
+            src="/cursors/pencil.png"
+            srcSet="/cursors/pencil.png 1x, /cursors/pencil@2x.png 2x"
+            width={18}
+            height={18}
+            alt=""
+            aria-hidden
+            draggable={false}
+            data-icon="inline-start"
+            className="rh-art shrink-0 select-none"
+          />
         </Button>
-        <Separator orientation="vertical" />
-        {editButton}
-        <div className="flex grow bg-primary">
-          <TaskLaunch taskId={node.id} title={node.title} cardSize={compact ? "xs" : "sm"} disabled={disabled} />
-        </div>
-        <TaskMenu node={node} disabled={disabled} />
-      </div>
+      </ActionTooltip>
+      {task && (
+        <>
+          <TaskLaunch taskId={node.id} title={node.title} cardSize="icon" disabled={disabled} />
+          <TaskMenu node={node} disabled={disabled} />
+        </>
+      )}
     </div>
   )
 }

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Background,
   BackgroundVariant,
+  ConnectionMode,
   getViewportForBounds,
   MarkerType,
   MiniMap,
@@ -24,6 +25,7 @@ import {
 } from "@xyflow/react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import {
+  CARD_ROW_HEIGHT,
   kindNames,
   mergePosition,
   type Canvas,
@@ -35,6 +37,8 @@ import {
 import { act, api, ApiFailure, client, write } from "@/lib/api"
 import { Blank, Failure, Loading, usePrompt } from "@/components/common"
 import { useArchiveNode } from "@/features/inspector/node-actions"
+import { cancelNodeUploads } from "@/lib/media"
+import { useCanvasDelete } from "@/app/use-hotkeys"
 import { reveal } from "@/app/motion"
 import {
   coveredInsets,
@@ -149,6 +153,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
     }
   }, [fxEnabled])
   const [hand, setHand] = useState(false)
+  const marquee = useRef(false)
   const [items, setItems] = useState<Item[]>([])
   const selection = useMemo(() => new Set(items.filter((item) => item.selected).map((item) => item.id)), [items])
   const [titleRequest, setTitleRequest] = useState<{ id: string; seq: number } | null>(null)
@@ -448,12 +453,15 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       x: r.x + r.width * 0.4,
       y: r.y + r.height * 0.4,
     })
-    while (
-      data.nodes.some(
-        (n) => Math.abs(n.x - point.x) < CARD.width && Math.abs(n.y - point.y) < CARD.height,
-      )
-    )
-      point.y += CARD.height + 24
+    // Use the whole tile, including its actions. Reserve a full row for the new, unmeasured card.
+    const column = flow.getNodes()
+      .filter((item) => item.type === "tile" && Math.abs(item.position.x - point.x) < CARD.width)
+      .sort((a, b) => a.position.y - b.position.y)
+    for (const item of column) {
+      if (point.y + CARD_ROW_HEIGHT <= item.position.y) break
+      const step = item.measured?.height ? item.measured.height + 24 : CARD_ROW_HEIGHT
+      point.y = Math.max(point.y, item.position.y + step)
+    }
     return point
   }
 
@@ -568,6 +576,30 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       }
     })
 
+  useCanvasDelete(surface, () => {
+    if (wb.view !== "canvas" || wb.historyScope !== space || wb.inspect || wb.scratchpad.open || busy.current)
+      return false
+    const nodeIds = selected.map((n) => n.id)
+    const edgeIds = data.edges.filter((e) => edgeSelection.has(e.id)).map((e) => e.id)
+    const frameIds = selectedFrames.map((f) => f.id)
+    if (!nodeIds.length && !edgeIds.length && !frameIds.length) return false
+    cancelFocus()
+    invalidateUndo()
+    busy.current = true
+    async function remove() {
+      try {
+        await gestures.flush()
+        for (const id of nodeIds) cancelNodeUploads(id)
+        await write("/canvas/delete", "POST", { space, nodeIds, edgeIds, frameIds }, space)
+        setEdgeSelection(new Set())
+      } finally {
+        busy.current = false
+      }
+    }
+    void act(() => trackWrite(space, remove()))
+    return true
+  })
+
   const kitchen = (n: WorkNode) => {
     const req = data.edges.find(
       (e) =>
@@ -680,6 +712,8 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           id: e.id,
           source: e.sourceNodeId,
           target: e.targetNodeId,
+          sourceHandle: e.sourceSide,
+          targetHandle: e.targetSide,
           type: "kitchen",
           selected: edgeSelection.has(e.id),
           data: { flowing: edgeFlows(e, edgeSelection.has(e.id), executing) },
@@ -696,7 +730,8 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       <section
         ref={surface}
         data-fx-enabled={fxEnabled}
-        data-dragging={dragging || paneGesture || connecting || items.some((item) => item.resizing)}
+        data-dragging={dragging || paneGesture || connecting || items.some((item) => item.dragging || item.resizing)}
+        onPointerCancel={() => { marquee.current = false }}
         aria-label="菜品设计台画布"
         className="relative size-full"
         onKeyDownCapture={(event) => {
@@ -731,9 +766,16 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           }}
           nodes={items}
           edges={edges}
-          onNodesChange={gestures.onNodesChange}
+          onNodesChange={(changes) => {
+            // Partial selection also hits the background frame behind each card.
+            // Only explicit selections (handle, keyboard or layer list) target frames.
+            gestures.onNodesChange(marquee.current ? changes.filter((change) =>
+              change.type !== "select" || !change.selected || flow.getNode(change.id)?.type !== "frame",
+            ) : changes)
+          }}
           onEdgeClick={cancelFocus}
-          onSelectionStart={cancelFocus}
+          onSelectionStart={() => { marquee.current = true; cancelFocus() }}
+          onSelectionEnd={() => { marquee.current = false }}
           onPaneClick={() => {
             cancelFocus()
             if (inspector) wb.closeInspector(inspector.id)
@@ -752,19 +794,31 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           onNodeDragStart={() => { setDragging(true); gestures.onNodeDragStart() }}
           onNodeDrag={gestures.onNodeDrag}
           onNodeDragStop={(...args) => { setDragging(false); gestures.onNodeDragStop(...args) }}
+          connectionMode={ConnectionMode.Loose}
+          isValidConnection={({ source, target }) => source !== target && !data.edges.some((e) =>
+            e.relation === "reference" && e.sourceNodeId === source && e.targetNodeId === target)}
           onConnect={(v) => void act(async () => {
             const token = epoch.current
-            await write("/edges", "POST", { sourceNodeId: v.source, targetNodeId: v.target })
-            const handle = surface.current?.querySelector(`.react-flow__node[data-id="${CSS.escape(v.target)}"] .react-flow__handle.target`)
+            await write("/edges", "POST", {
+              sourceNodeId: v.source, targetNodeId: v.target,
+              sourceSide: v.sourceHandle, targetSide: v.targetHandle,
+            })
+            const handle = surface.current?.querySelector(
+              `.react-flow__node[data-id="${CSS.escape(v.target)}"] .react-flow__handle[data-handleid="${v.targetHandle}"]`,
+            )
             const rect = handle?.getBoundingClientRect()
             if (rect) burst("seasoning", { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }, token)
           })}
           onEdgeDoubleClick={(_, edge) =>
             void act(async () => {
+              if (data.edges.find((item) => item.id === edge.id)?.relation !== "reference") {
+                toast.info("选中演进线后，按 Delete 或 Backspace 解除关系，两端卡片都会保留。")
+                return
+              }
               if (
                 await ask({
-                  title: "移除连线？",
-                  description: "仅可手动移除引用连线。",
+                  title: "移除引用线？",
+                  description: "两端卡片都会保留。",
                   confirm: true,
                 })
               )

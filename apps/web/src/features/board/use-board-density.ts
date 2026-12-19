@@ -108,11 +108,13 @@ function blockedTarget(target: EventTarget | null) {
 
 export function useBoardDensity({
   enabled,
+  zoom,
   dragging,
   scrollRef,
   onBeforeChange,
 }: {
   enabled: boolean
+  zoom: number
   dragging: boolean
   scrollRef: { current: HTMLElement | null }
   onBeforeChange?: () => void
@@ -137,12 +139,16 @@ export function useBoardDensity({
     // Restore the independent lane first, then measure the remaining board displacement.
     if (saved.laneId && saved.laneOffsetTop !== undefined) {
       const lane = item.closest<HTMLElement>(`[data-lane-scroll="${CSS.escape(saved.laneId)}"]`)
-      if (lane) lane.scrollTop += item.getBoundingClientRect().top - lane.getBoundingClientRect().top - saved.laneOffsetTop
+      if (lane) {
+        // Client rectangles include CSS zoom. Lane scrollTop is in unscaled pixels.
+        const offset = item.getBoundingClientRect().top - lane.getBoundingClientRect().top
+        lane.scrollTop += (offset - saved.laneOffsetTop) / zoom
+      }
     }
     const viewport = scroll.getBoundingClientRect()
     const rect = item.getBoundingClientRect()
     scroll.scrollBy(rect.left - viewport.left - saved.left, rect.top - viewport.top - saved.top)
-  }, [density, scrollRef])
+  }, [density, scrollRef, zoom])
 
   const apply = useCallback((next: BoardDensity, announce: boolean) => {
     if (next === densityRef.current) return

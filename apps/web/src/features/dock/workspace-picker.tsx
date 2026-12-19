@@ -1,3 +1,5 @@
+import { FolderPlus } from "lucide-react"
+import { IconTile } from "@/components/reui/icon-tile"
 import { cn } from "cn"
 import type { Project } from "@remy/shared"
 import {
@@ -14,10 +16,13 @@ import { ProjectGlyph } from "@/components/project-identity"
 
 export { ProjectGlyph }
 
+const createProject = "__create_project"
+
 export function WorkspacePicker({
   projects,
   value,
   onValueChange,
+  onCreate,
   label = "切换工作空间",
   className,
   includeAll,
@@ -26,6 +31,7 @@ export function WorkspacePicker({
   projects: Project[]
   value: string
   onValueChange: (id: string) => void
+  onCreate?: () => void
   label?: string
   className?: string
   size?: "sm" | "default"
@@ -33,6 +39,7 @@ export function WorkspacePicker({
 }) {
   const items = [
     ...(includeAll ? [{ value: "all", label: "全部项目" }] : []),
+    ...(onCreate ? [{ value: createProject, label: "新建项目" }] : []),
     { value: "none", label: "无项目" },
     ...projects.map((p) => ({ value: p.id, label: p.name })),
   ]
@@ -41,7 +48,8 @@ export function WorkspacePicker({
       items={items}
       value={value}
       onValueChange={(v) => {
-        if (typeof v === "string") onValueChange(v)
+        if (onCreate && v === createProject) onCreate()
+        else if (typeof v === "string") onValueChange(v)
       }}
     >
       <SelectTrigger
@@ -54,6 +62,11 @@ export function WorkspacePicker({
       <SelectContent className={includeAll ? "[--select-min-width:13rem]" : undefined}>
         <SelectGroup>
           {includeAll && <SelectItem value="all">全部项目</SelectItem>}
+          {onCreate && (
+            <SelectItem value={createProject} icon={<IconTile size="xs" variant="outline"><FolderPlus aria-hidden /></IconTile>}>
+              新建项目
+            </SelectItem>
+          )}
           <SelectItem value="none" icon={<ProjectGlyph />}>
             无项目
           </SelectItem>

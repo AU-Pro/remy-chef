@@ -1,4 +1,4 @@
-import type * as S from "@remy/shared"
+import * as S from "@remy/shared"
 import type { z } from "zod"
 import { now, patch, run } from "../db"
 import {
@@ -12,7 +12,7 @@ import {
   type Context,
 } from "./model"
 import { board, compact, place } from "./placement"
-import { transition } from "./stages"
+import { transition, type TransitionAction } from "./stages"
 
 function scope(
   c: Context,
@@ -103,7 +103,8 @@ export function removeColumn(
   const target = v.replacementColumnId ?? remaining[0].id
   if (!remaining.some((k) => k.id === target))
     conflict("承接列必须在同一模板内")
-  // Append migrated tasks after existing tasks, preserving both groups' order.
+  // Include deleted projects here only. Both foreign keys must still point to
+  // valid columns on restore, even when the removed lane looked empty.
   for (const [colKey, posKey] of [
     ["global_board_column_id", "global_board_position"],
     ["board_column_id", "board_position"],
@@ -182,7 +183,7 @@ export function move(c: Context, v: S.BoardMove) {
     conflict("相邻卡片已变化，请刷新")
   const bound = target.boundStages
   if (v.fromColumnId !== target.id && bound.length) {
-    let action: S.StageCommand["action"] | undefined
+    let action: TransitionAction | undefined
     let toStage: S.Stage | undefined
     if (bound.includes("completed") && task.stage !== "completed") {
       if (v.action !== "accept" || task.stage !== "human_accept")
@@ -197,8 +198,8 @@ export function move(c: Context, v: S.BoardMove) {
       action = "return"
       toStage = "plan"
     } else if (!bound.includes(task.stage!)) {
-      action = "advance"
       toStage = bound[0]
+      action = S.stages.indexOf(toStage) < S.stages.indexOf(task.stage!) ? "moveBack" : "advance"
     }
     if (v.action && action !== v.action) conflict("操作与目标阶段不一致")
     if (action && c.actor.actorKind === "agent")

@@ -21,8 +21,9 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   const { db, req, make, c } = setup(t, true)
   const projects = await req("GET", "/projects")
   const topics = ["整理选题清单", "补充案例来源", "核对文稿细节", "复查插图尺寸", "检查发布计划"]
+  const longTitle = "检查本周选题中英文混排和超长标题是否可以正常换行" + "LongTitle".repeat(10)
   for (let i = 0; i < 80; i++) {
-    const title = i === 14 ? "检查本周选题中英文混排和超长标题是否可以正常换行" : topics[i % topics.length] + " " + (i + 1)
+    const title = i === 14 ? longTitle : topics[i % topics.length] + " " + (i + 1)
     const task = await make("task", title, projects[i % 2].id)
     // Each project gets ten cards per visible column. Consecutive stages can share a column.
     const steps = [0, 1, 3, 6][Math.floor(i / 2) % 4]
@@ -86,6 +87,8 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   await page.getByRole("complementary", { name: "Task 详情" }).getByLabel("关闭详情").click()
   await page.getByRole("complementary", { name: "Task 详情" }).waitFor({ state: "hidden" })
   await page.getByRole("button", { name: "标准", exact: true }).click()
+  const longButton = board.getByRole("button", { name: longTitle, exact: true })
+  assert.ok(await longButton.evaluate((el) => el.scrollWidth > el.clientWidth && el.title.startsWith(el.textContent!)))
   for (const [width, height, colorScheme] of [
     [1440, 900, "light"], [1280, 720, "dark"], [390, 844, "light"],
   ] as const) {
@@ -153,6 +156,25 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   })
 
   await page.setViewportSize({ width: 1280, height: 720 })
+  const zoom = page.getByRole("group", { name: "看板缩放" })
+  const minus = zoom.getByRole("button", { name: "缩小看板" })
+  const plus = zoom.getByRole("button", { name: "放大看板" })
+  const reset = zoom.getByRole("button", { name: /还原至/ })
+  const controls = await minus.boundingBox()
+  for (const [button, limit] of [[minus, 60], [plus, 150]] as const) {
+    for (let step = 0; step < Math.abs(100 - limit) / 10; step++) await button.click()
+    assert.ok(await button.isDisabled())
+    assert.equal(await reset.innerText(), limit + "%")
+    assert.equal((await minus.boundingBox())!.width, controls!.width)
+    assert.ok(Math.abs((await headerCols.first().boundingBox())!.width - 280 * limit / 100) < 1)
+    assert.ok(Math.abs((await rowCols.first().boundingBox())!.width - 280 * limit / 100) < 1)
+    await board.evaluate((el) => { el.scrollLeft = el.scrollWidth })
+    const area = (await board.boundingBox())!
+    const end = (await headerCols.last().boundingBox())!
+    assert.ok(end.x + end.width <= area.x + area.width + 1)
+    await reset.click()
+    assert.equal((await headerCols.first().boundingBox())!.width, 280)
+  }
   await board.evaluate((el) => { el.scrollLeft = 0; el.scrollTop = 0 })
   const handle = board.locator("[data-board-header] [data-slot=kanban-column-handle]").first()
   const handleBox = (await handle.boundingBox())!
@@ -206,9 +228,9 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
       await search.fill("开场")
       const body = page.getByLabel("Markdown 正文")
       await body.fill("保留编辑内容")
-      for (const width of [820, 1024, 900, 800, 768]) {
+      for (const width of [820, 1152, 1024, 900, 800, 768]) {
         await page.setViewportSize({ width, height: 780 })
-        const orientation = width === 1024 ? "vertical" : "horizontal"
+        const orientation = width === 1152 ? "vertical" : "horizontal"
         await page.locator(`[aria-label="详情操作"][aria-orientation="${orientation}"]`).waitFor()
         const hits = await toolbar.getByRole("button").evaluateAll((buttons) => buttons.map((button) => {
           const box = button.getBoundingClientRect()
@@ -226,7 +248,7 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
       assert.ok(await toolbar.getByRole("button", { name: "T3 批次" }).evaluate((el) => el === document.activeElement))
     })
   }
-  await t.test("自定义项目泳道滚到中段后切档，阅读卡片相对泳道顶部的偏移保持在 2px 内", async () => {
+  await t.test("自定义项目泳道在 100% 和 120% 缩放下滚到中段后切档，阅读卡片相对泳道顶部的偏移保持在 2px 内", async () => {
     const project = await req("POST", "/projects", { name: "独立滚动泳道" }, 201)
     await req("PUT", "/projects/" + project.id + "/board-mode", { mode: "custom" })
     for (let i = 0; i < 32; i++) await make("task", "阅读任务 " + (i + 1), project.id)
@@ -239,23 +261,29 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     assert.equal(await board.locator("[data-board-header]").count(), 0)
     const id = await anchor.getAttribute("data-value")
     assert.ok(id)
-    await anchor.evaluate((item) => {
-      const list = item.closest(".lane")!
-      list.scrollTop += item.getBoundingClientRect().top - list.getBoundingClientRect().top - 12
-    })
-    const position = () => lane.locator(`[data-value="${id}"]`).evaluate((item) => {
-      const list = item.closest(".lane")!
-      const rect = item.getBoundingClientRect()
-      const top = rect.top - list.getBoundingClientRect().top
-      return { top, visible: top >= 0 && top + rect.height <= list.clientHeight, scrollTop: list.scrollTop }
-    })
-    const initial = await position()
-    assert.ok(initial.visible && initial.scrollTop > 0 && Math.abs(initial.top - 12) <= 1, JSON.stringify(initial))
-    for (const [label, density] of [["紧凑", "compact"], ["宽览", "expanded"]]) {
-      await page.getByRole("button", { name: label, exact: true }).click()
-      await page.locator(`[data-board-scroll][data-board-density="${density}"]`).waitFor()
-      const current = await position()
-      assert.ok(current.visible && Math.abs(current.top - initial.top) <= 2, JSON.stringify({ density, initial, current }))
+    for (const zoom of [1, 1.2]) {
+      if (zoom === 1.2) {
+        await plus.click()
+        await plus.click()
+      }
+      await anchor.evaluate((item, zoom) => {
+        const list = item.closest(".lane")!
+        list.scrollTop += (item.getBoundingClientRect().top - list.getBoundingClientRect().top - 12) / zoom
+      }, zoom)
+      const position = () => lane.locator(`[data-value="${id}"]`).evaluate((item) => {
+        const list = item.closest(".lane")!
+        const rect = item.getBoundingClientRect()
+        const top = rect.top - list.getBoundingClientRect().top
+        return { top, visible: top >= 0 && top + rect.height <= list.getBoundingClientRect().height, scrollTop: list.scrollTop }
+      })
+      const initial = await position()
+      assert.ok(initial.visible && initial.scrollTop > 0 && Math.abs(initial.top - 12) <= 1, JSON.stringify(initial))
+      for (const [label, density] of [["紧凑", "compact"], ["宽览", "expanded"], ["标准", "standard"]]) {
+        await page.getByRole("button", { name: label, exact: true }).click()
+        await page.locator(`[data-board-scroll][data-board-density="${density}"]`).waitFor()
+        const current = await position()
+        assert.ok(current.visible && Math.abs(current.top - initial.top) <= 2, JSON.stringify({ zoom, density, initial, current }))
+      }
     }
   })
   assert.deepEqual(errors, [])

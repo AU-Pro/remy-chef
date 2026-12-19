@@ -102,6 +102,7 @@ it("顶栏场景让出画布角落点选和工具栏，草稿簿分栏、重试�
       assert.ok(await edit.evaluate((el) => el.checkVisibility({ checkOpacity: true })))
       await proposal.hover()
       await page.waitForFunction((el) => el.checkVisibility({ checkOpacity: true }), editButton)
+      await proposalEdit.click({ trial: true })
       await page.getByLabel("放大", { exact: true }).click()
       const zoom = page.getByLabel("画布缩放比例").getByText(/%/)
       await zoom.waitFor()

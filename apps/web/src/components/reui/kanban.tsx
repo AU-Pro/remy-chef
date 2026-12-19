@@ -49,12 +49,13 @@ import {
   verticalListSortingStrategy,
   type AnimateLayoutChanges,
 } from "@dnd-kit/sortable"
-import { CSS } from "@dnd-kit/utilities"
+import { CSS, type Transform } from "@dnd-kit/utilities"
 import { createPortal } from "react-dom"
 
 import { cn } from "cn"
 
 interface KanbanContextProps<T> {
+  zoom: number
   columns: Record<string, T[]>
   setColumns: (columns: Record<string, T[]>) => void
   getItemId: (item: T) => string
@@ -67,6 +68,7 @@ interface KanbanContextProps<T> {
 }
 
 const KanbanContext = createContext<KanbanContextProps<any>>({
+  zoom: 1,
   columns: {},
   setColumns: () => {},
   getItemId: () => "",
@@ -101,6 +103,13 @@ const ItemContext = createContext<{
 })
 
 const IsOverlayContext = createContext(false)
+
+// Sortable measures in viewport pixels. CSS zoom scales local translations,
+// including the layout deltas computed after moving an item between lists.
+function sortableTransform(transform: Transform | null, zoom: number) {
+  if (!transform || zoom === 1) return CSS.Transform.toString(transform)
+  return CSS.Transform.toString({ ...transform, x: transform.x / zoom, y: transform.y / zoom })
+}
 
 const animateLayoutChanges: AnimateLayoutChanges = (args) =>
   defaultAnimateLayoutChanges({ ...args, wasDragging: true })
@@ -612,8 +621,10 @@ function Kanban<T>({
     ]
   )
 
+  const zoom = typeof props.style?.zoom === "number" ? props.style.zoom : 1
   const contextValue = useMemo(
     () => ({
+      zoom,
       columns,
       setColumns,
       getItemId: getItemValue,
@@ -625,6 +636,7 @@ function Kanban<T>({
       modifiers,
     }),
     [
+      zoom,
       columns,
       setColumns,
       getItemValue,
@@ -717,12 +729,12 @@ function KanbanColumn({
   })
 
   // Hooks must run unconditionally; the derived value below is used only in the non-overlay branch.
-  const { activeId, isColumn } = useContext(KanbanContext)
+  const { activeId, isColumn, zoom } = useContext(KanbanContext)
   const isColumnDragging = activeId ? isColumn(activeId) : false
 
   const style = {
     transition,
-    transform: CSS.Transform.toString(transform),
+    transform: sortableTransform(transform, zoom),
   } as CSSProperties
 
   const defaultProps = isOverlay
@@ -835,12 +847,12 @@ function KanbanItem({
   })
 
   // Hooks must run unconditionally; the derived value below is used only in the non-overlay branch.
-  const { activeId, isColumn } = useContext(KanbanContext)
+  const { activeId, isColumn, zoom } = useContext(KanbanContext)
   const isItemDragging = activeId ? !isColumn(activeId) : false
 
   const style = {
     transition,
-    transform: CSS.Transform.toString(transform),
+    transform: sortableTransform(transform, zoom),
   } as CSSProperties
 
   const defaultProps = isOverlay

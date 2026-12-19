@@ -1,8 +1,8 @@
-import { useEffect, useState, type RefObject } from "react"
+import { useEffect, useState, useSyncExternalStore, type RefObject } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
-  DEFAULT_T3_ENGINE,
+  DEFAULT_T3_ENGINE, extractMediaImages, type HandoffSection,
   WORKFLOW_MODE_DIRECTIVES,
   normalizeT3Engine,
   streamDispatch,
@@ -14,25 +14,67 @@ import {
 } from "@remy/shared"
 import { EngineEditor, readLastEngine, writeLastEngine } from "@/components/t3/engine-editor"
 import { Failure, Field, Loading } from "@/components/common"
-import { Alert, AlertDescription } from "@/components/reui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
+import { ChevronDown, TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { ProjectForm, type ProjectInput } from "@/features/dock/project-dialog"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
 import { Textarea } from "@/components/ui/textarea"
+import { MarkdownPreview } from "@/components/markdown"
 import { api, ApiFailure, refresh, write } from "@/lib/api"
 import { flushVersion } from "./target-version"
 import { drafts } from "@/lib/drafts"
+import { hasNodeUploadErrors, isNodeUploading, mediaVersion, subscribeMedia, waitForNodeUploads } from "@/lib/media"
 import { OpenThread, ThreadStatus } from "./execution"
 import { SendT3Icon, kindIcons } from "@/components/scenes/rubber-hose-icons"
 
 async function saveTask(taskId: string) {
+  await waitForNodeUploads(taskId)
+  if (hasNodeUploadErrors(taskId)) throw Error("有图片上传失败，请重试或关闭后再派发。")
   await drafts.flush(taskId)
   await flushVersion(taskId)
   const edit = drafts.entries.get(taskId)
   if (edit && edit.value !== edit.base) throw Error("请先保存 Task 标题和正文，再派发。")
+}
+
+const sourceNames = { task: "任务", requirement: "上游需求", origin: "上游来源" } as const
+
+function HandoffText({ content, format }: { content: string; format?: HandoffSection["format"] }) {
+  if (format === "markdown") return <MarkdownPreview text={content} localMediaOnly />
+  return content
+}
+
+function HandoffImages({ preview }: { preview: HandoffPreview }) {
+  const shown = new Set<string>()
+  for (const section of preview.sections) {
+    if (section.format !== "markdown") continue
+    for (const image of extractMediaImages(section.content)) shown.add(image.url)
+  }
+  const missing = preview.media.filter((item) => !item.available)
+  const extra = preview.media.filter((item) => item.available && !shown.has(item.url))
+  if (!missing.length && !extra.length) return null
+  return (
+    <div className="flex min-w-0 flex-col gap-3" aria-label="交接图片">
+      {missing.map((item) => (
+        <Alert key={item.url} variant="warning" role="status">
+          <TriangleAlert />
+          <AlertTitle>缺失图片{item.source ? " · " + sourceNames[item.source] : ""}</AlertTitle>
+        </Alert>
+      ))}
+      {extra.map((item) => (
+        <div key={item.url} className="flex min-w-0 flex-col gap-1">
+          <p className="text-xs text-muted-foreground">{item.source ? sourceNames[item.source] : "图片"}</p>
+          <MarkdownPreview text={"![](" + item.url + ")"} localMediaOnly />
+        </div>
+      ))}
+    </div>
+  )
 }
 
 const dialogTitles = {
@@ -55,14 +97,17 @@ export function LaunchDialog({
   retryMessage: RefObject<string>
   onClosed: () => void
 }) {
+  useSyncExternalStore(subscribeMedia, mediaVersion)
   const [open, setOpen] = useState(true)
   const [editing, setEditing] = useState(false)
   const [message, setMessage] = useState<string>()
+  const [worktree, setWorktree] = useState<boolean>()
+  const [branch, setBranch] = useState<string>()
   const [baseRef, setBaseRef] = useState<string>()
   const [changed, setChanged] = useState(false)
   const [lastEngine] = useState(readLastEngine)
   const [selectedEngine, setSelectedEngine] = useState<T3Engine | null>(null)
-  const [projectEngine, setProjectEngine] = useState<T3Engine | null>(null)
+  const [projectValid, setProjectValid] = useState(true)
   const [engineValid, setEngineValid] = useState(true)
   const [liveEngine, setLiveEngine] = useState<ThreadEngineResult | null>(null)
   const path = "/tasks/" + taskId + "/t3/preview" + (streamId ? "?streamId=" + encodeURIComponent(streamId) : "")
@@ -99,6 +144,11 @@ export function LaunchDialog({
   else if (mode === "send") initialMessage = "请按最新 Task 和本次执行范围继续工作，并回报实际进展。"
   else if (mode === "retry") initialMessage = retryMessage.current
   const note = message ?? initialMessage
+  const isolated = worktree ?? (link?.dispatchWorktree !== 0)
+  const requestedBranch = branch ?? link?.dispatchBranch ?? ""
+  const context = preview?.sections.filter((part) => part.nodeKind) ?? []
+  const showContext = context.some(({ content }) => content !== "未填写") &&
+    context.every(({ content }) => content.length < 360)
   const start = baseRef ?? link?.dispatchBaseRef ?? "HEAD"
 
   // A second click on the control that just refreshed the preview must
@@ -111,27 +161,27 @@ export function LaunchDialog({
   }, [reviewing, query.isFetching])
 
   const action = useMutation({
-    mutationFn: async (command: "submit" | "sync" | "thaw" | FormData) => {
+    mutationFn: async (command: "submit" | "sync" | "thaw" | ProjectInput | { registerProject: string }) => {
       if (!preview) return
       const url = "/streams/" + preview.stream.id
-      if (command instanceof FormData && config) {
-        await api("/projects/" + config.id, "PATCH", {
-          ...Object.fromEntries(command),
-          defaultT3Engine: projectEngine,
-        })
+      if (typeof command === "object" && "name" in command) {
+        if (config) await api("/projects/" + config.id, "PATCH", command)
       } else if (command === "thaw") {
         // Move the row before the dialog restores focus to the new group or search.
         await write("/evolution/unfreeze", "POST", { nodeIds: [taskId] }, historyScope)
       } else if (command === "sync") {
         await api(url + "/sync", "POST", {})
-      } else if (command === "submit") {
+      } else {
         await saveTask(taskId)
         const expectedVersion = preview.version
         if (mode === "send") {
           return api<TaskExecution>(url + "/send", "POST", { message: note.trim(), expectedVersion })
         }
         const input = streamDispatch.safeParse({
-          baseRef: start,
+          worktree: isolated,
+          baseRef: isolated ? start : undefined,
+          branch: isolated ? requestedBranch.trim() : undefined,
+          registerProject: typeof command === "object" ? command.registerProject : undefined,
           retry: mode === "retry" || undefined,
           message: note.trim() || undefined,
           expectedVersion,
@@ -140,6 +190,9 @@ export function LaunchDialog({
         if (!input.success) throw Error("请填写有效的分支、标签或提交号。")
         return api<TaskExecution>(url + "/dispatch", "POST", input.data)
       }
+    },
+    onError: (error) => {
+      if (error instanceof ApiFailure && error.code === "t3_project_unregistered") setReviewing(true)
     },
     onSuccess: async (execution, command) => {
       if (command !== "thaw") setChanged(true)
@@ -165,7 +218,13 @@ export function LaunchDialog({
   })
 
   const busy = action.isPending || query.isFetching
-  const refreshRequired = action.error instanceof ApiFailure && action.error.status === 409
+  const conflict = action.error instanceof ApiFailure && action.error.status === 409 ? action.error : null
+  const registration = conflict?.code === "t3_project_unregistered"
+    ? (conflict.details as { directory: string }).directory : null
+  let submitLabel = `用 ${t3EngineShortLabel(activeEngine)} 派发`
+  if (mode === "send") submitLabel = "发送"
+  if (mode === "retry") submitLabel = `用 ${t3EngineShortLabel(activeEngine)} 重试`
+  if (registration) submitLabel = "注册并派发"
   const reload = () => {
     action.reset()
     setReviewing(true)
@@ -182,7 +241,7 @@ export function LaunchDialog({
   } else if (mode === "retry") {
     description = "先按原编号查找会话。找到后只关联，确认未找到时才重新派发。"
   } else if (mode === "dispatch") {
-    description = "确认后将在独立工作树中执行，并按阶段回报进展。"
+    description = "核对后发送，T3 会按阶段回报。"
   } else if (mode === "send") {
     description = "将下方内容发给原会话，继续执行并回报阶段。"
   }
@@ -190,6 +249,7 @@ export function LaunchDialog({
   return (
     <Dialog
       open={open}
+      disablePointerDismissal={reviewing}
       onOpenChange={(next) => { if (!action.isPending) setOpen(next) }}
       onOpenChangeComplete={(shown) => {
         if (!shown) {
@@ -199,7 +259,7 @@ export function LaunchDialog({
       }}
     >
       <DialogContent size="lg" finalFocus={finalFocus} showCloseButton={!action.isPending}
-        className="h-[clamp(360px,calc(100dvh-160px),700px)] gap-3">
+        className="gap-3">
         <DialogHeader className="flex-row items-center gap-3">
           <SendT3Icon className="size-9" />
           <div className="flex min-w-0 flex-col gap-1 pr-6">
@@ -210,42 +270,19 @@ export function LaunchDialog({
         <div key={editing ? "settings" : "handoff"}
           className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-1 wrap-anywhere [scrollbar-gutter:stable]">
           {query.error ? <Failure error={query.error} retry={reload} />
-            : !preview || query.isFetching ? <Loading label="正在核对 T3 项目与任务" />
+            : !preview || query.isFetching ? <Loading label={isNodeUploading(taskId) ? "正在等待图片上传" : "正在核对 T3 项目与任务"} />
             : editing && config ? (
-              <form
-                id="t3-project-settings"
-                className="flex flex-col gap-3"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  action.mutate(new FormData(event.currentTarget))
-                }}
-              >
-                <span className="font-medium">{config.name}</span>
-                <Field label="本机目录">
-                  <Input size="sm" name="localPath" defaultValue={config.localPath ?? ""} placeholder="Git 项目绝对路径" />
-                </Field>
-                <Field label="T3 项目标识（填写后优先使用）">
-                  <Input size="sm" name="t3ProjectId" defaultValue={config.t3ProjectId ?? ""} />
-                </Field>
-                <Field label="T3 环境标识（可选）">
-                  <Input size="sm" name="t3EnvironmentId" defaultValue={config.t3EnvironmentId ?? ""} />
-                </Field>
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">默认 T3 主控</span>
-                  <EngineEditor
-                    value={projectEngine}
-                    onChange={setProjectEngine}
-                    onValidityChange={setEngineValid}
-                    allowInherit
-                    disabled={busy}
-                  />
-                </div>
-              </form>
+              <ProjectForm id="t3-project-settings" project={config} busy={busy} onSubmit={action.mutate} onValidityChange={setProjectValid} />
             ) : (
               <>
                 {preview.issue && (
                   <Alert variant="info" role="status">
                     <AlertDescription>{preview.issue}</AlertDescription>
+                  </Alert>
+                )}
+                {preview.targetChanged && (
+                  <Alert variant="info" role="status">
+                    <AlertDescription>项目配置已变更。本次仍使用原派发目标，不会切换到新项目。</AlertDescription>
                   </Alert>
                 )}
                 {link && (
@@ -256,10 +293,12 @@ export function LaunchDialog({
                   </div>
                 )}
                 <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5" aria-label="执行目标">
-                  {preview.sections.filter((part) => !part.nodeKind).map(({ heading, content }) => (
+                  {preview.sections.filter((part) => !part.nodeKind).map(({ heading, content, format }) => (
                     <div key={heading} className="contents">
                       <dt className="text-muted-foreground">{heading}</dt>
-                      <dd className="whitespace-pre-wrap">{content}</dd>
+                      <dd className={format === "markdown" ? "min-w-0" : "min-w-0 whitespace-pre-wrap"}>
+                        <HandoffText content={content} format={format} />
+                      </dd>
                     </div>
                   ))}
                 </dl>
@@ -321,43 +360,72 @@ export function LaunchDialog({
                     )}
                   </div>
                 )}
-                {dispatch && (
-                  <Field label="工作树起点（分支、标签或提交号）">
-                    <Input size="sm" value={start} disabled={busy} onChange={(event) => setBaseRef(event.target.value)} />
-                  </Field>
-                )}
                 {(dispatch || mode === "send") && (
-                  <Field label={dispatch ? "补充执行范围与验收要求（可选）" : "消息"}>
+                  <Field label={dispatch ? "本次需求（可选，留空按卡片执行）" : "本次需求（续发消息）"}
+                    className="text-sm text-foreground">
                     <Textarea
                       value={note}
                       disabled={busy}
                       onChange={(event) => setMessage(event.target.value)}
-                      placeholder="说明这次要处理的内容和限制…"
+                      placeholder="说明要做什么、限制和验收要求…"
                     />
                   </Field>
                 )}
-                <Separator />
-                <dl className="flex flex-col gap-4" aria-label="交接内容">
-                  {preview.sections.map(({ nodeKind, heading, content }) => {
-                    if (!nodeKind) return null
-                    const Icon = kindIcons[nodeKind]
-                    return (
-                      <div key={heading} className="flex min-w-0 flex-col gap-1.5">
-                        <dt className="flex items-center gap-1.5 font-semibold">
-                          <Icon />
-                          {heading}
-                        </dt>
-                        <dd className="ml-2 border-l border-border pl-4 leading-relaxed whitespace-pre-wrap">
-                          {content}
-                        </dd>
+                {dispatch && (
+                  <div className="flex flex-col gap-2">
+                    <label className="flex items-center gap-2">
+                      <Checkbox checked={isolated} disabled={busy} onCheckedChange={setWorktree} />
+                      使用独立工作树
+                    </label>
+                    {isolated ? (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="新分支名（可选）">
+                          <Input size="sm" value={requestedBranch} placeholder="自动生成 remy/派发编号" disabled={busy}
+                            onChange={(event) => setBranch(event.target.value)} />
+                        </Field>
+                        <Field label="工作树起点（分支、标签或提交号）">
+                          <Input size="sm" value={start} disabled={busy} onChange={(event) => setBaseRef(event.target.value)} />
+                        </Field>
                       </div>
-                    )
-                  })}
-                </dl>
+                    ) : (
+                      <Alert variant="info" role="status">
+                        <AlertDescription>将在原项目目录直接执行，可能修改当前工作区的文件。</AlertDescription>
+                      </Alert>
+                    )}
+                  </div>
+                )}
+                <Separator />
+                <Collapsible defaultOpen={showContext}>
+                  <CollapsibleTrigger render={<Button type="button" variant="ghost" size="sm" />}>
+                    核对卡片详情、项目说明与上游内容 <ChevronDown />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <dl className="flex flex-col gap-3" aria-label="交接内容">
+                      {context.map(({ nodeKind, heading, content, format }) => {
+                        const Icon = kindIcons[nodeKind!]
+                        return (
+                          <div key={heading} className="flex min-w-0 flex-col gap-1.5">
+                            <dt className="flex items-center gap-1.5 font-medium">
+                              <Icon />{heading}
+                            </dt>
+                            <dd className={"ml-2 min-w-0 border-l border-border pl-4 leading-relaxed" + (format === "markdown" ? "" : " whitespace-pre-wrap")}>
+                              <HandoffText content={content} format={format} />
+                            </dd>
+                          </div>
+                        )
+                      })}
+                    </dl>
+                  </CollapsibleContent>
+                </Collapsible>
+                <HandoffImages preview={preview} />
               </>
             )}
         </div>
-        {action.error && (
+        {registration ? (
+          <Alert variant="info" role="status" className="wrap-anywhere">
+            <AlertDescription>此目录尚未注册到 T3。确认注册并派发到 {registration} 吗？</AlertDescription>
+          </Alert>
+        ) : action.error && (
           <Alert variant="destructive" role="status">
             <AlertDescription>{action.error.message}</AlertDescription>
           </Alert>
@@ -374,8 +442,8 @@ export function LaunchDialog({
           </Button>
           {!query.error && preview && (
             editing ? (
-              <Button type="submit" form="t3-project-settings" size="sm" disabled={busy || !engineValid}>保存并核对</Button>
-            ) : refreshRequired ? (
+              <Button type="submit" form="t3-project-settings" size="sm" disabled={busy || !projectValid}>保存并核对</Button>
+            ) : conflict && !registration ? (
               <Button type="button" size="sm" disabled={busy} onClick={reload}>刷新预览</Button>
             ) : (
               <>
@@ -383,7 +451,6 @@ export function LaunchDialog({
                   <Button type="button" size="sm" variant="outline" disabled={busy}
                     onClick={() => {
                       action.reset()
-                      setProjectEngine(preview.projectDefaultEngine)
                       setEditing(true)
                     }}>
                     编辑项目
@@ -405,15 +472,13 @@ export function LaunchDialog({
                     size="sm"
                     className="remy-key-btn"
                     disabled={busy || reviewing || (mode === "send" && !note.trim()) || (dispatch && !engineValid)}
-                    onClick={() => action.mutate("submit")}
+                    onClick={(event) => {
+                      // A double click can arrive before the mutation publishes its pending state.
+                      if (event.detail > 1) return
+                      action.mutate(registration ? { registerProject: registration } : "submit")
+                    }}
                   >
-                    {action.isPending
-                      ? "处理中…"
-                      : mode === "send"
-                        ? "发送"
-                        : mode === "retry"
-                          ? `用 ${t3EngineShortLabel(activeEngine)} 重试`
-                          : `用 ${t3EngineShortLabel(activeEngine)} 派发`}
+                    {action.isPending ? "处理中…" : submitLabel}
                   </Button>
                 )}
               </>

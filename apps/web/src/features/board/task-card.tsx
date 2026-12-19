@@ -71,7 +71,7 @@ export function TaskCard({
           "group-hover/task:opacity-100 group-focus-within/task:opacity-100",
         )}
       >
-        <CardActions node={n} edit={open} compact disabled={disabled} />
+        <CardActions node={n} edit={open} disabled={disabled} />
       </div>
     </div>
   )
@@ -103,7 +103,7 @@ export function TaskCard({
         compactStatus={compact}
         showProject={!compact}
         titleLines={expanded ? 2 : 1}
-        titleSlot={<TaskPreview task={n} open={open} disabled={disabled} lineage={lineage} />}
+        titleSlot={<TaskPreview anchor={ref} task={n} open={open} disabled={disabled} lineage={lineage} />}
         meta={meta}
         trailing={!preview && (
           <KanbanItemHandle
@@ -123,7 +123,7 @@ export function TaskCard({
             </PopoverTrigger>
             <PopoverContent className="w-fit" align="end">
               <PopoverTitle className="sr-only">{n.title}</PopoverTitle>
-              <CardActions node={n} compact disabled={disabled} edit={() => {
+              <CardActions node={n} disabled={disabled} edit={() => {
                 setMenuOpen(false)
                 open?.(n, menuTrigger.current ?? undefined)
               }} />

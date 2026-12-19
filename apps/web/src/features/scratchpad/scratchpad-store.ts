@@ -639,6 +639,17 @@ export class ScratchpadStore {
     }
   }
 
+  async flushProject(projectId: string) {
+    await this.creating.get(projectId)
+    const pending = () => Object.keys(this.local).filter((id) => {
+      const entry = this.local[id]
+      return entry.dirty && (entry.projectId ?? this.server.get(id)?.projectId) === projectId
+    })
+    for (const id of pending()) await this.flush(id)
+    // Autosave reports offline, conflicts and missing titles through store state.
+    if (pending().length) throw Error("草稿未能保存，项目尚未删除。请重试，或返回草稿簿检查标题和同步状态。")
+  }
+
   async resolve(id: string, keep: "server" | "local") {
     const s = this.server.get(id)
     if (!s) return

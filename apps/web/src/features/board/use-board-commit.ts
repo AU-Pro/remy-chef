@@ -73,6 +73,7 @@ export function useBoardCommit({
   setGroups,
 }: BoardCommitOptions) {
   const ask = usePrompt()
+  const dragged = useRef(false)
   const snapshotRef = useRef<BoardDragSnapshot | null>(null)
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -92,6 +93,7 @@ export function useBoardCommit({
   }
 
   const capture = (taskId: string) => {
+    dragged.current = true
     const task = data.tasks.find((item) => item.id === taskId)
     if (!task) return
     snapshotRef.current = {
@@ -187,5 +189,12 @@ export function useBoardCommit({
       }
     })
 
-  return { commit, capture, clear, snapshotRef }
+  // After Escape the pointer can still be down. Its release is not a card click.
+  const dragEvents = {
+    onPointerDownCapture: () => { dragged.current = false },
+    onClickCapture: (event: React.MouseEvent) => {
+      if (dragged.current && event.detail > 0) event.stopPropagation()
+    },
+  }
+  return { commit, capture, clear, snapshotRef, dragEvents }
 }

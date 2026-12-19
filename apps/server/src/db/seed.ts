@@ -1,7 +1,7 @@
 import { type SQLOutputValue } from "node:sqlite"
 import * as S from "@remy/shared"
 import { openDatabase, withTransaction, run, type DB } from "./index"
-import { columns, context, node } from "../domain/model"
+import { columns, context, inActiveProject, node } from "../domain/model"
 import { createDraft } from "../domain/drafts"
 import { localScan, suggestionType } from "../domain/cryo"
 import { createFrame, saveProject } from "../domain/layout"
@@ -222,6 +222,16 @@ function inspect(db: DB) {
   const present: Entry[] = [],
     dependencies = new Map<string, Set<string>>(),
     keep = new Set<string>()
+  const deleted = new Set(db.prepare("SELECT id FROM projects WHERE archived_at IS NOT NULL").all().map((p) => p.id))
+  // The fixture is in parent-first order. Protect the entire original sample,
+  // including absent rows that reload must not recreate in a deleted project.
+  for (const { table, row } of entries) {
+    if (deleted.has(row.id) || deleted.has(row.project_id) || deleted.has(row.task_node_id) ||
+        deleted.has(row.node_id) || deleted.has(row.stream_id) || deleted.has(row.source_node_id)) {
+      deleted.add(row.id)
+      keep.add(key(table, row.id))
+    }
+  }
   function link(child: string, parent: string) {
     if (!known.has(parent)) return
     if (!known.has(child)) {
@@ -247,7 +257,7 @@ function inspect(db: DB) {
         present.push({ table, row })
         if (
           table === "md_drafts" &&
-          (Number(row.revision) > 1 || row.status !== "active")
+          (Number(row.revision) > 1 || row.status !== "active" || deleted.has(row.project_id))
         )
           keep.add(child)
       }
@@ -288,28 +298,30 @@ function inspect(db: DB) {
       )
       .map(({ row }) => row.id),
   )
-  const attached = new Set(
-    present
-      .filter(
-        ({ table, row }) =>
-          table === "node_edges" &&
-          row.relation === "derive" &&
-          closed.has(String(row.source_node_id)),
-      )
-      .map(({ row }) => row.id),
-  )
   for (const id of closed) keep.add(key("nodes", id))
-  for (const id of attached) keep.add(key("node_edges", id))
+  const existingEdges = new Set<string>()
+  for (const { table, row } of present) {
+    if (table !== "node_edges") continue
+    existingEdges.add(row.id)
+    if (row.relation === "derive" && closed.has(String(row.source_node_id)))
+      keep.add(key(table, row.id))
+  }
   retainDependencies(keep)
   const removable = present.filter((e) => !keep.has(key(e.table, e.row.id)))
-  const missingEdges = entries.filter(
-    ({ table, row }) =>
-      table === "node_edges" &&
-      row.relation === "derive" &&
-      closed.has(String(row.source_node_id)) &&
-      !attached.has(row.id),
-  )
-  const skipTasks = new Set(missingEdges.map(({ row }) => row.target_node_id))
+  // A retained card owns its current relationships. A missing fixture edge
+  // might have been unlinked before a conversion or a different merge.
+  const skip = new Set<string>()
+  const detachedSources = new Set<SQLOutputValue>()
+  const skipTasks = new Set<SQLOutputValue>()
+  for (const { table, row } of entries) {
+    if (table !== "node_edges" || existingEdges.has(row.id)) continue
+    if (!keep.has(key("nodes", row.source_node_id)) && !keep.has(key("nodes", row.target_node_id))) continue
+    skip.add(key("node_edges", row.id))
+    skip.add(key("activity_events", row.activity_event_id))
+    if (row.relation === "merge") detachedSources.add(row.source_node_id)
+    if (row.relation === "derive" && closed.has(String(row.source_node_id)))
+      skipTasks.add(row.target_node_id)
+  }
   const skipStreams = new Set(
     entries
       .filter(
@@ -318,19 +330,21 @@ function inspect(db: DB) {
       )
       .map((e) => e.row.id),
   )
-  const skipEvents = new Set(
-    missingEdges.map(({ row }) => row.activity_event_id),
-  )
   const loadable = entries.filter(
     ({ table, row }) =>
       !keep.has(key(table, row.id)) &&
+      !skip.has(key(table, row.id)) &&
       !(table === "nodes" && skipTasks.has(row.id)) &&
       !skipTasks.has(row.task_node_id) &&
       !skipTasks.has(row.node_id) &&
-      !skipTasks.has(row.target_node_id) &&
-      !skipStreams.has(String(row.stream_id)) &&
-      !(table === "activity_events" && skipEvents.has(row.id)),
-  )
+      !skipStreams.has(String(row.stream_id)),
+  ).map((entry) => {
+    // A newly restored proposal without its merge is open. Never rewrite a
+    // retained source, which may already belong to a different requirement.
+    if (entry.table === "nodes" && detachedSources.has(entry.row.id))
+      return { table: entry.table, row: { ...entry.row, status: "open" } }
+    return entry
+  })
   const retained = present.length - removable.length
   return {
     clearable,
@@ -397,7 +411,8 @@ export function applySeed(db: DB, op: "clear" | "reload") {
 }
 function upgradeSampleLayout(db: DB) {
   const frame = db.prepare(`UPDATE canvas_frames SET x=?, width=?, layout_revision=layout_revision+1
-    WHERE id=? AND project_id='seed_project_1' AND x=? AND y=40 AND width=? AND height=? AND layout_revision=1`)
+    WHERE id=? AND project_id='seed_project_1' AND ${inActiveProject("canvas_frames")}
+      AND x=? AND y=40 AND width=? AND height=? AND layout_revision=1`)
   frame.run(24, 692, "seed_frame_1", 24, 580, 470)
   frame.run(772, 720, "seed_frame_2", 660, 640, 532)
 
@@ -413,7 +428,8 @@ function upgradeSampleLayout(db: DB) {
     [11, null, null, 445, 150, 485],
   ] as const
   const match = db.prepare(`SELECT 1 FROM nodes
-    WHERE id=? AND archived_at IS NULL AND project_id IS ? AND canvas_frame_id IS ? AND x=? AND y=? AND layout_revision=1`)
+    WHERE id=? AND archived_at IS NULL AND ${inActiveProject("nodes")}
+      AND project_id IS ? AND canvas_frame_id IS ? AND x=? AND y=? AND layout_revision=1`)
   const eligible = candidates
     .map(([id, project, f, oldX, y, newX]) => ({
       nodeId: "seed_node_" + id,

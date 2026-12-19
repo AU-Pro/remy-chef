@@ -16,8 +16,30 @@ import {
   type Context,
 } from "./model"
 import { compact, custom, matching, nextPosition } from "./placement"
+import { deleteFrame } from "./layout"
 import { writeHistory } from "./stages"
 import { cryoNode } from "./cryo"
+
+function initialPlacement(db: DB, projectId: string | null) {
+  const global = matching(columns(db, null), "clarify")
+  const local = custom(db, projectId) ? matching(columns(db, projectId), "clarify") : global
+  return {
+    board_column_id: local,
+    board_position: nextPosition(db, local, false, projectId),
+    global_board_column_id: global,
+    global_board_position: nextPosition(db, global, true, null),
+  }
+}
+
+function createMainStream(c: Context, id: string) {
+  run(
+    c.db,
+    "INSERT INTO task_work_streams(id,task_node_id,kind,title,position,required,stage) VALUES(?,?,'main','主线',0,1,'clarify')",
+    c.newId("stream"),
+    id,
+  )
+  writeHistory(c, node(c.db, id), null, "entered", null)
+}
 
 export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
   const {
@@ -36,11 +58,7 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
   const id = c.newId("node"),
     task = nodeKind === "task"
   if (!task && cardColor !== null) invalid("仅 Task 可以设置卡片颜色")
-  const global = task ? matching(columns(c.db, null), "clarify") : null
-  const local =
-    task && custom(c.db, projectId)
-      ? matching(columns(c.db, projectId), "clarify")
-      : global
+  const placement = task ? initialPlacement(c.db, projectId) : null
   run(
     c.db,
     `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,card_color,board_column_id,board_position,global_board_column_id,global_board_position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -55,21 +73,73 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     urgency,
     targetVersion,
     cardColor,
-    local,
-    local ? nextPosition(c.db, local, false, projectId) : null,
-    global,
-    global ? nextPosition(c.db, global, true, null) : null,
+    placement?.board_column_id ?? null,
+    placement?.board_position ?? null,
+    placement?.global_board_column_id ?? null,
+    placement?.global_board_position ?? null,
   )
-  if (task) {
-    run(
-      c.db,
-      "INSERT INTO task_work_streams(id,task_node_id,kind,title,position,required,stage) VALUES(?,?,'main','主线',0,1,'clarify')",
-      c.newId("stream"),
-      id,
-    )
-    writeHistory(c, node(c.db, id), null, "entered", null)
-  } else event(c, "node.created", id)
+  if (task) createMainStream(c, id)
+  else event(c, "node.created", id)
   return node(c.db, id)
+}
+
+function checkTaskRetraction(db: DB, task: S.WorkNode) {
+  if (db.prepare("SELECT 1 FROM task_work_streams WHERE task_node_id=? AND kind='batch'").get(task.id))
+    conflict("这个 Task 创建过执行批次，即使已取消也不能转回需求")
+  if (db.prepare(`SELECT 1 FROM t3_thread_links l JOIN task_work_streams s ON s.id=l.stream_id
+    WHERE s.task_node_id=?`).get(task.id))
+    conflict("这个 Task 已派发过，即使已解绑也不能转回需求")
+  // Every stage change, including dragging back or undoing, increases this revision.
+  if (task.stage !== "clarify" || task.stageRevision !== 1)
+    conflict("只有从未推进过的 Task 才能转回需求，拖回澄清也不能转换")
+}
+
+export function convertNode(c: Context, id: string, input: S.NodeConvert) {
+  if (c.actor.actorKind !== "human") conflict("转换卡片类型需要人工操作")
+  const { db } = c
+  const { fromKind, toKind, space, expectedBodyRevision } = input
+  const current = node(db, id)
+  if ((current.projectId ?? "none") !== space) conflict("卡片不在当前空间")
+  if (current.nodeKind !== fromKind) conflict("卡片类型已变化，请刷新后核对")
+  if (current.bodyRevision !== expectedBodyRevision) stale(current)
+  if (current.status !== "open") conflict("只有开放的卡片可以转换类型")
+  if (!S.conversionTargets[fromKind].includes(toKind))
+    invalid("只能在提案与需求、需求与 Task 之间逐级转换")
+
+  // Archived endpoints still participate in lineage. Only the source of a
+  // derivation can switch between proposal and requirement without unlinking.
+  const links = rows<Pick<S.Edge, "relation" | "sourceNodeId"> & { archived: number }>(db,
+    `SELECT e.relation,e.source_node_id,other.archived_at IS NOT NULL AS archived
+      FROM node_edges e JOIN nodes other ON other.id=CASE WHEN e.source_node_id=? THEN e.target_node_id ELSE e.source_node_id END
+      WHERE e.is_visual_only=0 AND (e.source_node_id=? OR e.target_node_id=?)
+      ORDER BY archived DESC`, id, id, id)
+  for (const link of links) {
+    if (link.relation === "derive" && link.sourceNodeId === id && toKind !== "task") continue
+    const name = link.relation === "merge" ? "合并" : link.relation === "split" ? "拆分" : "派生"
+    if (link.archived)
+      conflict(`与已归档卡片的${name}关系仍然保留，当前卡片无法转为${S.kindNames[toKind]}。归档后连线在画布上不可见。`)
+    conflict(`请先解除${name}关系，再转为${S.kindNames[toKind]}。`)
+  }
+  if (fromKind === "task") checkTaskRetraction(db, current)
+  const clock = now()
+  const placement = toKind === "task" ? initialPlacement(db, current.projectId) : {
+    board_column_id: null, board_position: null,
+    global_board_column_id: null, global_board_position: null,
+  }
+  patch(db, "nodes", id, {
+    node_kind: toKind, ...placement, card_color: null, last_progress_at: clock, updated_at: clock,
+  })
+  if (fromKind === "task") {
+    patch(db, "task_work_streams", current.streamId!, { cancelled_at: clock, updated_at: clock })
+    compact(db)
+  }
+  if (toKind === "task") {
+    const resumed = run(db, `UPDATE task_work_streams SET cancelled_at=NULL,updated_at=?
+      WHERE task_node_id=? AND kind='main'`, clock, id)
+    if (!resumed.changes) createMainStream(c, id)
+  }
+  event(c, "node.converted", id, { fromKind, toKind })
+  return node(db, id)
 }
 export function updateNode(
   c: Context,
@@ -104,19 +174,48 @@ export function duplicate(c: Context, id: string) {
     y: n.y + 48,
   })
 }
-export function archive(c: Context, id: string) {
+function archiveNodes(c: Context, targets: Pick<S.WorkNode, "id" | "nodeKind">[]) {
   if (c.actor.actorKind !== "human") conflict("归档需要人工确认")
-  const n = node(c.db, id)
-  run(
-    c.db,
-    "UPDATE nodes SET archived_at=?,updated_at=? WHERE id=?",
-    now(),
-    now(),
-    id,
-  )
-  if (n.nodeKind === "task") compact(c.db)
-  event(c, "node.archived", id)
+  const clock = now()
+  for (const { id } of targets) {
+    run(c.db, "UPDATE nodes SET archived_at=?,updated_at=? WHERE id=?", clock, clock, id)
+    event(c, "node.archived", id)
+  }
+  if (targets.some((n) => n.nodeKind === "task")) compact(c.db)
+}
+export function archive(c: Context, id: string) {
+  archiveNodes(c, [node(c.db, id)])
   return { id }
+}
+export function deleteSelection(c: Context, { space, nodeIds, edgeIds, frameIds }: S.CanvasDelete) {
+  const pid = space === "none" ? null : project(c.db, space).id
+  const targets = rows<Pick<S.WorkNode, "id" | "nodeKind">>(c.db,
+    `SELECT id,node_kind FROM nodes WHERE project_id IS ? AND archived_at IS NULL
+      AND id IN (SELECT value FROM json_each(?))`, pid, JSON.stringify(nodeIds))
+  if (targets.length !== nodeIds.length) conflict("选中卡片已离开当前空间")
+  const edges = rows<S.Edge>(c.db,
+    `SELECT e.* FROM node_edges e
+      JOIN nodes a ON a.id=e.source_node_id JOIN nodes b ON b.id=e.target_node_id
+      WHERE e.id IN (SELECT value FROM json_each(?))
+        AND a.project_id IS ? AND b.project_id IS ? AND a.archived_at IS NULL AND b.archived_at IS NULL`,
+    JSON.stringify(edgeIds), pid, pid)
+  if (edges.length !== edgeIds.length) conflict("所选连线不存在或已离开当前空间")
+  const frames = c.db.prepare(`SELECT id FROM canvas_frames WHERE project_id IS ?
+    AND id IN (SELECT value FROM json_each(?))`).all(pid, JSON.stringify(frameIds))
+  if (frames.length !== frameIds.length) conflict("所选矩形框不存在或已离开当前空间")
+  archiveNodes(c, targets)
+  // Archiving an endpoint already hides the edge. Keep that relationship intact.
+  const archived = new Set(nodeIds)
+  const removed = edges.filter((e) => !archived.has(e.sourceNodeId) && !archived.has(e.targetNodeId))
+  for (const edge of removed) {
+    run(c.db, "DELETE FROM node_edges WHERE id=?", edge.id)
+    if (edge.relation === "merge")
+      run(c.db, `UPDATE nodes SET status='open',updated_at=? WHERE id=? AND status='merged'
+        AND NOT EXISTS (SELECT 1 FROM node_edges WHERE source_node_id=nodes.id AND relation='merge')`,
+      now(), edge.sourceNodeId)
+  }
+  for (const id of frameIds) deleteFrame(c, id)
+  return { nodeIds, edgeIds: removed.map((e) => e.id), frameIds }
 }
 function source(db: DB, id: string) {
   const n = node(db, id)
@@ -221,9 +320,11 @@ function children(db: DB, id: string) {
   )
 }
 function sources(db: DB, id: string) {
+  // Undo reinserts an edge. Its original event keeps the merge selection order.
   return rows<{ sourceNodeId: string }>(
     db,
-    "SELECT source_node_id FROM node_edges WHERE target_node_id=? AND relation='merge' AND is_visual_only=0 ORDER BY rowid",
+    `SELECT e.source_node_id FROM node_edges e LEFT JOIN activity_events a ON a.id=e.activity_event_id
+      WHERE e.target_node_id=? AND e.relation='merge' AND e.is_visual_only=0 ORDER BY a.rowid,e.rowid`,
     id,
   ).flatMap((e) => allNodes(db, "n.id=?", e.sourceNodeId))
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import { rmSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -9,7 +10,7 @@ import { openDatabase, root, withTransaction } from "../apps/server/src/db"
 import { context } from "../apps/server/src/domain/model"
 import { createNode } from "../apps/server/src/domain/nodes"
 import { createApp } from "../apps/server/src/routes/app"
-import { setup, snapshot, temp } from "./support"
+import { fileSetup, png, setup, snapshot, temp } from "./support"
 
 const serverRequire = createRequire(join(root, "apps/server/package.json"))
 const { Client } = serverRequire("@modelcontextprotocol/sdk/client/index.js")
@@ -164,4 +165,47 @@ it("Agent 项目与任务只公开校验后的主控，损坏配置和凭据不�
   db.prepare("UPDATE projects SET default_t3_engine_json=?").run(unsafe)
   db.prepare("UPDATE t3_thread_links SET dispatch_engine_json=?").run(unsafe)
   assert.deepEqual(read(), [null, null])
+})
+
+it("CLI 与 MCP 的五种节点详情解析本机图片，列表和 HTTP 详情不暴露路径", async (t) => {
+  const { c, dbPath, mediaDir, upload, req } = fileSetup(t)
+  const { url } = await (await upload(png)).json()
+  const missing = "/api/media/" + randomUUID()
+  const image = join(mediaDir, url.slice(-36) + ".png")
+  const bodyMd = "![](" + url + ")\n![缺失][x]\n\n[x]: " + missing
+  const media = [{ url, path: image }, { url: missing, path: null }]
+  const args = ["--disable-warning=ExperimentalWarning", "--import", "tsx", "apps/server/src/agent.ts"]
+  const env = { ...process.env, REMY_DB_PATH: dbPath }
+  const client = new Client({ name: "remy-media", version: "1" })
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [...args, "mcp"], env, cwd: root }))
+  const cli = (action: string, input: object) => {
+    const result = spawnSync(process.execPath, [...args, "nodes", action, JSON.stringify(input)], {
+      env, cwd: root, encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const mcp = async (name: string, input: object) => {
+    const result = await client.callTool({ name, arguments: input })
+    assert.ok(!result.isError, result.content[0].text)
+    return JSON.parse(result.content[0].text)
+  }
+  try {
+    for (const nodeKind of ["idea", "proposal", "requirement", "task", "note"] as const) {
+      const { id } = createNode(c, { nodeKind, title: nodeKind, bodyMd })
+      const input = { nodeId: id }
+      assert.deepEqual(cli("show", input).media, media)
+      assert.deepEqual((await mcp("remy_get_node", input)).media, media)
+      const detail = await req("GET", "/nodes/" + id)
+      assert.ok(!("media" in detail))
+      assert.ok(!JSON.stringify(detail).includes(mediaDir))
+    }
+    for (const list of [cli("list", {}), await mcp("remy_list_nodes", {})]) {
+      assert.equal(list.length, 5)
+      assert.ok(!JSON.stringify(list).includes(mediaDir))
+      for (const item of list) assert.ok(!("media" in item))
+    }
+  } finally {
+    await client.close()
+  }
 })

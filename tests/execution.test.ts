@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { once } from "node:events"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,6 +13,7 @@ import { context, node, project } from "../apps/server/src/domain/model"
 import { createNode, freeze, updateNode } from "../apps/server/src/domain/nodes"
 import { transition } from "../apps/server/src/domain/stages"
 import { createBatch, reportStage, taskExecution } from "../apps/server/src/domain/t3"
+import { fakeAuth, fakeProjects } from "./t3-project-fixture"
 import { listen } from "../apps/server/src/routes/listen"
 
 describe("Task 执行面板", () => {
@@ -32,15 +33,15 @@ describe("Task 执行面板", () => {
   async function fixture(t: TestContext, configured = true) {
     const dir = mkdtempSync(join(tmpdir(), "remy-execution-"))
     const db = openDatabase(join(dir, "test.sqlite"))
+    const registry = await fakeProjects(t, dir, "test")
     const fake = join(dir, "fake-t3.cjs")
     const previous = process.env.REMY_T3_BIN
     const previousHome = process.env.T3CODE_HOME
     process.env.REMY_T3_BIN = fake
     process.env.T3CODE_HOME = dir
-    mkdirSync(join(dir, "userdata"))
-    writeFileSync(join(dir, "userdata", "environment-id"), "test")
     writeFileSync(fake, `#!${process.execPath}
       const fs = require("node:fs")
+      ${fakeAuth}
       const command = process.argv[3]
       fs.appendFileSync(__dirname + "/commands", command + "\\n")
       if (command === "send") fs.writeFileSync(__dirname + "/recipient", process.argv.at(-2))
@@ -48,6 +49,11 @@ describe("Task 执行面板", () => {
         worktreePath: "/tmp/isolated/work", pendingRequestCount: 0,
         pullRequests: ["https://example.org/pull/7"] }
       if (command === "start") fs.writeFileSync(__dirname + "/args", JSON.stringify(process.argv))
+      if (fs.existsSync(__dirname + "/args")) {
+        const args = JSON.parse(fs.readFileSync(__dirname + "/args"))
+        thread.projectId = args.at(-2)
+        if (!args.includes("--worktree")) thread.worktreePath = null
+      }
       if (command === "start" || command === "send") {
         fs.writeFileSync(__dirname + "/" + command, fs.readFileSync(0))
         if (fs.existsSync(__dirname + "/fail")) process.exit(1)
@@ -88,8 +94,135 @@ describe("Task 执行面板", () => {
     const title = page.getByRole("button", { name: task.title, exact: true })
     const panel = page.locator(".detail-subpanel[data-open]")
     const tool = (name: string) => page.getByRole("toolbar", { name: "详情操作" }).getByRole("button", { name })
-    return { page, panel, title, tool, c, db, task, dir }
+    return { page, panel, title, tool, c, db, task, dir, registry }
   }
+
+  it("从工作空间下拉新建，再通过原菜单选目录，取消保留，切换或清空目录移除旧 ID", async (t) => {
+    const { page, db, dir } = await fixture(t)
+    await page.goto("/board")
+    const workspace = page.getByLabel("切换工作空间", { exact: true })
+    const filter = page.getByLabel("项目筛选", { exact: true })
+    await workspace.waitFor()
+    assert.equal(await page.getByRole("button", { name: "新建项目", exact: true }).count(), 0)
+    const original = await workspace.innerText()
+    const originalFilter = await filter.innerText()
+    const option = page.getByRole("option", { name: "新建项目", exact: true })
+    await filter.click()
+    await page.getByRole("listbox").waitFor()
+    assert.equal(await option.count(), 0)
+    await page.keyboard.press("Escape")
+    await page.getByRole("listbox").waitFor({ state: "hidden" })
+    await workspace.click()
+    await option.waitFor()
+    assert.deepEqual((await page.getByRole("option").allTextContents()).slice(0, 2), ["新建项目", "无项目"])
+    const create = page.getByRole("dialog", { name: "新建项目" })
+    await option.click()
+    await create.getByRole("button", { name: "取消" }).click()
+    await create.waitFor({ state: "hidden" })
+    assert.equal(await workspace.innerText(), original)
+    assert.equal(await filter.innerText(), originalFilter)
+    await workspace.click()
+    await option.click()
+    await create.getByRole("button", { name: "保存" }).click()
+    assert.ok(await create.isVisible())
+    await create.getByLabel("项目名").fill("只填名称")
+    assert.equal(await create.getByLabel("T3 项目 ID").isVisible(), false)
+    await create.getByRole("button", { name: "保存" }).click()
+    await create.waitFor({ state: "hidden" })
+    const saved = () => db.prepare("SELECT * FROM projects WHERE name='只填名称'").get()!
+    assert.equal(saved().local_path, null)
+    const open = async () => {
+      await page.getByRole("button", { name: "项目操作" }).click()
+      await page.getByRole("menuitem", { name: "新建项目" }).waitFor()
+      await page.getByRole("menuitem", { name: "编辑项目" }).click()
+    }
+    await open()
+    const edit = page.getByRole("dialog", { name: "编辑项目" })
+    await edit.getByLabel("项目说明").fill("随卡片交给 T3")
+    await edit.getByLabel("项目图标").fill("🍳")
+    await edit.getByLabel("项目分类色").getByLabel("蓝色").click()
+    await edit.getByText(T3_ENGINE_PRESETS[1].label, { exact: true }).click()
+    const path = edit.getByLabel("本机目录")
+    await path.fill("/tmp/old")
+    await edit.getByRole("button", { name: "高级设置" }).click()
+    const id = edit.getByLabel("T3 项目 ID")
+    await id.fill("old")
+    let directory: string | null = null
+    await page.route("**/api/projects/pick-directory", (route) => route.fulfill({ json: { directory } }))
+    const picker = edit.getByRole("button", { name: "选择目录" })
+    await picker.click()
+    await picker.click({ trial: true })
+    assert.equal(await path.inputValue(), "/tmp/old")
+    assert.equal(await id.inputValue(), "old")
+    directory = dir
+    await picker.click()
+    await picker.click({ trial: true })
+    assert.equal(await path.inputValue(), dir)
+    assert.equal(await id.inputValue(), "")
+    await id.fill("new")
+    await edit.getByRole("button", { name: "保存" }).click()
+    await edit.waitFor({ state: "hidden" })
+    assert.equal(saved().description, "随卡片交给 T3")
+    assert.equal(saved().local_path, dir)
+    assert.equal(saved().t3_project_id, "new")
+    await open()
+    await edit.getByRole("button", { name: "清空目录" }).click()
+    await edit.getByRole("button", { name: "保存" }).click()
+    await edit.waitFor({ state: "hidden" })
+    assert.equal(saved().local_path, null)
+    assert.equal(saved().t3_project_id, null)
+    assert.equal(saved().description, "随卡片交给 T3")
+    assert.equal(saved().icon, "🍳")
+    assert.equal(saved().color, "blue")
+    assert.deepEqual(JSON.parse(String(saved().default_t3_engine_json)), T3_ENGINE_PRESETS[1].engine)
+  })
+
+  it("补齐目录后显式确认注册，关闭工作树，换配置后续发仍锁定原会话", async (t) => {
+    const { page, task, db, dir, registry } = await fixture(t, false)
+    registry.projects = []
+    await page.goto("/board")
+    const launch = page.getByRole("button", { name: "发送到 T3 · " + task.title })
+    await launch.click()
+    const dialog = page.locator('[data-slot="dialog-content"][data-open]')
+    await dialog.getByRole("button", { name: "编辑项目" }).click()
+    await page.route("**/api/projects/pick-directory", (route) => route.fulfill({ json: { directory: dir } }))
+    await dialog.getByRole("button", { name: "选择目录" }).click()
+    await dialog.getByLabel("项目说明").fill("确保导入结果可追溯")
+    await dialog.getByRole("button", { name: "保存并核对" }).click()
+    await dialog.getByText("来自 Remy 个人工作看板").waitFor()
+    await dialog.getByText(task.title, { exact: true }).waitFor()
+    await dialog.getByText("确保导入结果可追溯").waitFor()
+    await dialog.getByLabel("本次需求").fill("核对每行")
+    await dialog.getByLabel("新分支名").fill("draft")
+    await dialog.getByRole("checkbox", { name: "使用独立工作树" }).click()
+    await dialog.getByText(/原项目目录直接执行/).waitFor()
+    assert.equal(await dialog.getByLabel("工作树起点").count(), 0)
+    await dialog.getByRole("button", { name: "用 Codex 派发" }).dblclick()
+    const register = dialog.getByRole("button", { name: "注册并派发" })
+    await register.waitFor()
+    assert.ok((await dialog.getByRole("status").filter({ hasText: "尚未注册" }).innerText()).includes(realpathSync(dir)))
+    assert.deepEqual(registry.commands, [])
+    assert.equal(existsSync(join(dir, "start")), false)
+    await register.click()
+    await dialog.waitFor({ state: "hidden" })
+    assert.equal(registry.commands.length, 1)
+    const args = JSON.parse(readFileSync(join(dir, "args"), "utf8"))
+    assert.equal(args.at(-2), registry.commands[0].projectId)
+    assert.ok(!args.includes("--worktree") && !args.includes("--branch"))
+    const body = readFileSync(join(dir, "start"), "utf8")
+    assert.match(body, /本次需求：核对每行/)
+    assert.match(body, /确保导入结果可追溯/)
+    db.exec("UPDATE projects SET local_path=NULL,t3_project_id='changed-project'")
+    await launch.click()
+    await dialog.getByText(/项目配置已变更/).waitFor()
+    await dialog.getByText(registry.commands[0].projectId, { exact: true }).waitFor()
+    assert.equal(await dialog.getByRole("checkbox").count(), 0)
+    assert.equal(await dialog.getByLabel("新分支名").count(), 0)
+    assert.doesNotMatch(await dialog.innerText(), /changed-project/)
+    await dialog.getByRole("button", { name: "发送", exact: true }).click()
+    await dialog.waitFor({ state: "hidden" })
+    assert.equal(readFileSync(join(dir, "recipient"), "utf8"), "work")
+  })
 
   it("缺少项目目录时提供设置入口，读取出错后可在原位重试", async (t) => {
     const { page, panel, title, tool } = await fixture(t, false)
@@ -117,7 +250,7 @@ describe("Task 执行面板", () => {
     }
     saveProject(c, { defaultT3Engine: engine }, task.projectId!)
     await page.goto("/board")
-    const settings = page.getByRole("button", { name: "项目设置", exact: true })
+    const settings = page.getByRole("button", { name: "本地验证 · 项目设置" })
     const dialog = page.getByRole("dialog", { name: "编辑项目" })
     const save = dialog.getByRole("button", { name: "保存项目" })
     const provider = dialog.getByLabel("Provider", { exact: true })
@@ -229,7 +362,7 @@ describe("Task 执行面板", () => {
     assert.equal(existsSync(join(dir, "start")), false)
     await dispatch.click()
     await dialog.getByLabel("工作树起点", { exact: false }).fill("release")
-    await dialog.getByLabel(/补充执行范围/).fill("只核对字段映射")
+    await dialog.getByLabel(/本次需求/).fill("只核对字段映射")
     writeFileSync(join(dir, "fail"), "")
     await dialog.getByRole("button", { name: /用 .+ 派发/ }).click()
     await panel.getByText("派发未确认").waitFor()
@@ -241,12 +374,12 @@ describe("Task 执行面板", () => {
     const retry = page.getByRole("dialog", { name: "核对并重试派发" })
     await retry.getByText(new RegExp(first.dispatchCode)).waitFor()
     assert.equal(await retry.getByLabel(/工作树起点/).inputValue(), "release")
-    assert.equal(await retry.getByLabel(/补充执行范围/).inputValue(), "只核对字段映射")
+    assert.equal(await retry.getByLabel(/本次需求/).inputValue(), "只核对字段映射")
     await retry.getByRole("button", { name: /用 .+ 重试/ }).click()
     await panel.getByText("T3 等待中").waitFor()
     assert.equal(taskExecution(db, task.id).links[0].dispatchCode, first.dispatchCode)
     const args: string[] = JSON.parse(readFileSync(join(dir, "args"), "utf8"))
-    assert.ok(args.includes(dir))
+    assert.equal(args.at(-2), "project-1")
     assert.equal(args[args.indexOf("--worktree") + 1], "release")
     assert.equal(args[args.indexOf("--branch") + 1], "remy/" + first.dispatchCode)
     assert.doesNotMatch(await panel.innerText(), /等你确认/)
@@ -316,10 +449,11 @@ describe("Task 执行面板", () => {
     await panel.getByText("T3 等待中").waitFor()
     const corrected = taskExecution(db, task.id).links[0]
     assert.equal(corrected.dispatchCode, first.dispatchCode)
-    assert.equal(corrected.dispatchProject, dir)
+    assert.equal(corrected.dispatchProject, "project-1")
+    assert.ok(corrected.dispatchDirectory?.endsWith(dir))
     assert.equal(corrected.dispatchBaseRef, "origin/main")
     const args: string[] = JSON.parse(readFileSync(join(dir, "args"), "utf8"))
-    assert.equal(args.at(-2), dir)
+    assert.equal(args.at(-2), "project-1")
     assert.equal(args[args.indexOf("--worktree") + 1], "origin/main")
   })
 
@@ -534,7 +668,7 @@ describe("Task 执行面板", () => {
     await page.goto("/board")
     await page.getByRole("button", { name: "发送到 T3 · " + task.title, exact: true }).click()
     const dialog = page.locator('[data-slot="dialog-content"][data-open]')
-    const note = dialog.getByLabel(/补充执行范围/)
+    const note = dialog.getByLabel(/本次需求/)
     await note.fill("保留一次补充说明")
     const refetched = page.waitForResponse("**/api/board?*")
     transition(c, task.streamId!, { action: "advance", expectedStageRevision: 1 })
@@ -568,7 +702,7 @@ describe("Task 执行面板", () => {
       await fridge.getByRole("button", { name: "发送到 T3 · " + task.title }).click()
       const dialog = page.locator('[data-slot="dialog-content"][data-open]')
       await dialog.getByRole("button", { name: "解冻并核对" }).click()
-      const note = dialog.getByLabel(/补充执行范围/)
+      const note = dialog.getByLabel(/本次需求/)
       await note.fill("仅核对新增的工作表")
       const refetched = page.waitForResponse("**/api/cryo")
       external++
@@ -605,7 +739,7 @@ describe("Task 执行面板", () => {
         await launch.click()
         const dialog = page.getByRole("dialog", { name: /解冻后发送到 T3|确认派发到 T3/ })
         await dialog.getByRole("button", { name: "解冻并核对" }).click()
-        await dialog.getByLabel(/补充执行范围/).waitFor()
+        await dialog.getByLabel(/本次需求/).waitFor()
         if (cancel) await dialog.getByRole("button", { name: "取消" }).click()
         else await page.keyboard.press("Escape")
         await dialog.waitFor({ state: "hidden" })
@@ -642,6 +776,7 @@ describe("Task 执行面板", () => {
     updateNode(c, task.id, { bodyMd: "有变化\n" + "验收".repeat(4000), expectedBodyRevision: task.bodyRevision })
     await confirm.click()
     await dialog.getByRole("button", { name: "刷新预览" }).click()
+    await dialog.getByRole("button", { name: /核对卡片详情/ }).click()
     await dialog.getByText(/有变化/).waitFor()
     assert.ok(!existsSync(join(dir, "commands")))
     assert.ok(await dialog.evaluate((element) => {

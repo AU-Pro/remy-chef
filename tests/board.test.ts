@@ -15,7 +15,7 @@ function drag(task: WorkNode, toColumnId: string): BoardMove {
   }
 }
 
-describe("人工拖动推进主线", () => {
+describe("人工拖动调整主线", () => {
   it("方案中可直接拖到执行中和待验收，每次只记录一次真实的阶段变化", async (t) => {
     const { db, req, make } = setup(t)
     const task = await make("task", "本地任务")
@@ -32,7 +32,7 @@ describe("人工拖动推进主线", () => {
     const before = snapshot(db)
     const stale = await req("POST", "/board/moves", build, 409)
     assert.equal(stale.error.code, "revision_conflict")
-    await req("POST", "/board/moves", drag(coding, "global_plan"), 409)
+    await req("POST", "/board/moves", { ...drag(coding, "global_plan"), action: "advance" }, 409)
     await req("POST", "/board/moves", drag(coding, "global_done"), 409)
     await req("POST", "/board/moves", { ...drag(coding, "global_done"), action: "accept" }, 409)
     assert.deepEqual(snapshot(db), before)
@@ -51,9 +51,71 @@ describe("人工拖动推进主线", () => {
       [4, "coding", "human_accept", "human", null],
     ])
     await req("POST", "/board/moves", drag(accept, "global_done"), 409)
+    await req("POST", "/board/moves", drag(accept, "global_plan"), 409)
+    await req("POST", "/board/moves", { ...drag(accept, "global_plan"), action: "return", reason: " " }, 409)
     const done = await req("POST", "/board/moves", { ...drag(accept, "global_done"), action: "accept" })
     assert.equal(done.status, "completed")
     await req("POST", "/board/moves", drag(done, "global_accept"), 409)
+    await req("POST", "/board/moves", drag(done, "global_inbox"), 409)
+  })
+
+  it("方案、执行可在同轮拖回，跨列只记录实际起止，人工验收退回仍开新一轮", async (t) => {
+    const { db, req, make } = setup(t)
+    let task = await make("task", "迭代方案")
+    const step = async (to: string, stage: string, revision: number) => {
+      task = await req("POST", "/board/moves", drag(task, to))
+      assert.deepEqual([task.stage, task.stageRevision, task.roundNo, task.globalBoardColumnId, task.boardColumnId],
+        [stage, revision, 1, to, to])
+    }
+    await step("global_plan", "plan", 2)
+    await step("global_inbox", "clarify", 3)
+    await step("global_build", "coding", 4)
+    await step("global_plan", "plan", 5)
+    await step("global_build", "coding", 6)
+    await step("global_inbox", "clarify", 7)
+    await step("global_accept", "human_accept", 8)
+    task = await req("POST", "/board/moves", { ...drag(task, "global_plan"), action: "return", reason: "补需求" })
+    assert.deepEqual([task.stage, task.stageRevision, task.roundNo], ["plan", 9, 2])
+    const back = await req("POST", "/board/moves", drag(task, "global_inbox"))
+    assert.deepEqual([back.stage, back.stageRevision, back.roundNo], ["clarify", 10, 2])
+    const history = db.prepare(`SELECT stage_revision,round_no,from_stage,to_stage,action FROM stage_history
+      WHERE stream_id=? AND action IN ('entered','returned') ORDER BY stage_revision`).all(task.streamId)
+    assert.deepEqual(history.map((h) => Object.values(h)), [
+      [1, 1, null, "clarify", "entered"], [3, 1, "plan", "clarify", "entered"],
+      [5, 1, "coding", "plan", "entered"], [7, 1, "coding", "clarify", "entered"],
+      [9, 2, "human_accept", "plan", "returned"], [10, 2, "plan", "clarify", "entered"],
+    ])
+    const process = await req("GET", "/tasks/" + task.id + "/process")
+    assert.equal(process.history.at(-1).summary, "从规划拖回澄清")
+    assert.equal(process.events[0].type, "stage.entered")
+    assert.equal(JSON.parse(process.events[0].payloadJson).summary, "从规划拖回澄清")
+  })
+
+  it("回退仅限人工拖动，冻结、旧版本和详情命令均不能改阶段", async (t) => {
+    const { db, req, make } = setup(t)
+    const task = await make("task", "人工回退")
+    const testing = await req("POST", "/board/columns", {
+      scope: "global", name: "执行末尾", boundStages: ["testing"],
+    }, 201)
+    const current = await req("POST", "/board/moves", drag(task, testing.id))
+    const back = drag(current, "global_plan")
+    const before = snapshot(db)
+    for (const actorKind of ["agent", "bridge"] as const)
+      assert.throws(() => move(context(db, { actorKind, actorId: "local", source: "http" }), back), { status: 409 })
+    await req("POST", "/board/moves", { ...back, action: "moveBack" }, 422)
+    await req("POST", "/board/moves", { ...back, action: "return", reason: "不能当作验收退回" }, 409)
+    const path = "/streams/" + task.streamId + "/stage"
+    await req("POST", path, { action: "moveBack", toStage: "plan", expectedStageRevision: 2 }, 422)
+    await req("POST", path, { action: "advance", toStage: "plan", expectedStageRevision: 2 }, 409)
+    const stale = await req("POST", "/board/moves", { ...back, expectedStageRevision: 1 }, 409)
+    assert.equal(stale.error.code, "revision_conflict")
+    assert.deepEqual(snapshot(db), before)
+    await req("POST", "/evolution/freeze", { nodeIds: [task.id] })
+    const frozen = snapshot(db)
+    await req("POST", "/board/moves", back, 409)
+    assert.deepEqual(snapshot(db), frozen)
+    await req("POST", "/evolution/unfreeze", { nodeIds: [task.id] })
+    assert.equal((await req("POST", "/board/moves", back)).stage, "plan")
   })
 
   it("身份与拖动来源由服务端决定，详情和非人工调用不能跨步骤", async (t) => {
@@ -103,7 +165,7 @@ describe("人工拖动推进主线", () => {
     const coding = await req("POST", "/board/moves", drag(task, "global_build"))
     assert.equal(coding.stage, "coding")
     assert.equal(db.prepare("SELECT awaiting_report FROM t3_thread_links").get()!.awaiting_report, 1)
-    await req("POST", batches, { title: "必需" }, 201)
+    const required = await req("POST", batches, { title: "必需" }, 201)
     const projected = (await req("GET", "/nodes/" + task.id)).node
     assert.equal(projected.stage, "clarify")
     const testing = await req("POST", "/board/columns", {
@@ -119,6 +181,14 @@ describe("人工拖动推进主线", () => {
       assert.match(result.error.message, message)
     }
     assert.deepEqual(snapshot(db), before)
+    const batch = required.streams.find((s: { title: string }) => s.title === "必需")
+    const plan = await req("POST", "/streams/" + batch.id + "/stage", {
+      action: "advance", expectedStageRevision: 1,
+    })
+    assert.equal(plan.stage, "plan")
+    const projectedPlan = snapshot(db)
+    await req("POST", "/board/moves", drag(plan, "global_inbox"), 409)
+    assert.deepEqual(snapshot(db), projectedPlan)
   })
 })
 
