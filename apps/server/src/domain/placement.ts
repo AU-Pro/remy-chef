@@ -1,6 +1,6 @@
 import type { Board, BoardView, Column, Stage, WorkNode } from "@remy/shared"
 import { rows, type DB } from "../db"
-import { columns, invalid, node, nodeRef, nodes, project } from "./model"
+import { columns, inActiveProject, invalid, node, nodeRef, nodes, project } from "./model"
 
 export function custom(db: DB, pid: string | null) {
   return !!pid && project(db, pid).boardMode === "custom"
@@ -61,8 +61,8 @@ export function board(db: DB, view: BoardView): Board {
        (SELECT count(*) FROM node_edges WHERE target_node_id=p.id AND relation='merge' AND is_visual_only=0) AS source_count
      FROM node_edges d JOIN nodes p ON p.id=d.source_node_id
      LEFT JOIN nodes o ON o.id=(
-       SELECT source_node_id FROM node_edges
-       WHERE target_node_id=p.id AND relation='merge' AND is_visual_only=0 ORDER BY rowid LIMIT 1
+       SELECT e.source_node_id FROM node_edges e LEFT JOIN activity_events a ON a.id=e.activity_event_id
+       WHERE e.target_node_id=p.id AND e.relation='merge' AND e.is_visual_only=0 ORDER BY a.rowid,e.rowid LIMIT 1
      )
      WHERE d.relation='derive' AND d.is_visual_only=0 AND d.target_node_id IN (SELECT value FROM json_each(?))`,
     JSON.stringify(all.map(({ id }) => id)),
@@ -96,12 +96,14 @@ export function board(db: DB, view: BoardView): Board {
     lineage,
   }
 }
-// Global order is canonical for inherited boards. A single SQL window rebuilds its project projections.
+const activeTasks = `node_kind='task' AND archived_at IS NULL AND ${inActiveProject("nodes")}`
+
+// Global order is canonical for inherited boards. Leave deleted projects' positions intact.
 export function compact(db: DB) {
-  db.exec(`WITH ordered AS MATERIALIZED (SELECT id,row_number() OVER(PARTITION BY global_board_column_id ORDER BY global_board_position,id)-1 AS pos FROM nodes WHERE node_kind='task' AND archived_at IS NULL)
+  db.exec(`WITH ordered AS MATERIALIZED (SELECT id,row_number() OVER(PARTITION BY global_board_column_id ORDER BY global_board_position,id)-1 AS pos FROM nodes WHERE ${activeTasks})
   UPDATE nodes SET global_board_position=ordered.pos FROM ordered WHERE nodes.id=ordered.id;
-  UPDATE nodes SET board_column_id=global_board_column_id,board_position=global_board_position WHERE node_kind='task' AND archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM projects p WHERE p.id=nodes.project_id AND p.board_mode='custom');
-  WITH ordered AS MATERIALIZED (SELECT id,row_number() OVER(PARTITION BY project_id,board_column_id ORDER BY board_position,id)-1 AS pos FROM nodes WHERE node_kind='task' AND archived_at IS NULL)
+  UPDATE nodes SET board_column_id=global_board_column_id,board_position=global_board_position WHERE ${activeTasks} AND NOT EXISTS(SELECT 1 FROM projects p WHERE p.id=nodes.project_id AND p.board_mode='custom');
+  WITH ordered AS MATERIALIZED (SELECT id,row_number() OVER(PARTITION BY project_id,board_column_id ORDER BY board_position,id)-1 AS pos FROM nodes WHERE ${activeTasks})
   UPDATE nodes SET board_position=ordered.pos FROM ordered WHERE nodes.id=ordered.id;`)
 }
 export function place(
@@ -117,7 +119,7 @@ export function place(
     pos = global ? "global_board_position" : "board_position"
   const list = rows<{ id: string }>(
     db,
-    `SELECT id FROM nodes WHERE archived_at IS NULL AND ${col}=? AND id!=? ORDER BY ${pos},id`,
+    `SELECT id FROM nodes WHERE ${activeTasks} AND ${col}=? AND id!=? ORDER BY ${pos},id`,
     column,
     task.id,
   ).map((n) => n.id)
@@ -152,10 +154,12 @@ export function nextPosition(
   const query = global
     ? "global_board_column_id=?"
     : "board_column_id=? AND project_id IS ?"
+  // A project deletion can leave gaps until the next reorder.
+  const position = global ? "global_board_position" : "board_position"
   return Number(
     db
       .prepare(
-        "SELECT count(*) n FROM nodes WHERE archived_at IS NULL AND " + query,
+        `SELECT coalesce(max(${position}),-1)+1 n FROM nodes WHERE ${activeTasks} AND ${query}`,
       )
       .get(...(global ? [column] : [column, pid]))!.n,
   )

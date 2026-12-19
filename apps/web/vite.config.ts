@@ -1,64 +1,48 @@
 import { defineConfig } from "vite"
 import react from "@vitejs/plugin-react"
 import tailwind from "@tailwindcss/vite"
-import { cpSync, existsSync, realpathSync } from "node:fs"
-import { resolve, sep } from "node:path"
-import {
-  databaseFiles,
-  databasePath,
-  localAuthority,
-  root,
-} from "../server/src/local"
+import { cpSync, existsSync } from "node:fs"
+import { isAbsolute, resolve } from "node:path"
+import { databasePath, localAuthority, privateFiles } from "../server/src/local"
 import { fileURLToPath } from "node:url"
 
-// pnpm dev starts the API in apps/server. Programmatic callers can start both servers in one cwd.
-const privateFiles = new Set([
-  ...databaseFiles(databasePath(resolve(root, "apps/server"))),
-  ...databaseFiles(databasePath()),
-])
-
-function isPrivateFile(path: string) {
-  return (
-    privateFiles.has(path) ||
-    (existsSync(path) && privateFiles.has(realpathSync(path)))
-  )
-}
-
-let filteredPublicDir: string | undefined
+const webRoot = fileURLToPath(new URL(".", import.meta.url))
+const privatePaths = privateFiles(databasePath(webRoot))
+let copyPublic = false
 export default defineConfig({
   plugins: [
     {
       name: "remy-local-access",
-      // Vite normally copies public files into dist. A copy loses the database's original path.
+      enforce: "pre",
       config(config, { command }) {
-        if (
-          command !== "build" ||
-          config.publicDir === false ||
-          config.build?.copyPublicDir === false
-        )
-          return
-        const publicDir = resolve(
-          config.root ?? process.cwd(),
-          config.publicDir ?? "public",
-        )
-        if (
-          [...privateFiles].some((path) => path.startsWith(publicDir + sep))
-        ) {
-          filteredPublicDir = publicDir
-          return { build: { copyPublicDir: false } }
+        // A symlink anywhere in public/ can target private data outside it.
+        copyPublic = command === "build" && config.build?.copyPublicDir !== false
+        if (copyPublic) return { build: { copyPublicDir: false } }
+      },
+      buildStart() {
+        // Vite empties these directories at renderStart, before generateBundle.
+        const { root, build, command } = this.environment.config
+        if (command !== "build") return
+        const output = build.rollupOptions.output
+        const dirs = [build.outDir]
+        for (const option of Array.isArray(output) ? output : [output]) {
+          if (option?.dir) dirs.push(option.dir)
         }
+        if (dirs.some((dir) => privatePaths.overlaps(resolve(root, dir))))
+          throw new Error("Vite outDir 与 Remy 数据库或图片目录重叠，已停止构建")
+      },
+      load(id) {
+        const path = id.split("?")[0]
+        if (isAbsolute(path) && privatePaths.has(path))
+          throw new Error("禁止导入 Remy 私有文件")
       },
       generateBundle({ dir }, _bundle, isWrite) {
-        if (
-          isWrite &&
-          filteredPublicDir &&
-          dir &&
-          existsSync(filteredPublicDir)
-        )
-          cpSync(filteredPublicDir, dir, {
+        const { publicDir } = this.environment.config
+        if (isWrite && copyPublic && dir && publicDir && existsSync(publicDir))
+          cpSync(publicDir, dir, {
             recursive: true,
             dereference: true,
-            filter: (path) => !isPrivateFile(path),
+            filter: (path) => !privatePaths.has(path),
           })
       },
       configureServer(server) {
@@ -81,7 +65,14 @@ export default defineConfig({
             : [server.config.publicDir, server.config.root]
                 .filter(Boolean)
                 .map((dir) => resolve(dir, "." + pathname))
-          if (candidates.some(isPrivateFile)) {
+          for (const { find, replacement } of server.config.resolve.alias) {
+            if (typeof find === "string" ? pathname.startsWith(find) : find.test(pathname)) {
+              const mapped = pathname.replace(find, replacement)
+              candidates.push(resolve(server.config.root, mapped), resolve(server.config.root, "." + mapped))
+              break
+            }
+          }
+          if (candidates.some(privatePaths.has)) {
             res.writeHead(404).end()
             return
           }
@@ -110,7 +101,7 @@ export default defineConfig({
     },
     fs: {
       deny: [
-        ...privateFiles,
+        ...privatePaths.deny,
         "**/.remy-data/**",
         "**/*.sqlite*",
         "**/.git/**",

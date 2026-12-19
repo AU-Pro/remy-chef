@@ -18,7 +18,7 @@ const fields = {
     "bound_stages_json", "position", "updated_by", "created_at",
   ],
   node_edges: [
-    "id", "source_node_id", "target_node_id", "relation", "is_visual_only",
+    "id", "source_node_id", "target_node_id", "source_side", "target_side", "relation", "is_visual_only",
     "activity_event_id", "created_at",
   ],
   task_work_streams: [

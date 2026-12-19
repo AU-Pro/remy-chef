@@ -18,7 +18,6 @@ import { useTheme } from "@/components/theme"
 import { useWorkbench } from "@/app/workbench-state"
 import { modKey } from "@/app/use-hotkeys"
 import { useScratchpad } from "@/features/scratchpad/use-scratchpad"
-import { WorkspacePicker } from "./workspace-picker"
 import { ProjectMenu } from "./project-menu"
 import { DockMoreMenu } from "./theme-menu"
 import { FrameNavigator, RequirementFocusList } from "./frame-navigator"
@@ -161,17 +160,7 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
           notices ? <Badge variant="info-light">{notices}</Badge> : null,
         )}
         <div inert={collapsed} className="dock-context dock-label flex flex-col gap-3">
-          <span className="text-xs text-muted-foreground">工作空间</span>
-          <div className="flex items-center gap-1">
-            <WorkspacePicker
-              size="default"
-              projects={wb.projects}
-              value={wb.space}
-              onValueChange={wb.switchSpace}
-              className="flex-1"
-            />
-            <ProjectMenu />
-          </div>
+          <ProjectMenu />
           {wb.view === "canvas" ? <FrameNavigator key={wb.space} dismiss={dismiss} /> : <RequirementFocusList dismiss={dismiss} />}
         </div>
       </div>

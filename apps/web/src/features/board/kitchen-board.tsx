@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { kindIcons } from "@/components/node-meta"
 import { NewTaskIcon } from "@/components/scenes/rubber-hose-icons"
@@ -27,6 +27,7 @@ import { Blank, Failure, usePrompt } from "@/components/common"
 import { useChildTask } from "@/components/use-child-task"
 import { reveal } from "@/app/motion"
 import { boardPath, useWorkbench, type Track } from "@/app/workbench-state"
+import { requirementOptions } from "@/features/dock/frame-navigator"
 import { BoardToolbar } from "./board-toolbar"
 import { BoardLane } from "./board-lane"
 import { boardColors, colorLabels } from "./board-colors"
@@ -49,7 +50,6 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
   const view: BoardView = { track, filter, requirementId: mini?.requirementId }
   const q = useResource<Board>(boardPath(track, filter, mini?.requirementId))
   const addChild = useChildTask(mini?.requirementId ?? "")
-  const [hoverReq, setHoverReq] = useState<string | null>(null)
   const scope =
     track === "project" && project?.boardMode === "custom"
       ? { scope: "project" as const, projectId: project.id }
@@ -170,18 +170,12 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
     })
 
   const focusId = mini ? null : wb.boardFocus
-  const focusTitle =
-    focusId &&
-    (q.data &&
-      Object.values(q.data.lineage).find((l) => l.requirement?.id === focusId)
-        ?.requirement?.title)
-  const focusCount = q.data
-    ? q.data.tasks.filter((t) => q.data.lineage[t.id]?.requirement?.id === focusId)
-        .length
-    : 0
-  const focusProject =
-    q.data?.tasks.find((t) => q.data.lineage[t.id]?.requirement?.id === focusId)
-      ?.projectId ?? null
+  const focus = focusId && q.data ? requirementOptions(q.data).find((r) => r.id === focusId) : undefined
+  const { setBoardFocus } = wb
+  useEffect(() => {
+    // The cached board can predate an edit on the canvas. Wait for the fresh lineage.
+    if (focusId && q.isSuccess && !q.isFetching && !focus) setBoardFocus(null)
+  }, [focusId, q.isSuccess, q.isFetching, focus, setBoardFocus])
   const alert = reveal(reduced, { y: -4 })
 
   const body = q.error ? (
@@ -196,7 +190,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
       view={view}
       mini={!!mini}
       canEdit={canEdit}
-      dimFor={focusId ?? hoverReq}
+      dimFor={focus?.id ?? null}
       edit={edit}
       remove={remove}
       add={mini?.completed ? undefined : createTask}
@@ -205,7 +199,6 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           ? { label: "查看需求", run: () => wb.openInspector(mini.completed!) }
           : { label: mini ? "新增子 Task" : "新建 Task", run: createTask }
       }
-      setHoverReq={setHoverReq}
     />
   )
 
@@ -241,15 +234,15 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           addColumn={() => void edit()}
         />
         <AnimatePresence initial={false}>
-          {focusId && (
+          {focus && (
             <motion.div key="focus" {...alert}>
               <Alert variant="info">
                 <kindIcons.requirement />
                 <AlertTitle className="text-foreground">
-                  正在聚焦：{focusTitle ?? "所选需求"}
+                  正在聚焦：{focus.title}
                   <span className="text-muted-foreground tabular-nums">
                     {" "}
-                    · {focusCount} 个子 Task
+                    · {focus.count} 个子 Task
                   </span>
                 </AlertTitle>
                 <AlertAction className="flex gap-1">
@@ -257,9 +250,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
                     type="button"
                     size="xs"
                     variant="outline"
-                    onClick={() =>
-                      wb.locateOnCanvas({ id: focusId, projectId: focusProject })
-                    }
+                    onClick={() => wb.locateOnCanvas(focus)}
                   >
                     回菜品设计台
                   </Button>
@@ -277,7 +268,15 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           )}
         </AnimatePresence>
       </div>
-      <div data-board-scroll className="board-scroll mr-(--inset-r) ml-(--inset-l) flex min-h-0 flex-1 flex-col overflow-auto overscroll-x-contain">
+      <div
+        data-board-scroll
+        className="board-scroll mr-(--inset-r) ml-(--inset-l) flex min-h-0 flex-1 flex-col overflow-auto overscroll-x-contain"
+        onClick={({ target, currentTarget }) => {
+          if (!(target instanceof Element) || !currentTarget.contains(target)) return
+          if (target.closest("[data-slot=kanban-item], button, a, [data-dragging=true]")) return
+          wb.setBoardFocus(null)
+        }}
+      >
         {body}
       </div>
     </section>
@@ -317,7 +316,6 @@ function BoardContent({
   remove,
   add,
   emptyAction,
-  setHoverReq,
 }: {
   data: Board
   view: BoardView
@@ -328,7 +326,6 @@ function BoardContent({
   remove: (c: Column) => void
   add?: () => void
   emptyAction: { label: string; run: () => void }
-  setHoverReq: (id: string | null) => void
 }) {
   const wb = useWorkbench()
   const grouped = () =>
@@ -346,33 +343,36 @@ function BoardContent({
   const tasksById = new Map(data.tasks.map((n) => [n.id, n]))
   const [groups, setGroups] = useState<Columns>(grouped)
   const [drag, setDrag] = useState<{ scrollTop: number } | null>(null)
+  const dragged = useRef(false)
   const { highlight, transfer } = wb
+  const zoom = mini ? 1 : wb.boardZoom / 100
   // TaskCard has scrolled the highlighted lane into view by this point.
   useEffect(() => {
     if (!mini && highlight) transfer.forTask("board", highlight.id)?.ready()
   }, [mini, highlight, transfer, groups])
   useEffect(() => setGroups(grouped()), [data, view.track])
   const commit = useBoardCommit({ data, view, canEdit, setGroups })
-  const focusRequirement = (id: string) => {
-    if (mini) return
-    wb.setBoardFocus(id)
-    setHoverReq(null)
-  }
   return (
     <>
       {/* Columns stretch to the tallest lane, capped by the board viewport. */}
       <Kanban
         className={cn("pointer-events-none flex min-h-0 w-max flex-col", !mini && "flex-1")}
+        style={{ zoom }}
         value={groups}
         onValueChange={setGroups}
         onValueCommit={commit}
         getItemValue={(id) => id}
         restoreOnCancel
+        onPointerDownCapture={() => { dragged.current = false }}
+        onClickCapture={(event) => {
+          // After Escape the pointer can still be down. Its release isn't a card click.
+          if (dragged.current && event.detail > 0) event.stopPropagation()
+        }}
         onDragStart={({ activatorEvent }) => {
+          dragged.current = true
           const source = activatorEvent.target
           const list = source instanceof Element ? source.closest(".board-lane")?.querySelector(".lane") : null
           setDrag({ scrollTop: list?.scrollTop ?? 0 })
-          setHoverReq(null)
         }}
         onDragEnd={() => setDrag(null)}
         onDragCancel={() => setDrag(null)}
@@ -397,9 +397,7 @@ function BoardContent({
                 {tasks.map((taskId) => {
                   const n = tasksById.get(taskId)
                   if (!n) return null
-                  const lineage = data.lineage[n.id]
-                  const dimmed =
-                    !!dimFor && lineage?.requirement?.id !== dimFor
+                  const dimmed = !!dimFor && data.lineage[n.id]?.requirement?.id !== dimFor
                   return (
                     <KanbanItem
                       value={n.id}
@@ -409,15 +407,11 @@ function BoardContent({
                     >
                       <TaskCard
                         n={n}
-                        mini={mini}
                         dimmed={dimmed}
                         laneColor={c.colorToken}
-                        lineage={lineage}
                         isDragging={!!drag}
                         highlight={highlight}
                         open={wb.openInspector}
-                        focusRequirement={focusRequirement}
-                        hoverRequirement={mini ? () => {} : setHoverReq}
                       />
                     </KanbanItem>
                   )
@@ -426,23 +420,33 @@ function BoardContent({
             )
           })}
         </KanbanBoard>
+        {/* DragOverlay lives in document.body. Its fixed box already uses screen
+            coordinates, so only its contents should inherit the board zoom. */}
         <KanbanOverlay>
           {({ value, variant }) => {
             const column = data.columns.find((c) => variant === "column" ? c.id === value : groups[c.id]?.includes(String(value)))
             if (!column) return null
             if (variant === "column") {
               const cards = groups[column.id] ?? []
-              return <BoardLane preview previewScrollTop={drag?.scrollTop} column={column} count={cards.length} mini={mini}
-                canEdit={canEdit} edit={edit} remove={remove} add={add}>
-                {cards.map((id) => {
-                  const task = tasksById.get(id)
-                  return task && <TaskCard key={id} preview mini={mini} n={task} laneColor={column.colorToken}
-                    lineage={data.lineage[id]} isDragging highlight={null} />
-                })}
-              </BoardLane>
+              return (
+                <div style={{ zoom }} className="h-full">
+                  <BoardLane preview previewScrollTop={drag?.scrollTop} column={column} count={cards.length}
+                    mini={mini} canEdit={canEdit} edit={edit} remove={remove} add={add}>
+                    {cards.map((id) => {
+                      const task = tasksById.get(id)
+                      return task && <TaskCard key={id} preview n={task} laneColor={column.colorToken}
+                        isDragging highlight={null} />
+                    })}
+                  </BoardLane>
+                </div>
+              )
             }
             const task = tasksById.get(String(value))
-            return task && <TaskCard preview mini={mini} n={task} laneColor={column.colorToken} lineage={data.lineage[task.id]} isDragging highlight={null} />
+            return task && (
+              <div style={{ zoom }}>
+                <TaskCard preview n={task} laneColor={column.colorToken} isDragging highlight={null} />
+              </div>
+            )
           }}
         </KanbanOverlay>
       </Kanban>

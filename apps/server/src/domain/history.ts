@@ -3,7 +3,7 @@ import type { Stage } from "@remy/shared"
 import { now, patch, run, withTransaction, type DB, type Value } from "../db"
 import { lastThawSql } from "./cryo"
 import { captureFor, type Change } from "./history-changes"
-import { conflict, event, type Context } from "./model"
+import { conflict, event, inActiveProject, type Context } from "./model"
 import { writeHistory } from "./stages"
 
 export type Operation = { label: string; taskId?: string; thaw?: string[] }
@@ -30,6 +30,7 @@ const touchesLayout = (change: Change) => change.keys.some((key) => layout.inclu
 // occupying the old slot or a new member being detached by ON DELETE SET NULL.
 function fingerprint(db: DB, effects: Effects) {
   const hash = createHash("sha256")
+  hash.update(JSON.stringify(projectArchives(db, effects)))
   const include = (sql: string, ...args: Value[]) =>
     hash.update(JSON.stringify(db.prepare(sql).all(...args)))
   const lanes = new Set<Value>()
@@ -57,6 +58,7 @@ function fingerprint(db: DB, effects: Effects) {
       guard.add("created_at")
     }
     if (table === "nodes") {
+      guard.add("node_kind")
       guard.add("archived_at")
       if (!before || keys.includes("archived_at")) {
         relations.add(id)
@@ -81,7 +83,7 @@ function fingerprint(db: DB, effects: Effects) {
       include("SELECT id,archived_at,x,y FROM nodes WHERE canvas_frame_id=? ORDER BY id", id)
     if (table === "task_work_streams") workflows.add(row.task_node_id)
     if (table === "node_edges") {
-      include(`SELECT id,project_id,archived_at,${row.is_visual_only ? "node_kind" : "status"}
+      include(`SELECT id,project_id,archived_at,node_kind${row.is_visual_only ? "" : ",status"}
         FROM nodes WHERE id IN (?,?) ORDER BY id`, row.source_node_id, row.target_node_id)
       include("SELECT id FROM node_edges WHERE source_node_id=? AND target_node_id=? AND relation=?",
         row.source_node_id, row.target_node_id, row.relation)
@@ -113,8 +115,8 @@ function fingerprint(db: DB, effects: Effects) {
     // An archived child cannot reappear under a requirement completed since.
     include(`WITH touched AS (SELECT value FROM json_each(?))
       SELECT e.id,e.source_node_id,e.target_node_id,
-        p.status AS source_status,p.archived_at AS source_archived_at,
-        t.status AS target_status,t.archived_at AS target_archived_at
+        p.node_kind AS source_kind,p.status AS source_status,p.archived_at AS source_archived_at,
+        t.node_kind AS target_kind,t.status AS target_status,t.archived_at AS target_archived_at
       FROM node_edges e JOIN nodes p ON p.id=e.source_node_id JOIN nodes t ON t.id=e.target_node_id
       WHERE e.source_node_id IN touched OR e.target_node_id IN touched ORDER BY e.id`,
     JSON.stringify([...relations]))
@@ -134,6 +136,23 @@ function fingerprint(db: DB, effects: Effects) {
 
 const changed = () => conflict("相关内容或关联已变化，无法撤销或重做，请刷新后核对")
 
+// Removing a global lane also moves hidden cards to keep their column references
+// valid. Undo can replay that move, but not an edit made before the project was deleted.
+function projectArchives(db: DB, step: Effects) {
+  const projects = new Set<Value>()
+  const nodes = new Set<Value>(step.thaws.map((item) => item.id))
+  for (const item of step.displaced ?? []) nodes.add(item.id)
+  for (const change of step.changes) {
+    const row = (change.before ?? change.after)!
+    if (row.project_id) projects.add(row.project_id)
+    if (change.table === "task_work_streams") nodes.add(row.task_node_id)
+    if (change.table === "node_edges") nodes.add(row.source_node_id)
+  }
+  return db.prepare(`SELECT id,archived_at FROM projects WHERE archived_at IS NOT NULL AND id IN (
+    SELECT value FROM json_each(?) UNION SELECT project_id FROM nodes WHERE id IN (SELECT value FROM json_each(?))
+  ) ORDER BY id`).all(JSON.stringify([...projects]), JSON.stringify([...nodes]))
+}
+
 function revisionKey(change: Change) {
   if (change.table === "task_work_streams") return "stage_revision"
   if (touchesLayout(change) || (change.table === "canvas_frames" && (!change.before || !change.after)))
@@ -143,8 +162,9 @@ function revisionKey(change: Change) {
 // Even archived tasks need two valid columns. Only move tasks whose creation
 // this stack just undid, and only for the time their own column is absent.
 function displaceTasks(db: DB, column: NonNullable<Change["after"]>, redo: Step[]) {
-  const tasks = db.prepare(`SELECT id,archived_at,board_column_id,global_board_column_id FROM nodes
-    WHERE board_column_id=? OR global_board_column_id=?`).all(column.id, column.id) as Placement[]
+  const tasks = db.prepare(`SELECT id,archived_at,board_column_id,global_board_column_id,
+    ${inActiveProject("nodes")} AS visible FROM nodes WHERE board_column_id=? OR global_board_column_id=?`
+  ).all(column.id, column.id) as (Placement & { visible: number })[]
   if (!tasks.length) return
   const undone = new Map<string, string>()
   for (const step of redo) {
@@ -152,7 +172,7 @@ function displaceTasks(db: DB, column: NonNullable<Change["after"]>, redo: Step[
     for (const change of step.changes)
       if (change.table === "nodes" && !change.before) undone.set(change.id, step.archivedAt)
   }
-  if (tasks.some((task) => undone.get(task.id) !== task.archived_at)) changed()
+  if (tasks.some((task) => !task.visible || undone.get(task.id) !== task.archived_at)) changed()
   const fallback = db.prepare(`SELECT id FROM board_columns
     WHERE project_id IS ? AND id<>? ORDER BY position,id LIMIT 1`).get(column.project_id, column.id)
   if (!fallback) return changed()

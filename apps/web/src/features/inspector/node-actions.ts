@@ -2,6 +2,7 @@ import type { WorkNode } from "@remy/shared"
 import { useWorkbench } from "@/app/workbench-state"
 import { usePrompt } from "@/components/common"
 import { act, write } from "@/lib/api"
+import { cancelNodeUploads } from "@/lib/media"
 
 export function useArchiveNode() {
   const ask = usePrompt()
@@ -14,6 +15,7 @@ export function useArchiveNode() {
       submit: "归档",
     })
     if (!confirmed) return false
+    cancelNodeUploads(id)
     onConfirm?.()
     await write("/nodes/" + id, "DELETE", {})
     closeInspector(id)

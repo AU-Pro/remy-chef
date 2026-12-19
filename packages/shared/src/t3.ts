@@ -1,5 +1,6 @@
 import { z } from "zod"
-import type { NodeKind } from "./index"
+import { MediaUrl } from "./media"
+import type { NodeKind, Project } from "./index"
 
 // GET /api/tasks/:id/t3/preview?streamId=… returns HandoffPreview (defaults to main).
 // All UI dispatches and sends require the reviewed snapshot's expectedVersion.
@@ -8,7 +9,7 @@ import type { NodeKind } from "./index"
 // The following five endpoints return TaskExecution. Match links to streams by streamId.
 // GET  /api/tasks/:id/t3
 // POST /api/tasks/:id/batches    { title, required?: boolean }  (default true)
-// POST /api/streams/:id/dispatch { baseRef?: string, message?: string, retry?: boolean, expectedVersion?: string }
+// POST /api/streams/:id/dispatch { baseRef?, worktree?, branch?, message?, retry?, expectedVersion?, registerProject? }
 //   First dispatch defaults to HEAD. Repeats look up the original project and code.
 //   Only retry:true after failure can relaunch if no thread matches. An omitted
 //   baseRef keeps the saved starting point. A match always keeps the original one.
@@ -46,11 +47,15 @@ export const batchCreate = z.strictObject({
   required: z.boolean().default(true),
 })
 export const streamDispatch = z.strictObject({
-  baseRef: text.regex(/^[^\s-][^\s]*$/).optional(),
+  baseRef: text.regex(/^[^\s\0-][^\s\0]*$/).optional(),
+  worktree: z.boolean().optional(),
+  branch: z.string().regex(/^(?!-)[^\s\0]*$/).optional(),
+  registerProject: text.optional(),
   message: text.optional(),
   retry: z.boolean().optional(),
   expectedVersion: text.optional(),
-})
+}).refine((input) => !input.registerProject || (!!input.expectedVersion && !input.retry),
+  "注册项目需要确认当前派发预览和目录")
 export const streamSend = z.strictObject({ message: text, expectedVersion: text.optional() })
 
 const stage = reportable.or(z.literal("completed"))
@@ -77,6 +82,9 @@ export const T3Link = z.strictObject({
   dispatchCode: nullable,
   dispatchProject: nullable,
   dispatchBaseRef: nullable,
+  dispatchWorktree: z.union([z.literal(0), z.literal(1)]),
+  dispatchBranch: nullable,
+  dispatchDirectory: nullable,
   environmentId: nullable,
   t3ThreadId: nullable,
   worktreePath: nullable,
@@ -127,7 +135,14 @@ export const TaskExecution = z.strictObject({
 })
 export type TaskExecution = z.infer<typeof TaskExecution>
 
-export type HandoffSection = { heading: string; content: string; nodeKind?: NodeKind }
+export const HandoffMedia = z.strictObject({
+  url: MediaUrl,
+  available: z.boolean(),
+  source: z.enum(["task", "requirement", "origin"]).optional(),
+})
+export type HandoffMedia = z.infer<typeof HandoffMedia>
+
+export type HandoffSection = { heading: string; content: string; nodeKind?: NodeKind; format?: "markdown" }
 
 export type HandoffPreview = {
   version: string
@@ -136,13 +151,9 @@ export type HandoffPreview = {
   mode: "dispatch" | "retry" | "send" | "sync" | "thaw" | "configure" | "blocked"
   issue: string | null
   destination: { project: string; environment: string | null } | null
-  configuration: {
-    name: string
-    id: string
-    localPath: string | null
-    t3ProjectId: string | null
-    t3EnvironmentId: string | null
-  } | null
-  link: Pick<T3Link, "syncState" | "status" | "pendingRequestCount" | "lastError" | "deepLink" | "dispatchBaseRef"> | null
+  targetChanged: boolean
+  configuration: Pick<Project, "id" | "name" | "kind" | "description" | "localPath" | "t3ProjectId" | "t3EnvironmentId"> | null
+  link: Pick<T3Link, "syncState" | "status" | "pendingRequestCount" | "lastError" | "deepLink" | "dispatchBaseRef" | "dispatchWorktree" | "dispatchBranch"> | null
   sections: HandoffSection[]
+  media: HandoffMedia[]
 }

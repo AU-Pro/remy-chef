@@ -109,7 +109,8 @@ describe("8 · 浏览器工作台交互", () => {
     await page.waitForFunction(() => {
       const card = document.querySelector(".board-lane:hover .task-card:hover")
       return card && new DOMMatrix(getComputedStyle(card).transform).f === -2
-        && getComputedStyle(card, "::after").opacity === "1"
+        && getComputedStyle(card.querySelector(".task-surface")!, "::after").opacity === "1"
+        && getComputedStyle(card, "::after").content === "none"
         && getComputedStyle(card.closest(".board-lane")!, "::after").opacity === "1"
     })
     const before = await lists(),
@@ -136,7 +137,7 @@ describe("8 · 浏览器工作台交互", () => {
     assert.ok(Math.abs((await overlay.boundingBox())!.height - sourceHeight) <= 1)
     assert.equal(await overlay.locator(".stage-art").getAttribute("data-scene-static"), "true")
     assert.equal(await overlay.locator('[data-slot="kanban-item-handle"]').count(), 0)
-    assert.equal(await overlay.evaluate((el) => getComputedStyle(el).borderColor),
+    assert.equal(await overlay.locator(".task-surface").evaluate((el) => getComputedStyle(el).borderColor),
       await target.evaluate((el) => getComputedStyle(el).borderColor))
     await page.mouse.move(
       ...(await point(page.getByRole("heading", { name: "后厨看板" }))),
@@ -176,6 +177,138 @@ describe("8 · 浏览器工作台交互", () => {
     const box = (await sourceCard.boundingBox())!
     await sourceCard.click({ position: { x: 18, y: box.height - 68 } })
     await page.getByRole("complementary", { name: "Task 详情" }).waitFor()
+  })
+
+  for (const scale of [150, 60]) {
+    it(`${scale}% 缩放后拖列停稳再移动 1px，松手保存列序和同列卡片顺序`, async (t) => {
+      const { page, req, make } = await workbench(t)
+      await page.setViewportSize({ width: 1600, height: 900 })
+      const project = await req("POST", "/projects", { name: "缩放排序" }, 201)
+      const a = await make("task", "第一张", project.id)
+      const b = await make("task", "第二张", project.id)
+      const read = () => req("GET", "/board?track=global&filter=" + project.id)
+      const ids = (items: { id: string }[]) => items.map((item) => item.id)
+      const [first, second, ...others] = ids((await read()).columns)
+      await page.goto("/board?project=" + project.id)
+      const zoom = page.getByRole("button", { name: scale > 100 ? "放大看板" : "缩小看板" })
+      for (let i = 0; i < Math.abs(scale - 100) / 10; i++) await zoom.click()
+      const board = page.locator("[data-board-scroll]")
+      const columns = board.locator("[data-slot=kanban-column]")
+      const handle = columns.first().locator("[data-slot=kanban-column-handle]")
+      const left = (await columns.first().boundingBox())!
+      const right = (await columns.nth(1).boundingBox())!
+      const grip = (await handle.boundingBox())!
+      const x = grip.x + grip.width / 2, y = grip.y + grip.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      const dx = 2 * scale
+      await page.mouse.move(x + dx, y + 90, { steps: 10 })
+      await page.locator("[data-column-preview]").waitFor()
+      await columns.first().evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)))
+      const shift = (await columns.first().boundingBox())!.x - left.x
+      await page.mouse.move(x + dx + 1, y + 90)
+      const [order] = await Promise.all([page.waitForResponse("**/api/board/columns/order"), page.mouse.up()])
+      assert.ok(order.ok())
+      assert.ok(Math.abs(shift - (right.x - left.x)) <= 1, String(shift))
+      const expected = [second, first, ...others]
+      assert.deepEqual(order.request().postDataJSON().columnIds, expected)
+      assert.deepEqual(ids((await read()).columns), expected)
+      await page.locator("[data-column-preview]").waitFor({ state: "detached" })
+      assert.deepEqual(await columns.evaluateAll((els) => els.map((el) => el.getAttribute("data-value"))), expected)
+
+      const cards = columns.nth(1).locator("[data-slot=kanban-item]")
+      const target = (await cards.nth(1).boundingBox())!
+      await cards.first().locator("[data-slot=kanban-item-handle]").hover()
+      await page.mouse.down()
+      const tx = target.x + target.width / 2, ty = target.y + target.height / 2
+      await page.mouse.move(tx, ty, { steps: 10 })
+      await page.locator(".task-card[inert]").waitFor()
+      await cards.first().evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)))
+      await page.mouse.move(tx + 1, ty)
+      const [move] = await Promise.all([page.waitForResponse("**/api/board/moves"), page.mouse.up()])
+      assert.ok(move.ok())
+      assert.equal(move.request().postDataJSON().afterTaskId, b.id)
+      assert.deepEqual(ids((await read()).tasks), [b.id, a.id])
+      await page.reload()
+      await cards.nth(1).waitFor()
+      assert.deepEqual(await cards.evaluateAll((els) => els.map((el) => el.getAttribute("data-value"))), [b.id, a.id])
+    })
+  }
+
+  it("卡片主体的项目、标题、空白和进度均可拖动，轻点和键盘只开详情", async (t) => {
+    const { page, req, make } = await workbench(t)
+    const project = await req("POST", "/projects", { name: "周末菜单" }, 201)
+    const task = await make("task", "检查采购单", project.id)
+    const moves: string[] = []
+    page.on("request", (request) => {
+      if (request.url().endsWith("/board/moves")) moves.push(request.postDataJSON().taskId)
+    })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.goto("/board?project=" + project.id)
+    const item = page.locator(`[data-slot=kanban-item][data-value="${task.id}"]`)
+    const title = item.getByRole("button", { name: task.title, exact: true })
+    const preview = page.locator(".task-card[inert]")
+    const inspector = page.getByRole("complementary", { name: "Task 详情" })
+    const center = async (locator: Locator) => {
+      const box = (await locator.boundingBox())!
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    }
+    const face = (await item.locator(".task-surface").boundingBox())!
+    const points = [
+      await center(item.getByText(project.name, { exact: true })),
+      { x: face.x + 20, y: (await title.boundingBox())!.y + 10 },
+      { x: face.x + 6, y: face.y + face.height / 2 },
+      await center(item.getByRole("progressbar")),
+    ]
+    for (const { x, y } of points) {
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 8, y)
+      assert.equal(await preview.count(), 0)
+      await page.mouse.move(x + 16, y)
+      await preview.waitFor()
+      await page.keyboard.press("Escape")
+      await preview.waitFor({ state: "detached" })
+      // Release after the drag sensor's short-lived click listener has gone.
+      await page.waitForTimeout(100)
+      await page.mouse.up()
+      assert.equal(await inspector.count(), 0)
+    }
+    const edit = item.getByRole("button", { name: "编辑", exact: true })
+    const button = await center(edit)
+    await page.mouse.move(button.x, button.y)
+    await page.mouse.down()
+    await page.mouse.move(button.x + 48, button.y, { steps: 4 })
+    assert.equal(await preview.count(), 0)
+    await page.mouse.up()
+    assert.equal(await inspector.count(), 0)
+
+    const { x, y } = points[0]
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 5, y)
+    await page.mouse.up()
+    assert.equal(await inspector.getByRole("textbox", { name: "标题", exact: true }).inputValue(), task.title)
+    await inspector.getByRole("button", { name: "关闭详情" }).click()
+    await inspector.waitFor({ state: "hidden" })
+    await title.press("Space")
+    assert.equal(await inspector.getByRole("textbox", { name: "标题", exact: true }).inputValue(), task.title)
+    await inspector.getByRole("button", { name: "关闭详情" }).click()
+    await inspector.waitFor({ state: "hidden" })
+    assert.deepEqual(moves, [])
+
+    const destination = page.locator('[data-value="global_plan"] .lane')
+    const target = await center(destination)
+    await title.hover()
+    await page.mouse.down()
+    await page.mouse.move(target.x, target.y, { steps: 10 })
+    await destination.locator(`[data-value="${task.id}"]`).waitFor()
+    const saved = page.waitForResponse("**/api/board/moves")
+    await page.mouse.up()
+    assert.ok((await saved).ok())
+    await item.getByRole("progressbar", { name: "任务进度 规划" }).waitFor()
+    assert.deepEqual(moves, [task.id])
+    assert.equal(await inspector.count(), 0)
   })
 
   it("单行顶栏按可用宽度降级，左右整高导航收放时图标锚点固定", async (t) => {
@@ -342,41 +475,214 @@ describe("8 · 浏览器工作台交互", () => {
     assert.ok(focusBox.x >= projectBox.x + projectBox.width && focusBox.x + focusBox.width <= 390)
   })
 
-  it("来源和所属需求分两行显示，窄屏可以一次清除项目筛选和需求聚焦", async (t) => {
+  it("看板隐藏来源和所属需求，宽窄屏都能分别清除项目筛选和需求聚焦", async (t) => {
     const { page, req, make } = await workbench(t)
     const data = await req("GET", "/board?track=global&filter=all")
     const task = data.tasks.find((n: { title: string }) => n.title === "整理三种开场样例")
     const sibling = await make("task", "单独核对参考链接", task.projectId)
     const { origin, requirement } = data.lineage[task.id]
     const card = page.locator(`[data-slot=kanban-item][data-value="${task.id}"]`)
-    const source = card.getByText(origin.title, { exact: true })
-    const parent = card.getByRole("button", { name: /所属需求/ })
-    const clear = page.getByRole("button", { name: "清除筛选" })
+    const clearProject = page.getByRole("button", { name: "清除项目筛选" })
+    const clearFocus = page.getByRole("button", { name: "清除需求聚焦" })
     const project = page.getByRole("combobox", { name: "项目筛选" })
     const focus = page.getByRole("combobox", { name: "按需求聚焦" })
+    const alert = page.getByText("正在聚焦：" + requirement.title)
+    const dimmed = page.locator(`[data-value="${sibling.id}"] .task-card[data-dimmed]`)
+    const otherProject = page.getByRole("button", { name: "准备周五复盘提纲", exact: true })
+    const active = page.locator(":focus")
     await page.emulateMedia({ reducedMotion: "reduce" })
     for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 800 })
       await page.goto("/board?project=" + task.projectId)
-      await parent.scrollIntoViewIfNeeded()
-      const top = (await source.boundingBox())!
-      const bottom = (await parent.boundingBox())!
-      assert.ok(top.y + top.height <= bottom.y)
-      await parent.hover()
-      await page.locator(`[data-value="${sibling.id}"] .task-card[data-dimmed]`).waitFor()
-      await parent.click()
-      await page.getByText("正在聚焦：" + requirement.title).waitFor()
+      await card.scrollIntoViewIfNeeded()
+      assert.equal(await clearFocus.count(), 0)
+      assert.equal(await page.getByRole("button", { name: "清除筛选", exact: true }).count(), 0)
+      assert.equal(await card.getByText(origin.title, { exact: true }).count(), 0)
+      assert.equal(await card.getByText(requirement.title, { exact: true }).count(), 0)
+      assert.equal(await card.getByRole("button", { name: /所属需求/ }).count(), 0)
+      await card.hover()
+      assert.equal(await dimmed.count(), 0)
+      await pick(page, "按需求聚焦", requirement.title)
+      await alert.waitFor()
       assert.equal(await shown(project), task.projectName)
       assert.equal(await shown(focus), requirement.title)
-      const rect = (await clear.boundingBox())!
-      assert.ok(rect.x >= 0 && rect.x + rect.width <= width)
-      await clear.click()
-      await page.getByText(/正在聚焦：/).waitFor({ state: "hidden" })
+      for (const button of [clearProject, clearFocus]) {
+        assert.ok(await button.evaluate((el) => {
+          const trigger = el.parentElement!.querySelector("[data-slot=select-trigger]")!
+          const value = trigger.querySelector("[data-slot=select-value]")!.getBoundingClientRect()
+          const arrow = trigger.querySelector("svg")!.getBoundingClientRect()
+          const box = el.getBoundingClientRect()
+          return !trigger.contains(el) && value.left >= 0 && value.width > 0 && value.right <= box.left &&
+            box.width >= 24 && box.right <= arrow.left && arrow.right <= innerWidth &&
+            el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+        }), await button.getAttribute("aria-label") + " at " + width)
+      }
+
+      await clearProject.click()
+      await project.and(active).waitFor()
+      await otherProject.waitFor()
+      await dimmed.waitFor()
+      assert.ok(await alert.isVisible())
+      assert.equal(await clearProject.count(), 0)
       assert.equal(await shown(project), "全部项目")
+      assert.equal(await shown(focus), requirement.title)
+      assert.equal(await page.getByRole("listbox").count(), 0)
+      await focus.press("Tab")
+      await clearFocus.and(active).waitFor()
+      await page.keyboard.press("Space")
+      await focus.and(active).waitFor()
+      await alert.waitFor({ state: "hidden" })
       assert.equal(await shown(focus), "全览")
-      assert.ok(await clear.isDisabled())
-      await page.getByRole("button", { name: "准备周五复盘提纲", exact: true }).waitFor()
+      assert.equal(await clearFocus.count(), 0)
+      assert.equal(await page.getByRole("listbox").count(), 0)
       assert.equal(await page.locator("[data-board-scroll] .task-card[data-dimmed]").count(), 0)
+
+      await pick(page, "项目筛选", task.projectName)
+      await pick(page, "按需求聚焦", requirement.title)
+      await alert.waitFor()
+      await clearFocus.click()
+      await focus.and(active).waitFor()
+      await alert.waitFor({ state: "hidden" })
+      assert.equal(await shown(project), task.projectName)
+      assert.equal(await shown(focus), "全览")
+      assert.equal(await otherProject.count(), 0)
+      await project.press("Tab")
+      await clearProject.and(active).waitFor()
+      await page.keyboard.press("Enter")
+      await project.and(active).waitFor()
+      await otherProject.waitFor()
+      assert.equal(await shown(project), "全部项目")
+      assert.equal(await page.getByRole("listbox").count(), 0)
+    }
+  })
+
+  it("解除派生线后按剩余子 Task 保持或清除需求聚焦，项目筛选不变", async (t) => {
+    const { page, req, make } = await workbench(t)
+    const project = await req("POST", "/projects", { name: "派生项目" }, 201)
+    const parent = await make("requirement", "只看这个需求", project.id)
+    for (const title of ["第一项", "第二项"])
+      await req("POST", "/requirements/" + parent.id + "/tasks", { title }, 201)
+    const canvas: Canvas = await req("GET", "/canvas?space=" + project.id)
+    await req("PATCH", "/settings", { navDock: "left", navCollapsed: false })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.goto("/canvas?project=" + project.id)
+    const dock = page.getByRole("navigation", { name: "工作台导航" })
+    const focus = page.getByRole("combobox", { name: "按需求聚焦" })
+    const back = page.getByRole("button", { name: "回菜品设计台", exact: true })
+    const dimmed = page.locator("[data-board-scroll] .task-card[data-dimmed]")
+    const unlink = async (id: string) => {
+      await dock.getByRole("button", { name: "菜品设计台", exact: true }).click()
+      const edge = page.getByTestId("rf__edge-" + id)
+      await edge.focus()
+      await page.keyboard.press("Enter")
+      await edge.locator(".kitchen-edge-flow").waitFor({ state: "attached" })
+      const [response] = await Promise.all([page.waitForResponse("**/api/canvas/delete"), page.keyboard.press("Delete")])
+      assert.deepEqual((await response.json()).edgeIds, [id])
+      await edge.waitFor({ state: "detached" })
+      await dock.getByRole("button", { name: "后厨看板", exact: true }).click()
+      await page.locator("[data-board-scroll] .task-card").nth(1).waitFor()
+      assert.equal(await shown(page.getByLabel("项目筛选", { exact: true })), project.name)
+    }
+    const gate = Promise.withResolvers<void>()
+    await page.route("**/api/board?**", async (route) => {
+      await gate.promise
+      await route.continue()
+    }, { times: 1 })
+    await page.getByTestId("rf__node-" + canvas.edges[0].targetNodeId).getByRole("button", { name: "去后厨看板" }).click()
+    await page.getByRole("status", { name: "正在载入后厨看板" }).waitFor()
+    assert.equal(await back.count(), 0)
+    gate.resolve()
+    await page.getByText("2 个子 Task").waitFor()
+    await unlink(canvas.edges[0].id)
+    await page.getByText("1 个子 Task").waitFor()
+    assert.equal(await shown(focus), parent.title)
+    assert.equal(await dimmed.count(), 1)
+    await back.click()
+    await page.getByTestId("rf__node-" + parent.id).waitFor()
+    assert.equal(new URL(page.url()).searchParams.get("project"), project.id)
+    await dock.getByRole("button", { name: "后厨看板", exact: true }).click()
+    await pick(page, "按需求聚焦", parent.title)
+    await unlink(canvas.edges[1].id)
+    await focus.getByText("全览").waitFor()
+    await back.waitFor({ state: "hidden" })
+    assert.equal(await dimmed.count(), 0)
+    assert.equal(new URL(page.url()).searchParams.get("project"), project.id)
+  })
+
+  it("看板空白只退出聚焦，卡片、菜单、弹层和拖动不退出，换项目时重置需求", async (t) => {
+    const { page, req, make } = await workbench(t)
+    const project = await req("POST", "/projects", { name: "每周食谱 · 菜品设计与食材采购" }, 201)
+    const parent = await make("requirement", "本周需求", project.id)
+    const task = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "待核对" }, 201)
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.goto("/board?project=" + project.id)
+    const board = page.locator("[data-board-scroll]")
+    const card = board.locator(`[data-value="${task.id}"] .task-card`)
+    const focus = () => pick(page, "按需求聚焦", parent.title)
+    const alert = page.getByText("正在聚焦：" + parent.title)
+    const filter = page.getByRole("combobox", { name: "项目筛选" })
+    const selection = page.getByRole("combobox", { name: "按需求聚焦" })
+    const inspector = page.getByRole("complementary", { name: "Task 详情" })
+    await focus()
+    await alert.waitFor()
+    assert.ok(await filter.locator("[data-slot=select-value]").evaluate((el) =>
+      el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis"))
+    await card.getByRole("button", { name: "更多任务操作 · 待核对" }).click()
+    await page.getByRole("menuitem", { name: "改色" }).click()
+    await page.getByRole("radio", { name: "天青" }).click()
+    await page.keyboard.press("Escape")
+    await page.getByRole("radio", { name: "天青" }).waitFor({ state: "hidden" })
+    assert.ok(await alert.isVisible())
+    await board.getByRole("button", { name: /泳道操作/ }).first().click()
+    await page.getByRole("menuitem", { name: "编辑" }).click()
+    const editLane = page.getByRole("dialog", { name: "编辑泳道列" })
+    await editLane.waitFor()
+    await page.keyboard.press("Escape")
+    await editLane.waitFor({ state: "hidden" })
+    assert.ok(await alert.isVisible())
+
+    const handle = card.getByRole("button", { name: "拖动待核对" })
+    await handle.hover()
+    await page.mouse.down()
+    const lane = (await board.locator(".board-lane").first().boundingBox())!
+    const gap = lane.x + lane.width + 8
+    await page.mouse.move(gap, lane.y + 20, { steps: 8 })
+    await page.locator(".task-card[inert]").waitFor()
+    await page.mouse.up()
+    await page.locator(".task-card[inert]").waitFor({ state: "hidden" })
+    assert.ok(await alert.isVisible())
+    await page.mouse.click(gap, lane.y + 20)
+    await alert.waitFor({ state: "hidden" })
+    assert.equal(await shown(filter), project.name)
+
+    await focus()
+    await alert.waitFor()
+    await card.getByRole("button", { name: task.title, exact: true }).click()
+    await inspector.waitFor()
+    assert.ok(await alert.isVisible())
+    await board.getByText("暂无 Task").first().click()
+    await alert.waitFor({ state: "hidden" })
+    assert.ok(await inspector.isVisible())
+    assert.equal(await shown(filter), project.name)
+    await page.keyboard.press("Escape")
+    await inspector.waitFor({ state: "hidden" })
+    await focus()
+    await alert.waitFor()
+    const area = (await board.boundingBox())!
+    await board.click({ position: { x: 40, y: area.height - 20 } })
+    await alert.waitFor({ state: "hidden" })
+    assert.equal(await shown(filter), project.name)
+
+    for (const name of ["KOC 稿件质检", "无项目"]) {
+      await focus()
+      await alert.waitFor()
+      await pick(page, "项目筛选", "全部项目")
+      await alert.waitFor()
+      assert.equal(await shown(selection), parent.title)
+      await pick(page, "项目筛选", name)
+      await alert.waitFor({ state: "hidden" })
+      assert.equal(await shown(selection), "全览")
+      await pick(page, "项目筛选", project.name)
     }
   })
 
@@ -690,18 +996,18 @@ describe("8 · 浏览器工作台交互", () => {
     await page.getByRole("complementary", { name: "Task 详情" }).waitFor()
     await page.keyboard.press("Control+j")
     await page.getByRole("complementary", { name: "草稿簿" }).waitFor()
-    for (const [width, top] of [
-      [800, 80],
-      [1600, 12],
-    ] as const) {
+    for (const width of [800, 1600, 1800]) {
       await page.setViewportSize({ width, height: 900 })
-      await page.waitForFunction((y) => {
+      await page.waitForFunction((crowded) => {
         const left = document
           .querySelector('aside[aria-label="草稿簿"]')
           ?.getBoundingClientRect()
         const right = document.querySelector("aside.inspector")?.getBoundingClientRect()
+        const y = crowded
+          ? Math.ceil(Math.max(...[...document.querySelectorAll(".pipeline-header, .header-scene-slot")].map((el) => el.getBoundingClientRect().bottom))) + 12
+          : 12
         return left && right && left.top === y && right.top === y && left.right <= right.left
-      }, top)
+      }, width < 1800)
     }
   })
 
@@ -716,7 +1022,7 @@ describe("8 · 浏览器工作台交互", () => {
     const task = await make("task", "调色测试")
     await page.goto("/board")
     const item = page.locator(`[data-slot=kanban-item][data-value="${task.id}"]`)
-    const card = item.locator(".task-card")
+    const card = item.locator(".task-card > .task-surface")
     const colors = ["岩雾", "薰衣草", "天青", "琥珀", "薄荷", "玫瑰"]
     for (const dark of [false, true]) {
       await page.emulateMedia({ colorScheme: dark ? "dark" : "light" })
@@ -798,7 +1104,10 @@ describe("8 · 浏览器工作台交互", () => {
     await openCanvasAtActualSize(page, project.id)
     await more.press("ArrowDown")
     await menu.getByRole("menuitem", { name: "冻结" }).press("Enter")
-    await page.locator(".flow-tile[data-frozen]").getByText("已冻结").waitFor()
+    const frozen = page.locator(".flow-tile[data-frozen]")
+    await frozen.waitFor()
+    assert.equal(await frozen.getByText("已冻结").count(), 0)
+    assert.equal(await frozen.locator("[data-slot=badge]").count(), 0)
     assert.equal(await page.locator(".react-flow__node.selected").count(), 0)
     assert.equal(await page.locator(".canvas-inspector").count(), 0)
     await more.click()
@@ -899,13 +1208,13 @@ describe("8 · 浏览器工作台交互", () => {
       )
       await card.waitFor()
       const paint = await card.evaluate((el) => {
-        const s = getComputedStyle(el)
+        const s = getComputedStyle(el.querySelector(".task-surface")!)
         const ctx = document.createElement("canvas").getContext("2d")!
         ctx.fillStyle = s.backgroundColor
         ctx.fillRect(0, 0, 1, 1)
         return {
           bg: Array.from(ctx.getImageData(0, 0, 1, 1).data),
-          opacity: s.opacity,
+          opacity: getComputedStyle(el).opacity,
           edge: s.borderColor,
           laneEdge: getComputedStyle(el.closest("[data-slot=kanban-column]")!).borderColor,
           decoration: getComputedStyle(el.querySelector(".task-title")!).textDecorationLine,
@@ -2519,9 +2828,9 @@ describe("8 · 浏览器工作台交互", () => {
         }
       })
     })
-    const handle = second.locator(".react-flow__handle.target")
+    const handle = second.locator(".react-flow__handle[data-handleid=left]")
     const box = (await handle.boundingBox())!
-    const sourceHandle = first.locator(".react-flow__handle.source")
+    const sourceHandle = first.locator(".react-flow__handle[data-handleid=right]")
     await sourceHandle.click()
     await page.locator('[data-fx-enabled="false"]').waitFor()
     await page.locator(".react-flow__pane").click({ position: { x: 400, y: 550 } })
@@ -2536,7 +2845,7 @@ describe("8 · 浏览器工作台交互", () => {
     assert.ok(Math.abs(burst.x - box.x - box.width / 2) < 1 && Math.abs(burst.y - box.y - box.height / 2) < 1)
     await page.locator(".canvas-burst").waitFor({ state: "detached" })
     const extraNode = page.getByTestId("rf__node-" + extra.id)
-    await sourceHandle.dragTo(extraNode.locator(".react-flow__handle.target"))
+    await sourceHandle.dragTo(extraNode.locator(".react-flow__handle[data-handleid=left]"))
     await page.waitForFunction(() => (window as any).kitchenAnimations.filter((e: any) => e.name === "seasoning").length === 2)
     await first.click()
     const returned = page.waitForResponse((r) => r.url().endsWith(a.id + "/duplicate") && r.ok())
@@ -2547,6 +2856,63 @@ describe("8 · 浏览器工作台交互", () => {
     assert.deepEqual(await page.evaluate(() => (window as any).kitchenAnimations.filter((e: any) => e.name === "node-plop")), [
       { name: "node-plop", id: created.id },
     ])
+  })
+
+  it("拖调卡旁详情和看板抽屉，正文保留焦点，工具栏和泳道随宽度避让", async (t) => {
+    const { page, req } = await workbench(t)
+    await req("PATCH", "/settings", { navDock: "left", navCollapsed: true })
+    const project = await req("POST", "/projects", { name: "调整详情" }, 201)
+    const task = await req("POST", "/nodes", {
+      projectId: project.id, nodeKind: "task", title: "调整窗口", x: 330, y: 220,
+    }, 201)
+    const drag = async (handle: Locator, dx: number, dy: number) => {
+      await handle.hover({ trial: true })
+      const box = (await handle.boundingBox())!
+      const x = box.x + box.width / 2
+      const y = box.y + box.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + dx, y + dy, { steps: 8 })
+      await page.mouse.up()
+    }
+    await openCanvasAtActualSize(page, project.id)
+    await page.getByTestId("rf__node-" + task.id).dblclick()
+    const popup = page.locator(".canvas-inspector")
+    const body = page.getByLabel("Markdown 正文")
+    await body.fill("拖动窗口保留选区")
+    await body.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(1, 4))
+    const corner = popup.getByRole("separator", { name: "调整详情大小" })
+    await drag(corner, 80, 50)
+    const resized = (await popup.boundingBox())!
+    assert.equal(resized.width, 600)
+    assert.equal(resized.height, 670)
+    assert.deepEqual(await body.evaluate((el: HTMLTextAreaElement) =>
+      [el === document.activeElement, el.selectionStart, el.selectionEnd]), [true, 1, 4])
+    const tools = page.getByRole("toolbar", { name: "详情操作" })
+    const bar = (await tools.boundingBox())!
+    assert.ok(bar.x >= resized.x + resized.width && bar.x + bar.width <= 1600)
+    await corner.press("ArrowUp")
+    assert.equal((await popup.boundingBox())!.height, 660)
+    await popup.getByRole("button", { name: "关闭详情" }).click()
+    await popup.waitFor({ state: "detached" })
+    await page.goto("/board")
+    const board = page.locator("[data-board-scroll]")
+    await board.getByRole("button", { name: task.title, exact: true }).click()
+    const drawer = page.locator("aside.inspector")
+    const edge = drawer.getByRole("separator", { name: "调整详情宽度" })
+    await body.focus()
+    assert.equal((await drawer.boundingBox())!.width, 560)
+    const initialWidth = (await board.boundingBox())!.width
+    await drag(edge, -90, 0)
+    assert.equal((await drawer.boundingBox())!.width, 650)
+    assert.equal((await board.boundingBox())!.width, initialWidth - 90)
+    const laneBox = (await board.boundingBox())!
+    assert.ok(laneBox.x + laneBox.width <= (await tools.boundingBox())!.x)
+    assert.ok(await body.evaluate((el) => el === document.activeElement))
+    await page.setViewportSize({ width: 390, height: 800 })
+    await edge.waitFor({ state: "detached" })
+    assert.equal((await drawer.boundingBox())!.width, 366)
+    assert.equal(await tools.getAttribute("aria-orientation"), "horizontal")
   })
 
   it("768px 展开左侧导航，中间卡片用可书写的抽屉，放宽后恢复卡旁详情", async (t) => {
@@ -2576,7 +2942,7 @@ describe("8 · 浏览器工作台交互", () => {
     const popup = page.locator(".canvas-inspector")
     assert.equal(await popup.getByLabel("Markdown 正文").inputValue(), "跨尺寸保留正文")
     await drawer.waitFor({ state: "detached" })
-    assert.equal((await popup.boundingBox())!.width, 420)
+    assert.equal((await popup.boundingBox())!.width, 520)
   })
 
   it("连续点击两张卡的编辑后 Esc 回到第二个按钮，方向键不移动卡片或写布局", async (t) => {
@@ -2621,6 +2987,31 @@ describe("8 · 浏览器工作台交互", () => {
     assert.ok(await edit.evaluate((el) => el === document.activeElement))
   })
 
+  it("连续新建卡片时，后一张会避开两行标题需求的底部编辑按钮", async (t) => {
+    const { page, req } = await workbench(t)
+    const project = await req("POST", "/projects", { name: "稿件发布" }, 201)
+    await openCanvasAtActualSize(page, project.id)
+    const create = async (kind: string, title: string) => {
+      await page.getByRole("group", { name: "画布创建工具" }).getByRole("button", { name: "新建" }).click()
+      await page.getByRole("menuitem", { name: kind, exact: true }).click()
+      const dialog = page.getByRole("dialog", { name: "新建" + kind })
+      await dialog.getByRole("textbox").fill(title)
+      await dialog.getByRole("button", { name: "创建", exact: true }).click()
+      const inspector = page.locator(".canvas-inspector, aside.inspector")
+      await inspector.getByRole("button", { name: "关闭详情" }).click()
+      await inspector.waitFor({ state: "detached" })
+      return page.locator(".flow-tile").filter({ hasText: title })
+    }
+    const title = "按创作要求筛选参考素材并核对引用来源与图片使用范围"
+    const requirement = await create("需求", title)
+    const note = await create("便签", "发布前复核")
+    const first = (await requirement.boundingBox())!
+    const second = (await note.boundingBox())!
+    assert.ok(second.y >= first.y + first.height)
+    await requirement.getByRole("button", { name: "编辑", exact: true }).click()
+    assert.equal(await page.getByRole("textbox", { name: "标题", exact: true }).inputValue(), title)
+  })
+
   it("草稿树形转换生成的长内容 Task 在实际画布上互不重叠且全部在框内", async (t) => {
     const { page, req } = await workbench(t)
     const project = await req("POST", "/projects", { name: "长卡片排布" }, 201)
@@ -2636,8 +3027,8 @@ describe("8 · 浏览器工作台交互", () => {
     const frame = (await page.getByTestId("rf__node-" + result.frameId).boundingBox())!
     const boxes = []
     for (const card of result.created) {
-      const face = page.getByTestId("rf__node-" + card.id).locator(".flow-face")
-      const box = (await face.boundingBox())!
+      const tile = page.getByTestId("rf__node-" + card.id).locator(".flow-tile")
+      const box = (await tile.boundingBox())!
       assert.equal(box.width, 308)
       if (card.nodeKind === "task") assert.ok(box.height > 150, JSON.stringify(box))
       assert.ok(box.x >= frame.x && box.y >= frame.y &&
@@ -2650,7 +3041,7 @@ describe("8 · 浏览器工作台交互", () => {
     assert.equal(boxes.length, 4)
   })
 
-  it("Task 从底栏编辑，其余四种卡片仍从右上编辑，需求保留进度", async (t) => {
+  it("五类画布卡片都从底栏编辑且没有状态徽标，Task 保留步数，需求保留进度", async (t) => {
     const { page, req } = await workbench(t)
     await req("PATCH", "/settings", { navDock: "left", navCollapsed: true })
     const project = await req("POST", "/projects", { name: "卡片编辑" }, 201)
@@ -2665,11 +3056,32 @@ describe("8 · 浏览器工作台交互", () => {
     for (const card of cards) {
       const tile = page.getByTestId("rf__node-" + card.id)
       const face = tile.locator(".flow-face")
-      const controls = tile.locator(card.nodeKind === "task" ? ".task-actions" : "[data-slot=card-header]")
+      const controls = tile.locator(".flow-face + .task-actions")
       const edit = controls.getByRole("button", { name: "编辑", exact: true })
       await edit.waitFor()
-      assert.equal((await face.boundingBox())!.width, 308)
+      const body = (await face.boundingBox())!
+      const bar = (await controls.boundingBox())!
+      assert.equal(body.width, 308)
+      assert.equal(bar.x - body.x, 12)
+      assert.equal(bar.width, body.width - 24)
+      assert.ok(body.y + body.height - bar.y >= 0 && body.y + body.height - bar.y <= 6)
+      assert.equal(await face.locator("button, [data-slot=badge]").count(), 0)
+      assert.equal(await controls.getByRole("button").count(), card.nodeKind === "task" ? 4 : 1)
       assert.equal(await edit.getAttribute("type"), "button")
+      assert.ok(await edit.locator('img[src="/cursors/pencil.png"]').isVisible())
+      if (card.nodeKind === "proposal" || card.nodeKind === "task") {
+        // The pale blue and mint action bars must retain their hue on hover.
+        await edit.hover()
+        const [red, green, blue] = await edit.evaluate((button) => {
+          const ctx = document.createElement("canvas").getContext("2d")!
+          ctx.fillStyle = getComputedStyle(button, "::before").backgroundColor
+          ctx.fillRect(0, 0, 1, 1)
+          return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+        })
+        assert.ok(card.nodeKind === "proposal" ? blue > green && green > red : green > blue && blue > red,
+          JSON.stringify({ kind: card.nodeKind, red, green, blue }))
+      }
+      if (card.nodeKind === "task") assert.ok(await face.getByText("1/8", { exact: true }).isVisible())
       if (card.nodeKind === "requirement") {
         assert.ok(await tile.getByRole("progressbar", { name: "子 Task 完成度" }).isVisible())
         assert.equal(await tile.getByRole("button", { name: "执行浮窗" }).count(), 0)
@@ -2679,7 +3091,7 @@ describe("8 · 浏览器工作台交互", () => {
       await popup.getByLabel("Markdown 正文").waitFor()
       assert.equal(await popup.getByRole("textbox", { name: "标题", exact: true }).inputValue(), card.title)
       const box = (await popup.boundingBox())!
-      assert.ok(Math.abs(box.width - 420) <= 1 && Math.abs(box.height - 500) <= 1, JSON.stringify(box))
+      assert.ok(Math.abs(box.width - 520) <= 1 && Math.abs(box.height - 620) <= 1, JSON.stringify(box))
       const outline = await popup.evaluate((el) => [getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderTopColor])
       assert.ok(parseFloat(outline[0]) >= 2)
       assert.equal(await face.evaluate((el) => getComputedStyle(el).outlineColor), outline[1])
@@ -2983,6 +3395,205 @@ describe("8 · 浏览器工作台交互", () => {
     assert.equal(await page.locator("aside.inspector,.canvas-inspector,[data-rail-pinned=true]").count(), 0)
   })
 
+  it("项目设置保存后可取消删除，非空项目删除后刷新、旧链接与窄屏恢复", async (t) => {
+    const { page, req, db } = await workbench(t)
+    const id = "seed_project_1"
+    const url = "/board?project=" + id
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.goto(url)
+    const settings = page.getByRole("button", { name: "项目设置", exact: true })
+    const dialog = page.getByRole("dialog", { name: "编辑项目" })
+    const confirm = page.getByRole("alertdialog")
+    const workspace = page.getByLabel("切换工作空间", { exact: true })
+    const filter = page.getByLabel("项目筛选", { exact: true })
+    await settings.press("Enter")
+    await dialog.getByLabel("项目名").fill("周五发布")
+    await dialog.getByLabel("项目说明").fill("发布前复核")
+    await dialog.getByLabel("本机目录").fill("/tmp/remy-test")
+    await dialog.getByRole("button", { name: "高级设置" }).click()
+    await pick(page, "类型", "工作项目")
+    await dialog.getByLabel("T3 项目 ID").fill("project-1")
+    await dialog.getByLabel("T3 环境标识").fill("env-1")
+    await dialog.getByRole("button", { name: "保存" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    await page.reload()
+    await settings.click()
+    assert.equal(await dialog.getByLabel("项目名").inputValue(), "周五发布")
+    assert.equal(await dialog.getByLabel("项目说明").inputValue(), "发布前复核")
+    assert.equal(await dialog.getByLabel("本机目录").inputValue(), "/tmp/remy-test")
+    await dialog.getByRole("button", { name: "高级设置" }).click()
+    assert.equal(await shown(dialog.getByRole("combobox", { name: "类型" })), "工作项目")
+    assert.equal(await dialog.getByLabel("T3 项目 ID").inputValue(), "project-1")
+    assert.equal(await dialog.getByLabel("T3 环境标识").inputValue(), "env-1")
+    const before = snapshot(db)
+    await dialog.getByLabel("项目名").fill("尚未保存")
+    const remove = dialog.getByRole("button", { name: "删除项目" })
+    await remove.click()
+    await confirm.getByText(/7 张卡片、1 份草稿/).waitFor()
+    assert.match(await confirm.innerText(), /周五发布/)
+    assert.doesNotMatch(await confirm.innerText(), /尚未保存/)
+    assert.equal(await confirm.getByRole("button", { name: "取消" }).evaluate((el) => document.activeElement === el), true)
+    await page.keyboard.press("Escape")
+    await confirm.waitFor({ state: "hidden" })
+    assert.deepEqual(snapshot(db), before)
+    assert.equal(await dialog.getByLabel("项目名").inputValue(), "尚未保存")
+    const failures: string[] = []
+    page.on("response", (response) => { if (response.status() === 404) failures.push(response.url()) })
+    await remove.click()
+    await confirm.getByRole("button", { name: "确认删除" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    await page.waitForURL("**/board")
+    await filter.getByText("全部项目").waitFor()
+    await workspace.getByText("无项目").waitFor()
+    assert.equal(await settings.isDisabled(), true)
+    assert.equal(await page.evaluate(() => localStorage.getItem("remy.space")), "none")
+    assert.equal((await req("GET", "/projects/archived"))[0].name, "周五发布")
+    await page.reload()
+    await workspace.getByText("无项目").waitFor()
+    await page.goto(url)
+    await page.waitForURL("**/board")
+    await filter.getByText("全部项目").waitFor()
+    await page.goto("/canvas?project=" + id)
+    await page.waitForURL("**/canvas")
+    await workspace.getByText("无项目").waitFor()
+    assert.deepEqual(failures, [])
+
+    await page.setViewportSize({ width: 360, height: 720 })
+    await page.getByRole("button", { name: "打开工作台导航" }).click()
+    await page.getByRole("button", { name: "项目操作" }).click()
+    await page.getByRole("menuitem", { name: "已删除项目" }).click()
+    const deleted = page.getByRole("dialog", { name: "已删除项目" })
+    await deleted.getByRole("button", { name: "恢复「周五发布」" }).press("Enter")
+    await deleted.getByText("暂无已删除项目").waitFor()
+    await deleted.getByRole("button", { name: "返回工作台" }).click()
+    await pick(page, "切换工作空间", "周五发布")
+    await settings.click()
+    assert.equal(await dialog.getByLabel("项目名").inputValue(), "周五发布")
+    await remove.click()
+    await confirm.getByText(/7 张卡片、1 份草稿/).waitFor()
+    assert.ok(await confirm.evaluate((el) => el.scrollWidth <= el.clientWidth))
+    await confirm.getByRole("button", { name: "取消" }).click()
+    assert.equal((await req("GET", "/projects"))[0].id, id)
+  })
+
+  it("看板筛选另一个项目时，恢复项目会更新全局删列确认中的任务数", async (t) => {
+    const { page, req, make } = await workbench(t)
+    const { id } = await req("POST", "/projects", { name: "待恢复" }, 201)
+    await make("task", "待恢复任务", id)
+    const target = await req("POST", "/projects", { name: "当前筛选" }, 201)
+    const board = "/board?track=global&filter=" + target.id
+    const { columns } = await req("GET", board)
+    await req("DELETE", "/projects/" + id)
+    await page.goto("/board?project=" + target.id)
+    const lane = page.getByRole("button", { name: "待澄清 泳道操作" })
+    await lane.waitFor()
+    await page.getByRole("button", { name: "项目操作" }).click()
+    await page.getByRole("menuitem", { name: "已删除项目" }).click()
+    const dialog = page.getByRole("dialog", { name: "已删除项目" })
+    await dialog.getByRole("button", { name: "恢复「待恢复」" }).click()
+    await dialog.getByRole("button", { name: "返回工作台" }).click()
+    await dialog.waitFor({ state: "hidden" })
+    await lane.click()
+    await page.getByRole("menuitem", { name: "删除", exact: true }).click()
+    const confirm = page.getByRole("alertdialog")
+    await confirm.waitFor()
+    assert.ok((await confirm.innerText()).includes("整个模板内有 " + columns[0].activeCount + " 条活动 Task"))
+    assert.equal(await shown(page.getByLabel("项目筛选", { exact: true })), "当前筛选")
+  })
+
+  it("删除项目先保存本机草稿，保存失败保留编辑并能重试", async (t) => {
+    const { page, req } = await workbench(t)
+    let rejectSave = true
+    let deletions = 0
+    await page.route("**/api/drafts/seed_draft_1", (route) =>
+      rejectSave && route.request().method() === "PATCH"
+        ? route.fulfill({ status: 500, json: { error: { message: "暂时不可用" } } })
+        : route.continue())
+    page.on("request", (request) => { if (request.method() === "DELETE") deletions++ })
+    await page.goto("/canvas?project=seed_project_1")
+    await page.getByRole("button", { name: "草稿簿", exact: true }).click()
+    await page.getByLabel("草稿正文").fill("删除前的最后一笔")
+    await page.getByRole("button", { name: "项目设置", exact: true }).click()
+    await page.getByRole("button", { name: "删除项目", exact: true }).click()
+    const confirm = page.getByRole("alertdialog")
+    await confirm.getByRole("button", { name: "确认删除" }).click()
+    await confirm.getByText(/草稿未能保存/).waitFor()
+    assert.equal(deletions, 0)
+    assert.deepEqual(await req("GET", "/projects/archived"), [])
+    rejectSave = false
+    await confirm.getByRole("button", { name: "重试删除" }).click()
+    await confirm.waitFor({ state: "hidden" })
+    assert.equal(deletions, 1)
+    await page.getByLabel("切换工作空间", { exact: true }).getByText("无项目").waitFor()
+    assert.deepEqual(await req("GET", "/drafts?status=all"), [])
+    await req("POST", "/projects/seed_project_1/restore")
+    assert.equal((await req("GET", "/drafts/seed_draft_1")).bodyMd, "删除前的最后一笔")
+  })
+
+  it("全部项目中删除前保存卡片，失败可重试，提交时不重复删除并清掉关联详情和聚焦", async (t) => {
+    const { page, req } = await workbench(t)
+    await req("PATCH", "/settings", { navDock: "left" })
+    await page.goto("/board")
+    await pick(page, "按需求聚焦", "建立可复用的稿件结构")
+    await page.getByRole("button", { name: "整理三种开场样例", exact: true }).click()
+    let rejectSave = true
+    await page.route("**/api/nodes/seed_node_6", (route) =>
+      rejectSave && route.request().method() === "PATCH"
+        ? route.fulfill({ status: 500, json: { error: { message: "保存失败" } } })
+        : route.continue())
+    await page.getByLabel("Markdown 正文").fill("已保存的卡片修改")
+    await page.getByRole("button", { name: "项目设置", exact: true }).click()
+    await page.getByRole("button", { name: "删除项目", exact: true }).click()
+    const confirm = page.getByRole("alertdialog")
+    await confirm.getByRole("button", { name: "确认删除" }).click()
+    await confirm.getByText(/卡片编辑尚未保存/).waitFor()
+    rejectSave = false
+    const gate = Promise.withResolvers<void>()
+    let count = 0
+    await page.route("**/api/projects/seed_project_1", async (route) => {
+      count++
+      await gate.promise
+      await route.continue()
+    })
+    const pending = page.waitForRequest((r) => r.method() === "DELETE")
+    await confirm.getByRole("button", { name: "重试删除" }).click()
+    await pending
+    await page.keyboard.press("Escape")
+    assert.ok(await confirm.getByRole("button", { name: "删除中…" }).isDisabled())
+    gate.resolve()
+    await confirm.waitFor({ state: "hidden" })
+    await page.getByLabel("Markdown 正文").waitFor({ state: "hidden" })
+    await page.getByLabel("按需求聚焦", { exact: true }).getByText("全览").waitFor()
+    assert.equal(await shown(page.getByLabel("项目筛选", { exact: true })), "全部项目")
+    assert.equal(count, 1)
+    await req("POST", "/projects/seed_project_1/restore")
+    assert.equal((await req("GET", "/nodes/seed_node_6")).node.bodyMd, "已保存的卡片修改")
+  })
+
+  it("最后一个项目删除后仍可从菜单逐项恢复，失败重试不影响另一项目", async (t) => {
+    const { page, req } = await workbench(t)
+    await req("DELETE", "/projects/seed_project_1")
+    await req("DELETE", "/projects/seed_project_2")
+    await page.goto("/canvas")
+    const settings = page.getByRole("button", { name: "项目设置", exact: true })
+    assert.ok(await settings.isDisabled())
+    await page.getByRole("button", { name: "项目操作" }).click()
+    assert.ok(await page.getByRole("menuitem", { name: "编辑项目" }).isDisabled())
+    await page.getByRole("menuitem", { name: "已删除项目" }).click()
+    const dialog = page.getByRole("dialog", { name: "已删除项目" })
+    await page.route("**/api/projects/seed_project_2/restore", (route) =>
+      route.fulfill({ status: 500, json: { error: { message: "恢复失败" } } }), { times: 1 })
+    await dialog.getByRole("button", { name: "恢复「KOC 稿件质检」" }).click()
+    await dialog.getByText("恢复失败").waitFor()
+    await dialog.getByRole("button", { name: "重试恢复「KOC 稿件质检」" }).click()
+    await dialog.getByText("KOC 稿件质检").waitFor({ state: "hidden" })
+    await dialog.getByRole("button", { name: "恢复「UGC 写作助手」" }).click({ trial: true })
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "hidden" })
+    await pick(page, "切换工作空间", "KOC 稿件质检")
+    assert.deepEqual((await req("GET", "/projects/archived")).map((p: Project) => p.id), ["seed_project_1"])
+  })
+
   it("项目直达链接打开有任务的分区，并保留该项目看板筛选和手动全览", async (t) => {
     const { page, req } = await workbench(t)
     const p = await req("POST", "/projects", { name: "校对工作室" }, 201)
@@ -3031,6 +3642,7 @@ describe("8 · 浏览器工作台交互", () => {
       (n: { title: string }) => n.title === "整理三种开场样例",
     )
     await page.goto("/board")
+    await page.getByRole("button", { name: "放大看板" }).click()
     await page
       .locator('[data-slot="kanban-item"]')
       .filter({ hasText: "整理三种开场样例" })
@@ -3048,6 +3660,12 @@ describe("8 · 浏览器工作台交互", () => {
     await node.getByRole("button", { name: "去后厨看板" }).click()
     await page.getByRole("heading", { name: "后厨看板" }).waitFor()
     await page.getByText("正在聚焦：建立可复用的稿件结构").waitFor()
+    assert.equal(await page.getByRole("button", { name: /还原至/ }).innerText(), "110%")
+    await page.waitForFunction((id) => {
+      const card = document.querySelector(`[data-slot=kanban-item][data-value="${id}"]`)?.getBoundingClientRect()
+      const area = document.querySelector("[data-board-scroll]")?.getBoundingClientRect()
+      return card && area && card.left >= area.left && card.right <= area.right && card.top >= area.top && card.bottom <= area.bottom
+    }, task.id)
     await page.getByRole("button", { name: "退出聚焦" }).click()
     await page.getByText("正在聚焦").waitFor({ state: "hidden" })
   })

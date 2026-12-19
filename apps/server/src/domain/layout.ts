@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path"
 import type {
   LayoutPatch,
   frameCreate,
@@ -7,21 +8,31 @@ import type {
 } from "@remy/shared"
 import type { z } from "zod"
 import { now, patch, run } from "../db"
+import { compact } from "./placement"
 import {
   canvas,
   conflict,
   frame,
+  invalid,
+  missing,
   node,
   project,
   stale,
   type Context,
 } from "./model"
 
+function projectText(value: string | null | undefined) {
+  return value === undefined ? undefined : value?.trim() || null
+}
+
 export function saveProject(
   c: Context,
   v: z.infer<typeof projectPatch> | z.infer<typeof projectCreate>,
   id?: string,
 ) {
+  const path = projectText(v.localPath)
+  if (path && (!isAbsolute(path) || path.includes("\0"))) invalid("请填写本机绝对路径")
+  const existing = id ? project(c.db, id) : null
   if (!id) {
     id = c.newId("project")
     run(
@@ -31,15 +42,31 @@ export function saveProject(
       v.name!,
       v.kind ?? "workstream",
     )
-  } else project(c.db, id)
+  }
+  const changedPath = existing && path !== undefined && path !== existing.localPath
+  const projectId = projectText(v.t3ProjectId)
   patch(c.db, "projects", id, {
     name: v.name,
     kind: v.kind,
-    local_path: v.localPath,
-    t3_project_id: v.t3ProjectId,
-    t3_environment_id: v.t3EnvironmentId,
+    description: projectText(v.description),
+    local_path: path,
+    t3_project_id: changedPath && projectId === undefined ? null : projectId,
+    t3_environment_id: projectText(v.t3EnvironmentId),
     updated_at: now(),
   })
+  return project(c.db, id)
+}
+export function setProjectArchived(c: Context, id: string, archived: boolean) {
+  const clock = now()
+  const result = run(
+    c.db,
+    `UPDATE projects SET archived_at=?,updated_at=? WHERE id=? AND archived_at IS ${archived ? "NULL" : "NOT NULL"}`,
+    archived ? clock : null, clock, id,
+  )
+  if (!result.changes) missing(archived ? "项目不存在或已删除" : "未找到已删除的项目")
+  if (archived) return { id }
+  // New cards may have taken the hidden cards' former positions.
+  compact(c.db)
   return project(c.db, id)
 }
 export function createFrame(c: Context, v: z.infer<typeof frameCreate>) {

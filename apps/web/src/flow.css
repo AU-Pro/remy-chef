@@ -80,6 +80,16 @@
   padding-left: 0.75rem;
   color: var(--muted-foreground);
 }
+.markdown img,
+.markdown .markdown-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+  max-height: 60dvh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
 
 @keyframes remy-highlight {
   0%,
@@ -101,7 +111,7 @@
 }
 
 .flow-tile {
-  position: relative; border-radius: var(--radius-xl); --kind-color: var(--scene-lavender);
+  display: grid; position: relative; border-radius: var(--radius-xl); --kind-color: var(--scene-lavender);
 }
 .flow-tile[data-kind=idea] { --kind-color: var(--scene-yellow); --icon-motion: icon-ring; }
 .flow-tile[data-kind=proposal] { --kind-color: var(--scene-blue); --icon-motion: icon-dot; }
@@ -109,22 +119,28 @@
 .flow-tile[data-kind=task] { --kind-color: var(--task-accent); --icon-motion: icon-pan; }
 .flow-tile[data-kind=note] { --kind-color: var(--scene-coral); --icon-motion: icon-pin; }
 .flow-tile::before, .flow-tile::after {
+  /* Keep the outline and shadow on the card face above its inset actions. */
+  grid-area: 1 / 1 / 2 / 2;
+  z-index: 1;
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   transition: opacity 150ms; opacity: 0;
 }
-.flow-tile::before { box-shadow: 0 4px 0 rgb(43 30 28 / .12); }
+.flow-tile::before { box-shadow: 0 4px 0 var(--card-hard-shadow); transform: translateY(-2px); }
 .flow-tile::after { border: 2px solid var(--kind-color); transform: translateY(-2px); }
 .flow-face {
-  border-radius: inherit; outline: 1px solid color-mix(in srgb,var(--kind-color) 45%, transparent);
-  outline-offset: -1px; transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 1; border-radius: inherit; outline: 1px solid color-mix(in srgb,var(--kind-color) 45%, transparent);
+  outline-offset: -1px;
 }
+.flow-face, .flow-tile > .task-actions { transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
 .flow-face[data-selected] { outline: 2px solid var(--ring); }
 .flow-face[data-editing] { outline: 2px solid var(--inspector-outline); outline-offset: 1px; }
 .type-bar { position: absolute; inset: 0 0 auto; height: 5px; background: var(--kind-color); transform: scaleY(.6); transform-origin: top; transition: transform 150ms; }
 .type-icon { display: inline-grid; place-items: center; }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  [data-fx-enabled=true] .flow-tile:hover .flow-face { transform: translateY(-2px); }
-  [data-fx-enabled=true] .flow-tile:hover::before, [data-fx-enabled=true] .flow-tile:hover::after { opacity: 1; }
+  [data-fx-enabled=true] .flow-tile:hover > :is(.flow-face, .task-actions) { transform: translateY(-2px); }
+  [data-fx-enabled=true] .flow-tile:hover::before,
+  [data-fx-enabled=true] .flow-tile:hover::after,
+  [data-fx-enabled=true] .flow-tile:hover > .task-actions::after { opacity: 1; }
   [data-fx-enabled=true] .flow-tile:hover .type-bar { transform: scaleY(1); }
   [data-fx-enabled=true] .flow-tile:hover .type-icon { animation: var(--icon-motion) 300ms; }
 }
@@ -146,11 +162,12 @@
 @keyframes seasoning { from { opacity: 1; transform: scale(.25); } to { opacity: 0; transform: scale(1.2); } }
 .plop { animation: node-plop 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 @keyframes node-plop { from { opacity: 0; transform: scale(.95); } to { opacity: 1; transform: none; } }
-[data-fx-enabled=false] :is(.flow-tile,.flow-face,.type-bar,.type-icon,.task-flame,.recipe-remy img,.canvas-steam,.kitchen-edge-flow),
-[data-fx-enabled=false] .flow-tile::before,[data-fx-enabled=false] .flow-tile::after { animation: none; transition: none; }
+[data-fx-enabled=false] :is(.flow-tile,.flow-face,.task-actions,.type-bar,.type-icon,.task-flame,.recipe-remy img,.canvas-steam,.kitchen-edge-flow),
+[data-fx-enabled=false] .flow-tile::before, [data-fx-enabled=false] .flow-tile::after,
+[data-fx-enabled=false] .task-actions::after { animation: none; transition: none; }
 [data-fx-enabled=false] :is(.canvas-burst,.kitchen-edge-flow) { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
-  .flow-tile, .flow-face, .type-bar, .type-icon, .flow-tile::before, .flow-tile::after,
+  .flow-tile, .flow-face, .flow-tile > .task-actions, .type-bar, .type-icon, .flow-tile::before, .flow-tile::after,
   .task-flame,.recipe-remy img, .canvas-steam, .canvas-burst, .kitchen-edge-flow { animation: none; transition: none; }
   .canvas-burst, .kitchen-edge-flow { visibility: hidden; }
 }

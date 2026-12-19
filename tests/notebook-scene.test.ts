@@ -66,12 +66,12 @@ it("顶栏场景让出画布角落点选和工具栏，草稿簿分栏、重试�
     assert.ok(await send.evaluate((el) => el.checkVisibility({ checkOpacity: true })))
     assert.ok(await edit.evaluate((el) => el.checkVisibility({ checkOpacity: true })))
     const proposal = page.locator('.flow-tile[data-kind="proposal"]').first()
-    const proposalEdit = proposal.getByRole("button", { name: "编辑", exact: true })
+    const proposalEdit = proposal.locator(".flow-face + .task-actions").getByRole("button", { name: "编辑", exact: true })
+    assert.ok(await proposalEdit.evaluate((el) => el.checkVisibility({ checkOpacity: true })))
     await capture(page, "canvas-" + viewport.width)
     if (mobile) {
       const bar = await box(tray)
       assert.ok(art.y + art.height < bar.y)
-      assert.ok(await proposalEdit.evaluate((el) => el.checkVisibility({ checkOpacity: true })))
       await page.setViewportSize({ width: 320, height: 640 })
       const compact = await box(tray)
       assert.ok(compact.x >= 0 && compact.x + compact.width <= 320, JSON.stringify(compact))
@@ -81,16 +81,21 @@ it("顶栏场景让出画布角落点选和工具栏，草稿簿分栏、重试�
       assert.ok(controls.x + controls.width <= (await box(tray)).x)
       await edit.focus()
       assert.ok(await edit.evaluate((el) => el === document.activeElement && el.checkVisibility({ checkOpacity: true })))
-      assert.equal(await proposalEdit.evaluate((el) => el.checkVisibility({ checkOpacity: true })), false)
-      const editButton = await proposalEdit.elementHandle()
+      const checkProposalEdit = async (focused: boolean) => {
+        assert.ok(await proposalEdit.evaluate((el, focused) => {
+          const box = el.getBoundingClientRect()
+          return (el === document.activeElement) === focused && el.checkVisibility({ checkOpacity: true }) &&
+            el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+        }, focused))
+      }
+      await checkProposalEdit(false)
       await proposalEdit.focus()
-      await page.waitForFunction((el) =>
-        el === document.activeElement && el.checkVisibility({ checkOpacity: true }), editButton)
+      await checkProposalEdit(true)
       await page.getByLabel("放大", { exact: true }).focus()
-      await page.waitForFunction((el) => !el.checkVisibility({ checkOpacity: true }), editButton)
+      await checkProposalEdit(false)
       assert.ok(await edit.evaluate((el) => el.checkVisibility({ checkOpacity: true })))
       await proposal.hover()
-      await page.waitForFunction((el) => el.checkVisibility({ checkOpacity: true }), editButton)
+      await proposalEdit.click({ trial: true })
       await page.getByLabel("放大", { exact: true }).click()
       const zoom = page.getByLabel("画布缩放比例").getByText(/%/)
       await zoom.waitFor()

@@ -186,6 +186,79 @@ it("合并、派生、归档、引用与拆分保持原 ID、关联、主线和�
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
 })
 
+it("画布批量删除先核对空间与关系，任一无效时保留全部卡片和连线", async (t) => {
+  const { db, app, make, req } = setup(t)
+  const client = tab(app)
+  const project = await req("POST", "/projects", { name: "别处" }, 201)
+  const other = await make("idea", "别处的议题", project.id)
+  const note = await make("note", "别处的便签", project.id)
+  const foreign = await req("POST", "/edges", { sourceNodeId: other.id, targetNodeId: note.id }, 201)
+  const parent = await make("requirement", "需求")
+  const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
+  const derived = db.prepare("SELECT id FROM node_edges WHERE relation='derive'").get()!
+  const ref = await req("POST", "/edges", { sourceNodeId: parent.id, targetNodeId: child.id }, 201)
+  const bounds = { title: "框", x: 0, y: 0, width: 500, height: 400 }
+  const frame = await req("POST", "/frames", bounds, 201)
+  const outside = await req("POST", "/frames", { ...bounds, projectId: project.id }, 201)
+  const body = { space: "none", nodeIds: [child.id], edgeIds: [ref.id, derived.id], frameIds: [frame.id] }
+  const before = snapshot(db)
+  for (const invalid of [
+    { nodeIds: [child.id, other.id] }, { space: project.id }, { edgeIds: [ref.id, foreign.id] },
+    { edgeIds: ["missing"] }, { frameIds: ["missing"] }, { frameIds: [frame.id, outside.id] },
+  ]) await client.request("POST", "/canvas/delete", { ...body, ...invalid }, 409)
+  for (const invalid of [
+    { nodeIds: [], edgeIds: [], frameIds: [] }, { nodeIds: [parent.id, parent.id] }, { edgeIds: [ref.id, ref.id] },
+    { frameIds: [frame.id, frame.id] },
+  ]) await client.request("POST", "/canvas/delete", { ...body, ...invalid }, 422)
+  assert.equal(client.state().undo, null)
+  assert.deepEqual(snapshot(db), before)
+  await req("DELETE", "/nodes/" + parent.id)
+  const archived = snapshot(db)
+  await client.request("POST", "/canvas/delete", body, 409)
+  assert.deepEqual(snapshot(db), archived)
+})
+
+it("归档多张卡与移除独立引用共用一步，保留端点引用、真实演进、框和任务位置", async (t) => {
+  const { app, db, make, req } = setup(t)
+  const client = tab(app)
+  const frame = await req("POST", "/frames", { title: "分组", x: 0, y: 0, width: 700, height: 300 }, 201)
+  const parent = await make("requirement", "保留需求")
+  const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "归档任务" }, 201)
+  const second = await make("task", "归档第二张")
+  const keep = await make("task", "保留任务")
+  await req("PATCH", "/canvas/layout", {
+    space: "none", frames: [], nodes: [{ id: second.id, x: 120, y: 80, expectedLayoutRevision: 1, frameId: frame.id }],
+  })
+  const between = await req("POST", "/edges", { sourceNodeId: second.id, targetNodeId: child.id }, 201)
+  const touching = await req("POST", "/edges", { sourceNodeId: keep.id, targetNodeId: second.id }, 201)
+  const independent = await req("POST", "/edges", { sourceNodeId: keep.id, targetNodeId: parent.id }, 201)
+  const edges = () => db.prepare("SELECT * FROM node_edges ORDER BY id").all()
+  const all = edges()
+  const kept = all.filter((e) => e.id !== independent.id)
+  const ids = [child.id, second.id]
+  const result = await client.edit("POST", "/canvas/delete", {
+    space: "none", nodeIds: ids, edgeIds: [between.id, touching.id, independent.id],
+  })
+  assert.deepEqual(result, { nodeIds: ids, edgeIds: [independent.id], frameIds: [] })
+  const checkArchived = () => {
+    assert.deepEqual(edges(), kept)
+    assert.equal(node(db, keep.id).boardPosition, 0)
+    assert.equal(node(db, keep.id).globalBoardPosition, 0)
+    assert.equal(db.prepare("SELECT count(*) n FROM nodes WHERE archived_at IS NOT NULL").get()!.n, 2)
+  }
+  checkArchived()
+  await client.undo()
+  assert.equal(client.state().undo, null)
+  assert.deepEqual(edges(), all)
+  assert.equal(node(db, child.id).streamId, child.streamId)
+  assert.equal(node(db, second.id).canvasFrameId, frame.id)
+  assert.equal(node(db, keep.id).globalBoardPosition, 2)
+  await client.redo()
+  checkArchived()
+  await req("DELETE", "/nodes/" + parent.id)
+  await unchangedConflict(db, client, "undo")
+})
+
 it("父需求已归档或完结，不能撤销未验收子任务的归档", async (t) => {
   const { app, db, make, req } = setup(t)
   const a = tab(app), b = tab(app)
@@ -318,6 +391,61 @@ it("跨步骤拖动取首个绑定阶段，一步撤销和重做双轨，派发�
   await client.undo()
   db.prepare("INSERT INTO t3_thread_links(id,stream_id,dispatch_code) VALUES('link',?,'queued')").run(task.streamId)
   await unchangedConflict(db, client, "redo")
+})
+
+it("自定义列按实际阶段回退，双轨撤销重做保留主线待回报，外部变更后拒绝回放", async (t) => {
+  const { app, db, make, req } = setup(t)
+  const project = await req("POST", "/projects", { name: "分列" }, 201)
+  await req("PUT", "/projects/" + project.id + "/board-mode", { mode: "custom" })
+  const task = await make("task", "逐列回退", project.id)
+  const view = { track: "project", filter: project.id }
+  const column = async (name: string, ...boundStages: string[]) => (await req("POST", "/board/columns", {
+    scope: "project", projectId: project.id, name, boundStages,
+  }, 201)).id
+  const testing = await column("测试", "testing")
+  const coding = await column("开发", "coding")
+  const reviewPlan = await column("方案评审", "review_plan", "plan")
+  const plan = await column("规划", "plan")
+  const move = (toColumnId: string) => {
+    const current = node(db, task.id)
+    return {
+      view, taskId: task.id, fromColumnId: current.boardColumnId, toColumnId,
+      expectedStageRevision: current.stageRevision,
+    }
+  }
+  await req("POST", "/board/moves", move(testing))
+  db.prepare(`INSERT INTO t3_thread_links(id,stream_id,t3_thread_id,is_stage_writer,sync_state,awaiting_report,last_summary)
+    VALUES('link',?,'thread',1,'stage_pending',1,'上次回报')`).run(task.streamId)
+  const link = () => db.prepare("SELECT * FROM t3_thread_links WHERE id='link'").get()
+  const pending = link()
+  const client = tab(app, project.id)
+  const check = (local: string, global: string, stage: string, revision: number) => {
+    const n = node(db, task.id)
+    assert.deepEqual([n.boardColumnId, n.globalBoardColumnId, n.stage, n.stageRevision, n.roundNo],
+      [local, global, stage, revision, 1])
+    assert.deepEqual(link(), pending)
+  }
+  await client.edit("POST", "/board/moves", move(coding))
+  check(coding, "global_build", "coding", 3)
+  await req("POST", "/board/moves", move(testing), 409)
+  await client.edit("POST", "/board/moves", move(reviewPlan))
+  check(reviewPlan, "global_plan", "review_plan", 4)
+  await client.undo()
+  check(coding, "global_build", "coding", 5)
+  await client.redo()
+  check(reviewPlan, "global_plan", "review_plan", 6)
+  await client.edit("POST", "/board/moves", move(plan))
+  check(plan, "global_plan", "plan", 7)
+  const history = db.prepare(`SELECT h.from_stage,h.to_stage,h.action,a.actor_kind FROM stage_history h
+    JOIN activity_events a ON a.id=h.activity_event_id WHERE h.stream_id=? AND h.stage_revision>2
+    ORDER BY h.stage_revision`).all(task.streamId)
+  assert.deepEqual(history.map((row) => Object.values(row)), [
+    ["testing", "coding", "entered", "human"], ["coding", "review_plan", "entered", "human"],
+    ["review_plan", "coding", "entered", "human"], ["coding", "review_plan", "entered", "human"],
+    ["review_plan", "plan", "entered", "human"],
+  ])
+  db.exec("UPDATE t3_thread_links SET awaiting_report=0, sync_state='synced' WHERE id='link'")
+  await unchangedConflict(db, client, "undo")
 })
 
 it("双轨移动和连续人工推进可反复往返，阶段只追加历史，失败后同一步可重试", async (t) => {
@@ -614,4 +742,191 @@ it("布局中未移动的对象不产生空步骤，也不会使前一步失效"
   await page.redo()
   await page.redo()
   assert.deepEqual([node(db, x.id).x, node(db, y.id).x], [90, 100])
+})
+
+it("删除项目阻断本项目和全局记录中的撤销与重做，其他项目仍可操作", async (t) => {
+  const { app, db, req, make } = setup(t)
+  const { id } = await req("POST", "/projects", { name: "暂存" }, 201)
+  const other = await req("POST", "/projects", { name: "保留" }, 201)
+  const a = await make("note", "甲", id)
+  const b = await make("note", "乙", id)
+  const c = await make("note", "丙", other.id)
+  const local = tab(app, id)
+  const global = tab(app, "all", local.session)
+  const keep = tab(app, other.id, local.session)
+  await local.edit("POST", "/frames", { projectId: id, title: "临时框", x: 0, y: 0, width: 300, height: 300 }, 201)
+  await local.undo()
+  await global.edit("POST", "/edges", { sourceNodeId: a.id, targetNodeId: b.id }, 201)
+  await keep.edit("PATCH", "/nodes/" + c.id, { importance: 2 })
+  await req("DELETE", "/projects/" + id)
+  const before = snapshot(db)
+  await local.redo(409)
+  await global.undo(409)
+  assert.deepEqual(snapshot(db), before)
+  await keep.undo()
+  assert.equal(node(db, c.id).importance, 0)
+})
+
+it("项目删除后仍能撤销和重做全局删列，不能回放删除前对该项目的操作", async (t) => {
+  const { app, db, req, make } = setup(t)
+  const { id } = await req("POST", "/projects", { name: "保留原任务" }, 201)
+  const task = await make("task", "随全局泳道迁移", id)
+  const global = tab(app, "all")
+  await global.edit("PATCH", "/nodes/" + task.id, { importance: 2 })
+  await req("DELETE", "/projects/" + id)
+  const path = "/board/columns/" + task.globalBoardColumnId
+  const { replacementColumnId } = await global.edit("DELETE", path, {})
+  const current = () => db.prepare(
+    "SELECT board_column_id,global_board_column_id FROM nodes WHERE id=?",
+  ).get(task.id)
+  await global.undo()
+  assert.deepEqual(Object.values(current()!), [task.boardColumnId, task.globalBoardColumnId])
+  await unchangedConflict(db, global, "undo")
+  await global.redo()
+  assert.deepEqual(Object.values(current()!), [replacementColumnId, replacementColumnId])
+  assert.deepEqual(await req("GET", "/projects"), [])
+  await req("POST", "/projects/" + id + "/restore")
+  assert.equal(node(db, task.id).importance, 2)
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+})
+
+it("一次删除框、归档卡片、解除合并拆分派生和引用，反复回放保留原顺序、落点和执行历史", async (t) => {
+  const { app, db, make, req } = setup(t)
+  const client = tab(app)
+  const first = await make("proposal", "第一条来源")
+  const second = await make("idea", "第二条来源")
+  const { children } = await req("POST", "/evolution/split", {
+    sourceId: second.id, children: [{ title: "拆分一" }, { title: "拆分二" }],
+  }, 201)
+  const parent = await req("POST", "/evolution/merge", { sourceIds: [first.id, second.id], title: "需求" }, 201)
+  const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
+  const archived = await make("note", "归档")
+  const frame = await req("POST", "/frames", { title: "框", x: 0, y: 0, width: 500, height: 400 }, 201)
+  await req("PATCH", "/canvas/layout", {
+    space: "none", frames: [],
+    nodes: [{ id: first.id, frameId: frame.id, x: 42, y: 120, expectedLayoutRevision: 1 }],
+  })
+  await req("POST", "/edges", {
+    sourceNodeId: first.id, targetNodeId: child.id, sourceSide: "bottom", targetSide: "right",
+  }, 201)
+  const edges = () => db.prepare("SELECT * FROM node_edges ORDER BY id").all()
+  const original = edges()
+  const removed = original.filter((e) => e.source_node_id === first.id ||
+    e.target_node_id === children[0].id || e.target_node_id === child.id)
+  const kept = original.filter((e) => !removed.includes(e))
+  const events = db.prepare("SELECT * FROM activity_events ORDER BY rowid").all()
+  const history = db.prepare("SELECT * FROM stage_history").all()
+  const canvas = () => req("GET", "/canvas?space=none")
+  const process = () => req("GET", "/tasks/" + child.id + "/process")
+  await client.edit("POST", "/canvas/delete", {
+    space: "none", nodeIds: [archived.id], edgeIds: removed.map((e) => e.id), frameIds: [frame.id],
+  })
+  for (let round = 0; round < 2; round++) {
+    const card = node(db, first.id)
+    assert.deepEqual([card.status, card.x, card.y, card.canvasFrameId], ["open", 42, 120, null])
+    assert.equal(node(db, second.id).status, "merged")
+    assert.deepEqual(edges(), kept)
+    assert.equal((await process()).parent, null)
+    assert.equal((await canvas()).progress[parent.id].total, 0)
+    assert.equal((await canvas()).frames.length, 0)
+    assert.equal((await canvas()).nodes.some((n: { id: string }) => n.id === archived.id), false)
+    await client.undo()
+    assert.equal(client.state().undo, null)
+    assert.deepEqual(edges(), original)
+    assert.equal(node(db, first.id).status, "merged")
+    assert.equal(node(db, first.id).canvasFrameId, frame.id)
+    assert.equal(node(db, archived.id).archivedAt, null)
+    assert.equal((await canvas()).progress[parent.id].total, 1)
+    assert.deepEqual((await process()).sources.map((n: { id: string }) => n.id), [first.id, second.id])
+    assert.equal((await req("GET", "/board?track=global&filter=all")).lineage[child.id].origin.id, first.id)
+    await client.redo()
+  }
+  assert.deepEqual(db.prepare("SELECT * FROM activity_events ORDER BY rowid").all().slice(0, events.length), events)
+  assert.deepEqual(db.prepare("SELECT * FROM stage_history").all(), history)
+  await req("PATCH", "/canvas/layout", {
+    space: "none", frames: [],
+    nodes: [{ id: first.id, frameId: null, x: 200, y: 120, expectedLayoutRevision: node(db, first.id).layoutRevision }],
+  })
+  await unchangedConflict(db, client, "undo")
+})
+
+it("移除已完结来源的合并线不会重开卡片，混选归档端点时关联仍在", async (t) => {
+  const { db, make, req } = setup(t)
+  const a = await make("idea", "来源一")
+  const b = await make("proposal", "来源二")
+  const parent = await req("POST", "/evolution/merge", { sourceIds: [a.id, b.id], title: "已交付" }, 201)
+  const task = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
+  for (let rev = 1; rev <= 7; rev++)
+    await req("POST", "/streams/" + task.streamId + "/stage", {
+      expectedStageRevision: rev, action: rev === 7 ? "accept" : "advance",
+    })
+  await req("POST", "/requirements/" + parent.id + "/complete", {})
+  const edges = db.prepare("SELECT id,source_node_id FROM node_edges WHERE relation='merge'").all()
+  const result = await req("POST", "/canvas/delete", {
+    space: "none", nodeIds: [b.id], edgeIds: edges.map((e) => e.id),
+  })
+  assert.deepEqual(result.edgeIds, [edges.find((e) => e.source_node_id === a.id)!.id])
+  assert.equal(node(db, a.id).status, "completed")
+  assert.equal(node(db, parent.id).status, "completed")
+  assert.equal((await req("GET", "/nodes/" + parent.id)).sources[0].id, b.id)
+})
+
+it("原卡已转换时拒绝回放旧的演进关系、颜色或归档，转换本身不写入撤销记录", async (t) => {
+  const { db, req, make, app } = setup(t)
+  const client = tab(app)
+  const parent = await make("requirement", "需求")
+  const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
+  const link = db.prepare("SELECT id FROM node_edges").get()!
+  await client.edit("POST", "/canvas/delete", { space: "none", nodeIds: [], edgeIds: [link.id] })
+  const color = tab(app)
+  await color.edit("PATCH", "/nodes/" + child.id, { cardColor: "primary" })
+  await color.edit("PATCH", "/nodes/" + child.id, { cardColor: null })
+  const archive = tab(app)
+  await archive.edit("DELETE", "/nodes/" + child.id, {})
+  await archive.undo()
+  const { header } = await client.request("POST", "/nodes/" + child.id + "/convert", {
+    space: "none", fromKind: "task", toKind: "requirement", expectedBodyRevision: 1,
+  })
+  assert.equal(header, null)
+  await unchangedConflict(db, client, "undo")
+  await unchangedConflict(db, color, "undo")
+  await unchangedConflict(db, archive, "redo")
+})
+
+it("解除关系后重新合并，旧撤销不能覆盖新来源和状态", async (t) => {
+  const { db, req, make, app } = setup(t)
+  const client = tab(app)
+  const a = await make("idea", "来源一")
+  const b = await make("proposal", "来源二")
+  const c = await make("proposal", "来源三")
+  await req("POST", "/evolution/merge", { sourceIds: [a.id, b.id], title: "旧需求" }, 201)
+  const edge = db.prepare("SELECT id FROM node_edges WHERE source_node_id=?").get(a.id)!
+  await client.edit("POST", "/canvas/delete", { space: "none", nodeIds: [], edgeIds: [edge.id] })
+  await req("POST", "/evolution/merge", { sourceIds: [a.id, c.id], title: "新需求" }, 201)
+  await unchangedConflict(db, client, "undo")
+})
+
+it("引用禁止自连、重复、跨空间和无效方向，新旧请求均能保存并撤销重做", async (t) => {
+  const { db, req, make, app } = setup(t)
+  const client = tab(app)
+  const a = await make("idea", "甲"), b = await make("proposal", "乙")
+  const space = await req("POST", "/projects", { name: "项目" }, 201)
+  const other = await make("note", "其他", space.id)
+  const input = { sourceNodeId: a.id, targetNodeId: b.id }
+  await req("POST", "/edges", { ...input, targetNodeId: a.id }, 409)
+  await req("POST", "/edges", { ...input, targetNodeId: other.id }, 409)
+  await req("POST", "/edges", { ...input, sourceSide: "corner" }, 422)
+  await req("POST", "/edges", { ...input, targetSide: null }, 422)
+  await client.edit("POST", "/edges", { ...input, sourceSide: "top", targetSide: "bottom" }, 201)
+  await req("POST", "/edges", input, 409)
+  const read = () => db.prepare("SELECT * FROM node_edges").all()
+  const expected = read()
+  await client.undo()
+  assert.deepEqual(read(), [])
+  await client.redo()
+  assert.deepEqual(read(), expected)
+  await client.undo()
+  await req("POST", "/edges", input, 201)
+  assert.deepEqual([read()[0].source_side, read()[0].target_side], ["right", "left"])
+  await unchangedConflict(db, client, "redo")
 })

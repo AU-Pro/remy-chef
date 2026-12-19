@@ -2,27 +2,16 @@ import { CARD } from "@/lib/geometry"
 import { createContext, useContext } from "react"
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react"
 import { cn } from "cn"
-import { kindNames, stageNames, stages, type WorkNode } from "@remy/shared"
+import { kindNames, stages, type WorkNode } from "@remy/shared"
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
-import { Badge } from "@/components/reui/badge"
-import { KindTile, StageBadge, summary } from "@/components/node-meta"
+import { KindTile, summary } from "@/components/node-meta"
 import { taskStyle } from "@/features/board/board-colors"
 import { CardActions } from "@/features/inspector/card-actions"
 import { TaskFlame } from "./canvas-effects"
 import { useWorkbench } from "@/app/workbench-state"
 
 export { CARD }
-
-function StatusBadge({ n }: { n: WorkNode }) {
-  if (n.status === "snoozed") return <Badge variant="info-light">已冻结</Badge>
-  if (n.downstreamStage)
-    return <Badge variant="info-light">下游 · {stageNames[n.downstreamStage]}</Badge>
-  if (n.status === "merged") return <Badge variant="primary-light">已汇聚</Badge>
-  if (n.status === "completed" && n.nodeKind !== "task")
-    return <Badge variant="success-light">已完结</Badge>
-  return null
-}
 
 export type CanvasActions = {
   plopping: Set<string>
@@ -52,16 +41,11 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
   const lit = highlight?.id === n.id
   const text = summary(n.bodyMd)
   const task = n.nodeKind === "task"
-  const secondaryAction = cn(
-    "inline-flex transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:duration-100",
-    !selected && actions.editingId !== n.id && [
-      "[@media(hover:hover)_and_(pointer:fine)_and_(not_(any-pointer:coarse))]:opacity-0",
-      "[.flow-tile:is(:hover,:focus-within)_&]:opacity-100 [:focus-visible>.flow-tile_&]:opacity-100",
-    ],
-  )
   return (
     <>
-      <Handle type="target" position={Position.Left} />
+      {[Position.Left, Position.Right, Position.Top, Position.Bottom].map((side) =>
+        <Handle key={side} type="source" id={side} position={side} />,
+      )}
       <div className={cn("flow-tile", actions.plopping.has(n.id) && "plop")} data-kind={n.nodeKind} data-frozen={n.status === "snoozed" || undefined}
         style={task ? taskStyle(n.cardColor) : undefined}
         onAnimationEnd={(event) => {
@@ -94,23 +78,11 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
               <span className="text-xs text-muted-foreground">
                 {kindNames[n.nodeKind]}
               </span>
-              <div className={cn("ml-auto flex shrink-0 items-center gap-1", task && "dark:[--primary:var(--board-tone-primary-title)]")}>
-                <StatusBadge n={n} />
-                {task ? (
-                  <>
-                    <StageBadge stage={n.stage} />
-                    {n.stage && (
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {stages.indexOf(n.stage) + 1}/{stages.length}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className={secondaryAction}>
-                    <CardActions node={n} edit={actions.edit} disabled={dragging} />
-                  </span>
-                )}
-              </div>
+              {task && n.stage && (
+                <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                  {stages.indexOf(n.stage) + 1}/{stages.length}
+                </span>
+              )}
             </div>
             <div className={task ? "task-title line-clamp-2 wrap-anywhere" : "line-clamp-2 text-sm leading-snug font-medium"}>
               {n.title}
@@ -135,12 +107,9 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
               </div>
             </CardFooter>
           )}
-          {task && (
-            <CardActions node={n} edit={actions.edit} kitchen={actions.kitchen} disabled={dragging} />
-          )}
         </Card>
+        <CardActions node={n} edit={actions.edit} kitchen={actions.kitchen} disabled={dragging} />
       </div>
-      <Handle type="source" position={Position.Right} />
     </>
   )
 }

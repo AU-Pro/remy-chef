@@ -1,45 +1,69 @@
 import { randomUUID } from "node:crypto"
+import { isAbsolute } from "node:path"
 import type { z } from "zod"
 import type { ExecutionStream, streamDispatch, WorkNode } from "@remy/shared"
 import { now, patch, rows, run, withTransaction, type DB } from "../db"
-import { conflict, context, event, invalid, node, stale, type Context } from "./model"
+import { conflict, context, event, inActiveProject, invalid, node, Problem, stale, type Context } from "./model"
 import { binding, buildHandoffPreview, previewHandoff, type Binding } from "./t3-handoff"
 import { getStream } from "./stages"
 import {
+  checkBranch,
   findThread,
   handoff,
+  localEnvironment,
   sendThread,
   showThread,
   startThread,
   T3Error,
   threadEnvironment,
-  verifyTarget,
 } from "./t3-cli"
+import { resolveProject, type T3Target } from "./t3-projects"
+
+type Dispatch = z.infer<typeof streamDispatch>
 
 type Operation =
-  | { type: "dispatch"; input: z.infer<typeof streamDispatch> }
+  | { type: "dispatch"; input: Dispatch }
   | { type: "send"; message: string; expectedVersion?: string }
   | { type: "sync" }
 
+function workspace(input: Dispatch, link?: Binding) {
+  const worktree = input.worktree ?? (link?.dispatchWorktree !== 0)
+  const branch = input.branch === undefined ? link?.dispatchBranch : input.branch
+  return {
+    dispatch_worktree: Number(worktree),
+    dispatch_base_ref: worktree ? input.baseRef ?? link?.dispatchBaseRef ?? "HEAD" : null,
+    dispatch_branch: worktree ? branch || null : null,
+  }
+}
+
 function reserve(
-  c: Context, task: WorkNode, streamId: string, baseRef: string,
-  target: { project: string; environment: string | null },
+  c: Context, task: WorkNode, streamId: string, options: ReturnType<typeof workspace>,
+  target: T3Target,
 ) {
   const code = "remy-" + randomUUID().slice(0, 8)
   const linkId = c.newId("thread")
   run(
     c.db,
     `INSERT INTO t3_thread_links(id,stream_id,dispatch_code,environment_id,dispatch_project,
-      dispatch_base_ref,is_stage_writer,sync_state) VALUES(?,?,?,?,?,?,1,'dispatching')`,
-    linkId,
-    streamId,
-    code,
-    target.environment,
-    target.project,
-    baseRef,
+      dispatch_directory,dispatch_worktree,dispatch_base_ref,dispatch_branch,is_stage_writer,sync_state)
+      VALUES(?,?,?,?,?,?,?,?,?,1,'dispatching')`,
+    linkId, streamId, code, target.environment, target.project, target.directory,
+    options.dispatch_worktree, options.dispatch_base_ref, options.dispatch_branch,
   )
-  event(c, "t3.dispatch", task.id, { dispatchCode: code, baseRef }, streamId, linkId)
+  event(c, "t3.dispatch", task.id, { dispatchCode: code, baseRef: options.dispatch_base_ref }, streamId, linkId)
   return binding(c.db, streamId)
+}
+
+async function originalTarget(link: Binding) {
+  const project = link.dispatchProject
+  if (!project) throw new T3Error("缺少原派发项目，请先在 T3 核对会话")
+  // v4 stored the original absolute path instead of a project ID.
+  const target = await resolveProject({
+    id: isAbsolute(project) ? null : project,
+    path: isAbsolute(project) ? project : link.dispatchDirectory,
+    environment: link.environmentId,
+  })
+  return { ...link, dispatchProject: target.project, dispatchDirectory: target.directory, environmentId: target.environment }
 }
 
 const bridge = (db: DB) => context(db, { actorKind: "bridge", actorId: "t3", source: "t3-cli" })
@@ -58,14 +82,15 @@ async function bindThread(
 ) {
   const { dispatchCode: code, dispatchProject: project } = link
   if (!code || !project) throw new T3Error("缺少原派发信息，请先在 T3 核对会话")
-  const lookup = () => findThread(project, code)
+  const lookup = () => findThread(project, code, link.environmentId)
   let ref
   if (launch) {
     try {
       ref = await startThread(
         project,
         code,
-        link.dispatchBaseRef ?? "HEAD",
+        link.dispatchWorktree ? link.dispatchBaseRef ?? "HEAD" : null,
+        link.dispatchBranch,
         launch.title,
         launch.body,
       )
@@ -80,13 +105,21 @@ async function bindThread(
     if (!ref) return false
   }
   if (!db.isOpen) return false
+  if (ref.projectId && ref.projectId !== project) throw new T3Error("T3 返回了其他项目的会话")
   const environment = threadEnvironment(ref) ?? link.environmentId
   if (link.environmentId && environment !== link.environmentId)
     throw new T3Error("T3 环境与项目配置不一致")
   const id = ref.threadId
   withTransaction(db, () => {
+    getStream(db, link.streamId)
+    // Deleted projects still own their original threads.
+    if (db.prepare(`SELECT 1 FROM t3_thread_links WHERE detached_at IS NULL AND id<>?
+        AND t3_thread_id=? AND (environment_id=? OR environment_id IS NULL)`).get(link.id, id, environment))
+      throw new T3Error("该 T3 会话已关联其他执行线，请核对派发编号")
     patch(db, "t3_thread_links", link.id, {
       t3_thread_id: id,
+      dispatch_project: project,
+      dispatch_directory: link.dispatchDirectory,
       environment_id: environment,
       deep_link: deepLink(environment, id),
       updated_at: now(),
@@ -126,7 +159,7 @@ function awaitingReport(db: DB, link: Binding, stream: ExecutionStream, runId: s
 
 async function refresh(db: DB, taskId: string, link: Binding) {
   const id = link.t3ThreadId!
-  const snapshot = await showThread(id)
+  const snapshot = await showThread(id, link.dispatchProject)
   if (!db.isOpen) return
   const environment = snapshot.environmentId ?? link.environmentId
   if (link.environmentId && link.environmentId !== environment)
@@ -208,12 +241,14 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
     const action = operation.type === "dispatch" && operation.input.retry ? "retry" : operation.type
     if (expected !== preview.version || action !== preview.mode) stale()
   }
-  let sending = false
+  let sendState: "ready" | "sending" | "sent" = "ready"
   busy.set(db, active)
   active.add(streamId)
   try {
     if (operation.type === "dispatch" && preview && !link?.t3ThreadId) {
       const input = operation.input
+      const options = workspace(input, link)
+      if (options.dispatch_worktree && input.branch) await checkBranch(input.branch)
       const body = handoff(db, preview, input.message)
       // The CLI lookup can take seconds. Re-read after it returns, while
       // holding the reservation transaction, before starting any work.
@@ -221,29 +256,37 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
         if (previewHandoff(db, task.id, streamId).version !== preview.version) stale()
       }
       if (!link) {
-        const target = preview.destination
-        if (preview.issue || !target) return invalid(preview.issue ?? "请指定 T3 项目")
-        await verifyTarget(target.project, target.environment)
+        const config = preview.configuration
+        if (preview.issue || !config) return invalid(preview.issue ?? "请指定 T3 项目")
+        if (input.registerProject && config.t3ProjectId) return invalid("请先核对指定的 T3 项目 ID")
+        const target = await resolveProject({
+          id: config.t3ProjectId ?? null, path: config.localPath ?? null, environment: config.t3EnvironmentId ?? null,
+        }, { title: config.name, confirmed: input.registerProject, checkCurrent })
         link = withTransaction(db, () => {
           checkCurrent()
-          return reserve(c, task, streamId, input.baseRef ?? "HEAD", target)
+          return reserve(c, task, streamId, options, target)
         })
-      } else if (await bindThread(db, task.id, link)) {
-        link = binding(db, streamId)
-      } else if (input.retry && link.syncState === "error") {
-        const baseRef = input.baseRef ?? link.dispatchBaseRef ?? "HEAD"
-        link = withTransaction(db, () => {
-          checkCurrent()
-          patch(db, "t3_thread_links", link.id, {
-            dispatch_base_ref: baseRef,
-            sync_state: "dispatching",
-            last_error: null,
-            updated_at: now(),
+      } else {
+        const original = await originalTarget(link)
+        if (await bindThread(db, task.id, original)) {
+          link = binding(db, streamId)
+        } else if (input.retry && link.syncState === "error") {
+          link = withTransaction(db, () => {
+            checkCurrent()
+            patch(db, "t3_thread_links", link.id, {
+              ...options,
+              dispatch_project: original.dispatchProject,
+              dispatch_directory: original.dispatchDirectory,
+              environment_id: original.environmentId,
+              sync_state: "dispatching",
+              last_error: null,
+              updated_at: now(),
+            })
+            event(c, "t3.retry", task.id, { dispatchCode: link.dispatchCode, baseRef: options.dispatch_base_ref }, streamId, link.id)
+            return binding(db, streamId)
           })
-          event(c, "t3.retry", task.id, { dispatchCode: link.dispatchCode, baseRef }, streamId, link.id)
-          return binding(db, streamId)
-        })
-      } else throw new T3Error("未查到该派发编号，请核对 T3 后重试")
+        } else throw new T3Error("未查到该派发编号，请核对 T3 后重试")
+      }
       if (!link.t3ThreadId) {
         const title = stream.kind === "main" ? task.title : task.title + " · " + stream.title
         await bindThread(db, task.id, link, { title, body })
@@ -252,9 +295,11 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
     } else if (operation.type === "send" && preview) {
       if (!link.t3ThreadId) return conflict("派发尚未确认，请先同步")
       const body = handoff(db, preview, operation.message)
-      sending = true
+      localEnvironment(link.environmentId)
+      sendState = "sending"
       await sendThread(link.t3ThreadId, body)
-      sending = false
+      sendState = "sent"
+      getStream(db, streamId)
       event(
         c,
         "t3.send",
@@ -268,7 +313,7 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
         link.id,
       )
     } else if (!link.t3ThreadId) {
-      if (!(await bindThread(db, task.id, link)))
+      if (!(await bindThread(db, task.id, await originalTarget(link))))
         throw new T3Error("未查到该派发编号，请核对 T3 后重试")
       link = binding(db, streamId)
     }
@@ -276,10 +321,12 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
   } catch (error) {
     if (!(error instanceof T3Error)) throw error
     if (!db.isOpen) return task.id
+    if (!link) return invalid(error.message)
     const state = link.t3ThreadId ? "stale" : "error"
-    const message = sending ? error.message + "，请先在 T3 核实续发结果" : error.message
+    const message = sendState === "sending" ? error.message + "，请先在 T3 核实续发结果" : error.message
     if (state !== link.syncState || message !== link.lastError) {
       withTransaction(db, () => {
+        getStream(db, streamId)
         patch(db, "t3_thread_links", link.id, {
           sync_state: state,
           last_error: message,
@@ -288,7 +335,7 @@ export async function operateT3(c: Context, streamId: string, operation: Operati
         event(bridge(db), "t3." + state, task.id, { message }, streamId, link.id)
       })
     }
-    if (sending) conflict(message)
+    if (operation.type === "send" && sendState !== "sent") conflict(message)
   } finally {
     active.delete(streamId)
   }
@@ -304,13 +351,14 @@ export function startT3Sync(db: DB) {
       `SELECT l.stream_id FROM t3_thread_links l JOIN task_work_streams s ON l.stream_id=s.id
        JOIN nodes n ON n.id=s.task_node_id
        WHERE l.detached_at IS NULL AND l.is_stage_writer=1 AND s.cancelled_at IS NULL
-       AND n.archived_at IS NULL AND n.status!='completed' AND s.handoff_ready_at IS NULL`,
+       AND n.archived_at IS NULL AND ${inActiveProject("n")} AND n.status!='completed' AND s.handoff_ready_at IS NULL`,
     )
     for (const row of records) {
       if (stopped) return
       try {
         await operateT3(bridge(db), row.streamId, { type: "sync" })
       } catch (error) {
+        if (error instanceof Problem && error.status === 404) continue
         console.error("T3 同步失败", error)
       }
     }

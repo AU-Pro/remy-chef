@@ -606,7 +606,7 @@ button.dock-row:hover {
 @container tools (width < 9rem) {
   .canvas-tools > * { display: none; }
 }
-.creation-tray::after, .board-lane::after, .task-card::after {
+.creation-tray::after, .board-lane::after, .task-card > .task-surface::after, .task-actions::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -623,8 +623,9 @@ button.dock-row:hover {
   border: 2px solid color-mix(in srgb, var(--lane-title) 58%, transparent);
   box-shadow: 0 4px 0 color-mix(in srgb, var(--lane-title) 20%, transparent);
 }
-.task-surface { --frame-panel-radius: var(--radius-xl); }
-.task-surface, .task-card {
+.task-surface {
+  --frame-panel-radius: var(--radius-xl);
+  z-index: 1;
   background: var(--task-bg, var(--material-raised));
 }
 .task-stripe {
@@ -638,36 +639,66 @@ button.dock-row:hover {
 .task-title {
   @apply text-base leading-snug font-semibold;
 }
+.task-card .task-title {
+  display: flex;
+  align-items: flex-start;
+  font-size: 17px;
+  min-height: 3lh;
+  cursor: grab;
+  user-select: none;
+}
 .task-actions {
-  margin: auto 6px calc(-1 * var(--card-spacing, 12px));
-  padding: 6px;
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--task-accent) 13%, var(--task-bg, var(--material-raised)));
+  --action-base: color-mix(in srgb, var(--task-accent, var(--kind-color)) 10%, var(--task-bg, var(--material-raised)));
+  position: relative;
+  isolation: isolate;
+  margin: -4px 12px 0;
+  padding: 8px 8px 4px;
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background: var(--action-base);
 }
-.task-card > .task-actions { margin-inline: -6px; }
-.task-actions [data-slot="button-group"] {
-  border: 1px solid color-mix(in srgb, var(--task-accent) 22%, var(--border));
-  border-radius: var(--radius-lg);
+.task-actions::after {
+  box-shadow: 0 4px 0 var(--card-hard-shadow);
 }
-.task-actions [data-launch-task] { flex-grow: 1; }
-.task-card::before {
+.task-actions button {
+  position: relative;
+  isolation: isolate;
+  background-color: transparent;
+}
+.task-actions button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  /* Scale both color channels together. Very pale bars can lose their hue in OKLCH. */
+  background-color: oklab(from var(--action-base) calc(l - 0.1) calc(a * 2) calc(b * 2));
+  opacity: 0;
+  transition: opacity 150ms linear;
+}
+.task-actions button:is(:enabled:hover, [aria-expanded=true])::before {
+  opacity: 1;
+}
+.task-card > .task-surface::before {
   border: 1px solid color-mix(in srgb, var(--task-accent, var(--lane-title)) 22%, transparent);
   transition: opacity 150ms;
 }
-.task-card::after {
+.task-card > .task-surface::after {
   border: 2px solid color-mix(in srgb, var(--task-accent, var(--lane-title)) 64%, transparent);
   box-shadow: 0 4px 0 var(--card-hard-shadow);
 }
-.task-card {
+.task-card > .task-surface {
   overflow: visible;
   padding: 12px;
   border-color: var(--task-border, var(--border));
   box-shadow: 0 1px 3px rgb(16 24 40 / .07);
+}
+.dark .task-card > .task-surface { box-shadow: 0 1px 4px rgb(0 0 0 / .4), inset 0 1px 0 rgb(255 255 255 / .04); }
+.task-card {
   transition:
     transform 200ms var(--lift-ease),
     opacity 150ms;
 }
-.dark .task-card { box-shadow: 0 1px 4px rgb(0 0 0 / .4), inset 0 1px 0 rgb(255 255 255 / .04); }
 .board-scroll, .board-lane .lane {
   scroll-padding: 6px;
 }
@@ -712,9 +743,10 @@ button.dock-row:hover {
 }
 @media (hover: hover) {
   [data-slot=kanban][data-dragging=false] .board-lane:hover::after,
-  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover > .task-card::after,
+  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover .task-surface::after,
+  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover .task-actions::after,
   .creation-tray:hover::after { opacity: 1; }
-  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover > .task-card::before { opacity: 0; }
+  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover .task-surface::before { opacity: 0; }
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover > .task-card,
@@ -729,13 +761,11 @@ button.dock-row:hover {
   .remy-key-btn:enabled:active::after { opacity: 0; }
 }
 [data-slot=kanban][data-dragging=true] .task-card,
-[data-slot=kanban][data-dragging=true] :is(.task-card,.board-lane)::after,
-[data-slot=kanban][data-dragging=true] .task-card::before { transition: none; }
-.task-card[data-completed] {
-  background: #f4f7f5;
-  opacity: 0.85;
-}
-.dark .task-card[data-completed] {
+[data-slot=kanban][data-dragging=true] :is(.task-surface,.board-lane)::after,
+[data-slot=kanban][data-dragging=true] .task-surface::before { transition: none; }
+.task-card[data-completed] { opacity: 0.85; }
+.task-card[data-completed] > .task-surface { background: #f4f7f5; }
+.dark .task-card[data-completed] > .task-surface {
   background: color-mix(in srgb, #22a06b 9%, #1b1e23);
 }
 .task-card[data-completed] .task-title {
@@ -750,7 +780,7 @@ button.dock-row:hover {
 }
 @media (prefers-reduced-motion: reduce) {
   .remy-key-btn { transition: background-color 150ms; }
-  .creation-tray, .task-card { transition: none; }
+  .creation-tray, .task-card, .task-actions button::before, .task-actions::after { transition: none; }
 }
 
 .dialog-shell {
@@ -892,7 +922,32 @@ button.dock-row:hover {
   background: color-mix(in srgb, var(--scene-lavender) 7%, var(--muted));
   box-shadow: 0 3px 0 color-mix(in srgb, var(--brand) 22%, var(--surface)), var(--elevation-sm);
 }
-.canvas-inspector { height: min(500px, var(--available-height)); }
+.canvas-inspector {
+  position: relative;
+  max-height: var(--available-height);
+  /* Track the pointer directly while the popover keeps its entrance animation. */
+  transition-property: transform, opacity;
+}
+main:has(.inspector > .inspector-resize:active) .header-position { transition: none; }
+.inspector > .inspector-resize {
+  inset-block: 16px;
+  left: -7px;
+  width: 18px;
+  cursor: ew-resize;
+}
+.canvas-inspector .inspector-resize {
+  bottom: 0;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  cursor: nwse-resize;
+}
+.canvas-inspector[data-side=left] .inspector-resize {
+  right: auto;
+  left: 0;
+  cursor: nesw-resize;
+}
+.canvas-inspector[data-side=left] .inspector-resize svg { scale: -1 1; }
 .detail-subpanel { max-height: var(--available-height); }
 @media (min-width: 768px) {
   .detail-rail[aria-orientation="vertical"] {

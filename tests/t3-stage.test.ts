@@ -1,11 +1,14 @@
 import assert from "node:assert/strict"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { it } from "node:test"
 import { stageReport, stages, TaskExecution, type StageReport } from "../packages/shared/src"
+import { agentTools } from "../apps/server/src/agent-tools"
 import { withTransaction, type DB } from "../apps/server/src/db"
 import { context, node } from "../apps/server/src/domain/model"
 import { transition } from "../apps/server/src/domain/stages"
 import { reportStage } from "../apps/server/src/domain/t3"
-import { setup, snapshot } from "./support"
+import { fileSetup, png, setup, snapshot } from "./support"
 
 function agent(db: DB) {
   return context(db, { actorKind: "agent", actorId: "t3", source: "remy-agent" })
@@ -177,4 +180,44 @@ it("回报按来源和事件去重，拒绝错线、过期、跳步和越权，�
     )
     .get()
   assert.deepEqual(JSON.parse(String(evidence?.evidence_json)), input.evidence)
+})
+
+it("回报摘要和嵌套证据落库前替换路径，按原始内容判定重复和冲突", async (t) => {
+  const { db, make, req, upload, mediaDir } = fileSetup(t, "演练 [图片]+ (1)/archive.data")
+  const { url } = await (await upload(png)).json()
+  const file = join(mediaDir, url.slice(-36) + ".png")
+  const task = await make("task", "跟进设计稿")
+  db.prepare(`INSERT INTO t3_thread_links(id, stream_id, t3_thread_id, is_stage_writer)
+    VALUES('link', ?, 'thread', 1)`).run(task.streamId)
+  const input: StageReport = {
+    taskId: task.id, streamId: task.streamId, eventId: "media",
+    roundNo: 1, expectedStageRevision: 1, toStage: "plan",
+    summary: "已检查 " + file + " 和 " + pathToFileURL(file).href + "。",
+    evidence: { tests: [{ screenshot: "file://" + file }, pathToFileURL(file).href], passed: true },
+  }
+  const first = report(db, input)
+  const before = snapshot(db)
+  assert.deepEqual(report(db, input), { ...first, duplicate: true })
+  assert.deepEqual(report(db, { ...input, evidence: { passed: true, tests: [{ screenshot: "file://" + file }, pathToFileURL(file).href] } }),
+    { ...first, duplicate: true })
+  const summary = "已检查 " + url + " 和 " + url + "。"
+  const evidence = { tests: [{ screenshot: url }, url], passed: true }
+  for (const change of [{ summary }, { evidence }, { summary: input.summary.replace(".png", ".jpg") }])
+    assert.throws(() => report(db, { ...input, ...change }), /eventId/)
+  assert.deepEqual(snapshot(db), before)
+  const execution = TaskExecution.parse(await req("GET", "/tasks/" + task.id + "/t3"))
+  assert.equal(execution.links[0].lastSummary, summary)
+  assert.equal(execution.history.at(-1)?.summary, summary)
+  assert.deepEqual(execution.history.at(-1)?.evidence, evidence)
+  const detail = await req("GET", "/nodes/" + task.id)
+  const board = await req("GET", "/board?track=global&filter=all")
+  const list = agentTools.find((tool) => tool.command === "nodes list")!.cli(db, {}) as { t3Summary: string }[]
+  for (const item of [detail.node, board.tasks[0], list[0]]) assert.equal(item.t3Summary, summary)
+  assert.ok(!JSON.stringify([before, detail, execution, board, list]).includes(mediaDir))
+  assert.ok(!JSON.stringify(before).includes(pathToFileURL(mediaDir).href))
+  const payload = db.prepare("SELECT payload_json FROM activity_events WHERE source_event_key='media'").get()
+  const saved = JSON.parse(String(payload?.payload_json))
+  assert.equal(saved.report.summary, summary)
+  assert.deepEqual(saved.report.evidence, evidence)
+  assert.match(saved.reportDigest, /^[0-9a-f]{64}$/)
 })

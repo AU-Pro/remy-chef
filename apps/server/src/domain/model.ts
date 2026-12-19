@@ -9,6 +9,7 @@ import type {
   Frame,
   NodeRef,
   Project,
+  ProjectSummary,
   T3Link,
   WorkNode,
 } from "@remy/shared"
@@ -16,7 +17,7 @@ import { now, rows, run, type DB, type Value } from "../db"
 
 export class Problem extends Error {
   constructor(
-    readonly status: 403 | 404 | 409 | 422,
+    readonly status: 403 | 404 | 409 | 413 | 415 | 422,
     readonly code: string,
     message: string,
     readonly details?: unknown,
@@ -98,6 +99,22 @@ export function project(db: DB, id: string) {
     )[0] ?? missing("项目不存在")
   )
 }
+export function projectSummaries(db: DB, activeId?: string) {
+  return rows<ProjectSummary>(
+    db,
+    `SELECT p.id,p.name,p.archived_at,
+       (SELECT count(*) FROM nodes WHERE project_id=p.id AND archived_at IS NULL) AS node_count,
+       (SELECT count(*) FROM md_drafts WHERE project_id=p.id AND archived_at IS NULL) AS draft_count
+     FROM projects p WHERE ${activeId ? "p.id=? AND p.archived_at IS NULL" : "p.archived_at IS NOT NULL"}
+     ORDER BY p.archived_at DESC,p.id`,
+    ...(activeId ? [activeId] : []),
+  )
+}
+
+// Unassigned records belong to the “none” workspace and stay visible.
+export const inActiveProject = (alias: string) =>
+  `NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=${alias}.project_id AND p.archived_at IS NOT NULL)`
+
 // Project the earliest outstanding required stage, but keep the main stream's
 // identity and revision for existing commands. History always uses its own stream.
 const stageOrder = stages.map((name, index) => `WHEN '${name}' THEN ${index}`).join(" ")
@@ -122,7 +139,7 @@ export function allNodes(db: DB, where: string, ...params: Value[]) {
        SELECT link.id FROM task_work_streams w JOIN t3_thread_links link ON link.stream_id=w.id
        WHERE w.task_node_id=n.id AND w.cancelled_at IS NULL AND link.is_stage_writer=1
        AND link.detached_at IS NULL ORDER BY w.position LIMIT 1)
-     WHERE ` + where,
+     WHERE p.archived_at IS NULL AND ` + where,
     ...params,
   ).map(({ runStatusRaw, syncState, pendingRequestCount, ...card }): WorkNode => ({
     ...card,
@@ -143,7 +160,7 @@ export function nodeRef({ id, title, nodeKind, archivedAt, stage }: Pick<
 }
 export function frame(db: DB, id: string) {
   return (
-    rows<Frame>(db, "SELECT * FROM canvas_frames WHERE id=?", id)[0] ??
+    rows<Frame>(db, `SELECT * FROM canvas_frames f WHERE id=? AND ${inActiveProject("f")}`, id)[0] ??
     missing("矩形框不存在")
   )
 }
@@ -151,8 +168,8 @@ export function columns(db: DB, projectId: string | null): Column[] {
   return rows<Omit<Column, "boundStages"> & { boundStagesJson: string }>(
     db,
     `SELECT c.*,
-   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NULL) active_count,
-   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NOT NULL) archived_count
+   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NULL AND ${inActiveProject("n")}) active_count,
+   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NOT NULL AND ${inActiveProject("n")}) archived_count
    FROM board_columns c WHERE c.project_id IS ? ORDER BY c.position,c.id`,
     projectId,
   ).map(({ boundStagesJson, ...row }) => ({
@@ -223,6 +240,8 @@ export function recordEdge(
   source: string,
   target: string,
   relation: Edge["relation"],
+  sourceSide: Edge["sourceSide"] = "right",
+  targetSide: Edge["targetSide"] = "left",
 ) {
   const a = node(c.db, source),
     b = node(c.db, target)
@@ -249,13 +268,15 @@ export function recordEdge(
     eid = event(c, relation, source, { target })
   run(
     c.db,
-    "INSERT INTO node_edges(id,source_node_id,target_node_id,relation,is_visual_only,activity_event_id) VALUES(?,?,?,?,?,?)",
+    "INSERT INTO node_edges(id,source_node_id,target_node_id,relation,is_visual_only,activity_event_id,source_side,target_side) VALUES(?,?,?,?,?,?,?,?)",
     id,
     source,
     target,
     relation,
     Number(relation === "reference"),
     eid,
+    sourceSide,
+    targetSide,
   )
   if (relation !== "reference")
     run(
@@ -271,9 +292,10 @@ export function recordEdge(
 
 export function deleteEdge(c: Context, id: string) {
   const edge =
-    c.db.prepare("SELECT is_visual_only FROM node_edges WHERE id=?").get(id) ??
+    c.db.prepare(`SELECT e.is_visual_only FROM node_edges e JOIN nodes n ON n.id=e.source_node_id
+      WHERE e.id=? AND ${inActiveProject("n")}`).get(id) ??
     missing()
-  if (!edge.is_visual_only) conflict("演化关系不能手动删除")
+  if (!edge.is_visual_only) conflict("请在画布选中演进线，按 Delete 或 Backspace 解除关系")
   run(c.db, "DELETE FROM node_edges WHERE id=?", id)
   return { id }
 }

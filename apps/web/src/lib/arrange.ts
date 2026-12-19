@@ -159,28 +159,48 @@ export function arrangeCanvas(canvas: Canvas, heights: ReadonlyMap<string, numbe
     return { width, height }
   }
 
-  const groups = [...byFrame.values()]
-  const allEmpty = outside.nodes.length === canvas.nodes.length
-  if (allEmpty) {
-    // Preserve the original three columns and single stack of empty frames on the right.
-    place(outside, origin, origin)
-  } else if (outside.nodes.length) {
-    groups.push(outside)
+  const core: Group[] = []
+  const evolution: Group[] = []
+  const empty: Group[] = []
+  for (const group of byFrame.values()) {
+    if (!group.nodes.length) empty.push(group)
+    else if (group.edges.some((e) => e.relation !== "reference" && !e.isVisualOnly))
+      evolution.push(group)
+    else core.push(group)
   }
-  const startX = allEmpty ? origin + 3 * outerStep : origin
-  let x = startX
-  let y = origin
-  let rowHeight = 0
-  for (const [index, group] of groups.entries()) {
-    const size = place(group, x, y)
-    rowHeight = Math.max(rowHeight, size.height)
-    if (allEmpty || index % 2 === 1) {
-      x = startX
-      y += rowHeight + groupGap
-      rowHeight = 0
-    } else {
+
+  function row(groups: Group[], x: number, y: number) {
+    let height = 0
+    for (const group of groups) {
+      const size = place(group, x, y)
+      height = Math.max(height, size.height)
       x += size.width + groupGap
     }
+    return y + height + groupGap
   }
+
+  if (!core.length && !evolution.length) {
+    place(outside, origin, origin)
+    let y = origin
+    for (const group of empty) y = row([group], origin + 3 * outerStep, y)
+    return patch
+  }
+
+  let x = origin
+  let y = origin
+  if (core.length) {
+    // Keep ordinary frames together. One evolution group flanks them on the left.
+    const left = evolution.shift()
+    if (left) {
+      const size = place(left, origin, origin)
+      x += size.width + groupGap
+      y += size.height + groupGap
+    }
+    y = Math.max(y, row(core, x, origin))
+  }
+  const remaining = [...evolution, ...empty]
+  for (let i = 0; i < remaining.length; i += 2)
+    y = row(remaining.slice(i, i + 2), x, y)
+  if (outside.nodes.length) place(outside, origin, y)
   return patch
 }

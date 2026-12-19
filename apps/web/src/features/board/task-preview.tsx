@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { stageNames, type WorkNode } from "@remy/shared"
 import { modKey } from "@/app/use-hotkeys"
+import { KanbanItemHandle } from "@/components/reui/kanban"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { ExecutionData, ThreadStatus, threadUrl } from "@/features/inspector/execution"
 
@@ -17,20 +18,25 @@ export function TaskPreview({
   const url = threadUrl(task.t3DeepLink)
   return (
     <HoverCard open={shown && !disabled} onOpenChange={setShown}>
-      <HoverCardTrigger
-        delay={300}
-        render={<button type="button" disabled={disabled} />}
-        className="task-title text-left wrap-anywhere outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:pointer-events-none"
-        onClick={(event) => {
-          setShown(false)
-          if (url && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault()
-            window.open(url, "_self")
-          } else open?.(task)
-        }}
-      >
-        {task.title}
-      </HoverCardTrigger>
+      {/* The title's stretched hit area covers the face. Keep keyboard dragging on the grip. */}
+      <KanbanItemHandle
+        render={({ onMouseDown, onTouchStart }) => (
+          <HoverCardTrigger
+            delay={300}
+            render={<button type="button" disabled={disabled} onMouseDown={onMouseDown} onTouchStart={onTouchStart} />}
+            className="task-title text-left wrap-anywhere outline-none after:absolute after:inset-0 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:pointer-events-none"
+            onClick={(event) => {
+              setShown(false)
+              if (url && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                window.open(url, "_self")
+              } else open?.(task)
+            }}
+          >
+            {task.title}
+          </HoverCardTrigger>
+        )}
+      />
       <HoverCardContent
         side="right"
         sideOffset={16}

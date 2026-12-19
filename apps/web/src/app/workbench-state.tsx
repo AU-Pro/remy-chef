@@ -52,10 +52,7 @@ export function boardPath(track: Track, filter: string, requirementId?: string) 
 function useWorkbenchValue(projects: Project[]) {
   const [headerHeight, setHeaderHeight] = useState(80)
   const { settings } = useTheme()
-  const [linkedProject] = useState(() => {
-    const id = new URLSearchParams(location.search).get("project")
-    return projects.find((p) => p.id === id)?.id
-  })
+  const [linkedProject] = useState(() => new URLSearchParams(location.search).get("project"))
   const [choice, choose] = useState(
     () => linkedProject ?? localStorage.getItem("remy.space") ?? projects[0]?.id ?? "none",
   )
@@ -66,14 +63,18 @@ function useWorkbenchValue(projects: Project[]) {
   )
   const [transfer] = useState(createTaskTransfer)
   useEffect(() => transfer.cancel, [transfer])
-  const [boardFilter, setBoardFilter] = useState(linkedProject ?? "all")
+  const [selectedFilter, setBoardFilter] = useState(linkedProject ?? "all")
+  const boardProject = projects.find((p) => p.id === selectedFilter)
+  const boardFilter = boardProject?.id ?? (selectedFilter === "none" ? "none" : "all")
   useEffect(() => {
     if (!linkedProject) return
     const id = view === "board" ? boardFilter : space
     const query = projects.some((p) => p.id === id) ? "?project=" + encodeURIComponent(id) : ""
     history.replaceState(null, "", "/" + view + query)
   }, [linkedProject, view, boardFilter, space, projects])
-  const [boardFocus, setBoardFocus] = useState<string | null>(null)
+  const [boardZoom, setBoardZoom] = useState(100)
+  const [inspectorWidth, setInspectorWidth] = useState<number>(PANEL.inspector.width)
+  const [boardFocus, setBoardFocus] = useState<Locatable | null>(null)
   const [inspect, setInspect] = useState<NodeLink | null>(null)
   const inspectRef = useRef<NodeLink | null>(null)
   const opener = useRef<HTMLElement | null>(null)
@@ -100,7 +101,6 @@ function useWorkbenchValue(projects: Project[]) {
   const seq = useRef(0)
   const next = () => ++seq.current
 
-  const boardProject = projects.find((p) => p.id === boardFilter)
   const boardTrack: Track = boardProject?.boardMode === "custom" ? "project" : "global"
 
   const raise = useCallback((panel: Panel) => {
@@ -132,6 +132,30 @@ function useWorkbenchValue(projects: Project[]) {
     setInspect(null)
     drop("inspector")
   }, [drop])
+
+  // Also handles old links and projects removed in another tab. Don't silently
+  // reselect a project when it later reappears in the list.
+  useLayoutEffect(() => {
+    if (choice !== space) {
+      choose("none")
+      localStorage.setItem("remy.space", "none")
+      setArrivals([])
+      setFocus(null)
+      setConvertId(null)
+      setScratchpad({ open: false })
+      drop("scratchpad")
+    }
+    if (selectedFilter !== boardFilter) setBoardFilter("all")
+    const target = inspectRef.current
+    const missing = (id?: string | null) => id && !projects.some((p) => p.id === id)
+    const inspectorRemoved = missing(target?.projectId)
+    if (inspectorRemoved || (choice !== space && target?.projectId === undefined)) discardInspector()
+    if (missing(boardFocus?.projectId)) setBoardFocus(null)
+    if (choice !== space || selectedFilter !== boardFilter || inspectorRemoved) {
+      setHighlight(null)
+      transfer.cancel()
+    }
+  }, [projects, choice, space, selectedFilter, boardFilter, boardFocus, discardInspector, drop, transfer])
 
   // The view owns its writes even while the user is interacting with the fridge.
   // Only the shortcut and More menu follow the active panel.
@@ -240,7 +264,7 @@ function useWorkbenchValue(projects: Project[]) {
   }) => {
     const pid = target.projectId ?? "none"
     if (boardFilter !== "all" && boardFilter !== pid) setBoardFilter(pid)
-    setBoardFocus(target.requirementId ?? null)
+    setBoardFocus(target.requirementId ? { id: target.requirementId, projectId: target.projectId } : null)
     setView("board", target.taskId)
     if (target.taskId) setHighlight({ id: target.taskId, seq: next() })
   }
@@ -292,11 +316,13 @@ function useWorkbenchValue(projects: Project[]) {
     boardFilter,
     setBoardFilter: (id: string) => {
       setBoardFilter(id)
-      setBoardFocus(null)
+      if (id !== "all") setBoardFocus(null)
     },
     boardProject,
     boardTrack,
-    boardFocus,
+    boardZoom, setBoardZoom,
+    inspectorWidth, setInspectorWidth,
+    boardFocus: boardFocus?.id ?? null,
     setBoardFocus,
     inspect,
     openInspector, closeInspector,
@@ -309,7 +335,8 @@ function useWorkbenchValue(projects: Project[]) {
     setCryoOpen,
     openInKitchen,
     highlight,
-    scratchpad,
+    // Don't mount a new blank page while the deleted workspace closes.
+    scratchpad: choice === space ? scratchpad : { open: false },
     toggleScratchpad,
     prefsOpen,
     setPrefsOpen,
@@ -330,6 +357,7 @@ export type Workbench = ReturnType<typeof useWorkbenchValue>
 
 export const PANEL = {
   dock: { expanded: 272, rail: 64, cryo: 432 },
+  inspector: { width: 560, minSize: 360, rail: 44 },
   gap: 12,
 } as const
 
@@ -338,11 +366,11 @@ export function dockWidth(wb: Workbench) {
   return wb.dock.collapsed ? PANEL.dock.rail : PANEL.dock.expanded
 }
 
-export function panelWidths(width: number, both: boolean, oppositeDock = 0) {
+export function panelWidths(width: number, both: boolean, oppositeDock = 0, inspectorWidth: number = PANEL.inspector.width) {
   const cap = both ? (width - 36) / 2 : oppositeDock ? width - 36 - oppositeDock : width - 24
   return {
     left: Math.min(cap, Math.min(760, Math.max(540, width * 0.38 + 120))),
-    right: Math.min(cap, 440),
+    right: Math.min(cap, inspectorWidth),
     cap,
   }
 }
@@ -355,7 +383,7 @@ export function dockHidden(wb: Workbench, drawerOpen: boolean) {
 export function coveredInsets(wb: Workbench, narrow: boolean, width: number, drawerOpen: boolean) {
   const g = PANEL.gap * 2
   const dock = narrow || dockHidden(wb, drawerOpen) ? 0 : dockWidth(wb)
-  const size = panelWidths(width, wb.scratchpad.open && drawerOpen, dock)
+  const size = panelWidths(width, !narrow && wb.scratchpad.open && drawerOpen, dock, wb.inspectorWidth)
   if (narrow) return { left: g, right: g, size }
   return {
     size,

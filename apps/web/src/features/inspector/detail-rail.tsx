@@ -15,6 +15,7 @@ import { TaskStages, TaskHistory } from "./task-process-card"
 import { ExecutionData } from "./execution"
 import { TaskBatches } from "./task-batches"
 import { freezeControl } from "./node-actions"
+import { NodeConversion } from "./node-conversion"
 
 const levels: Option[] = ["未标记", "低", "中", "高"].map((v, i) => [String(i), v])
 
@@ -55,6 +56,7 @@ function Properties({ n }: { n: WorkNode }) {
           />
         </Field>
       </div>
+      <NodeConversion node={n} />
       {n.nodeKind === "task" && <CardColorPicker n={n} />}
     </>
   )

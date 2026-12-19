@@ -22,8 +22,9 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
   const projects = await req("GET", "/projects")
   // Together with the four sample tasks, 37 cards, 16 in the first lane.
   const topics = ["整理选题清单", "补充案例来源", "核对文稿细节", "复查插图尺寸", "检查发布计划"]
+  const longTitle = "检查本周选题中英文混排和超长标题是否可以正常换行" + "LongTitle".repeat(10)
   for (let i = 0; i < 33; i++) {
-    const title = i === 14 ? "检查本周选题中英文混排和超长标题是否可以正常换行" : topics[i % topics.length] + " " + (i + 1)
+    const title = i === 14 ? longTitle : topics[i % topics.length] + " " + (i + 1)
     const task = await make("task", title, projects[i % 2].id)
     const steps = i < 15 ? 0 : i < 24 ? 1 + i % 2 : 3 + i % 3
     for (let step = 0; step < steps; step++) {
@@ -66,6 +67,14 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
   assert.equal(await board.locator(".task-card").count(), 37)
   assert.equal(await first.locator(".task-card").count(), 16)
   const firstCard = list.locator(".task-card").first()
+  const lines = await list.locator(".task-title").evaluateAll((titles) => titles.map((title) => ({
+    text: title.textContent,
+    lines: title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight),
+    fits: title.scrollHeight <= title.clientHeight && title.scrollWidth <= title.clientWidth,
+  })))
+  assert.ok(lines.every((title) => title.fits && title.lines > 2.99))
+  assert.ok(lines.some((title) => title.lines < 3.01))
+  assert.ok(lines.find((title) => title.text === longTitle)!.lines > 3.99)
   await firstCard.hover()
   await page.waitForFunction(() => getComputedStyle(document.querySelector(".stage-accents")!).opacity === "1")
   await page.mouse.move(0, 0)
@@ -114,6 +123,28 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
     assert.ok(end.x >= area.x && end.x + end.width <= area.x + area.width + 1)
   }
   await page.setViewportSize({ width: 1280, height: 720 })
+  const zoom = page.getByRole("group", { name: "看板缩放" })
+  const minus = zoom.getByRole("button", { name: "缩小看板" })
+  const plus = zoom.getByRole("button", { name: "放大看板" })
+  const reset = zoom.getByRole("button", { name: /还原至/ })
+  const controls = await minus.boundingBox()
+  for (const [button, limit] of [[minus, 60], [plus, 150]] as const) {
+    for (let step = 0; step < Math.abs(100 - limit) / 10; step++) await button.click()
+    assert.ok(await button.isDisabled())
+    assert.equal(await reset.innerText(), limit + "%")
+    assert.equal((await minus.boundingBox())!.width, controls!.width)
+    assert.ok(Math.abs((await first.boundingBox())!.width - 324 * limit / 100) < 1)
+    assert.ok(await board.evaluate((el) => el.scrollHeight <= el.clientHeight + 1))
+    await board.evaluate((el) => { el.scrollLeft = el.scrollWidth })
+    const area = (await board.boundingBox())!
+    const end = (await lanes.last().boundingBox())!
+    assert.ok(end.x + end.width <= area.x + area.width + 1)
+    await reset.click()
+    assert.equal((await first.boundingBox())!.width, 324)
+  }
+  await minus.click()
+  await minus.click()
+  assert.equal(await reset.innerText(), "80%")
   await board.evaluate((el) => { el.scrollLeft = 0 })
   await list.evaluate((el) => { el.scrollTop = el.scrollHeight })
   const left = (await first.boundingBox())!
@@ -127,13 +158,19 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
   assert.ok(scrollTop > 0)
   assert.equal(await preview.locator(".lane").evaluate((el) => el.scrollTop), scrollTop)
   assert.ok(Math.abs((await preview.boundingBox())!.height - left.height) < 1)
-  assert.equal((await preview.boundingBox())!.width, left.width)
+  assert.ok(Math.abs((await preview.boundingBox())!.width - left.width) < 1)
   await page.keyboard.press("Escape")
   await page.mouse.up()
   await preview.waitFor({ state: "detached" })
 
+  await reset.click()
+  await plus.click()
+  await plus.click()
+  assert.equal(await reset.innerText(), "120%")
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight })
   const tail = first.locator("[data-slot=kanban-item]").last()
   const id = await tail.getAttribute("data-value")
+  const card = (await tail.boundingBox())!
   const grip = (await tail.locator("[data-slot=kanban-item-handle]").boundingBox())!
   const target = (await lanes.nth(1).locator(".task-card").first().boundingBox())!
   await page.mouse.move(grip.x + 10, grip.y + 10)
@@ -141,6 +178,9 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
   await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 10 })
   const moved = lanes.nth(1).locator(`[data-value="${id}"]`)
   await moved.waitFor()
+  const ghost = (await page.locator(".task-card[inert]").boundingBox())!
+  assert.ok(Math.abs(ghost.width - card.width) < 1 && Math.abs(ghost.height - card.height) < 1, JSON.stringify({ ghost, card }))
+  assert.ok(Math.abs(ghost.x + (grip.x + 10 - card.x) - (target.x + target.width / 2)) < 2)
   const response = page.waitForResponse("**/api/board/moves")
   await page.mouse.up()
   assert.ok((await response).ok())
@@ -168,9 +208,9 @@ it("密集看板各列等高并独立滚动，窄屏能访问最后一张卡和�
       await search.fill("开场")
       const body = page.getByLabel("Markdown 正文")
       await body.fill("保留编辑内容")
-      for (const width of [820, 1024, 900, 800, 768]) {
+      for (const width of [820, 1152, 1024, 900, 800, 768]) {
         await page.setViewportSize({ width, height: 780 })
-        const orientation = width === 1024 ? "vertical" : "horizontal"
+        const orientation = width === 1152 ? "vertical" : "horizontal"
         await page.locator(`[aria-label="详情操作"][aria-orientation="${orientation}"]`).waitFor()
         const hits = await toolbar.getByRole("button").evaluateAll((buttons) => buttons.map((button) => {
           const box = button.getBoundingClientRect()

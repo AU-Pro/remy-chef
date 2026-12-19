@@ -11,9 +11,10 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { createRequire } from "node:module"
+import { createApp } from "../apps/server/src/routes/app"
 import { listen } from "../apps/server/src/routes/listen"
 import { openDatabase, root } from "../apps/server/src/db"
 import { setup, snapshot, temp } from "./support"
@@ -39,6 +40,34 @@ function localRequest(
 }
 
 describe("1 · 本机访问与静态隔离", () => {
+  it("从 apps/web 构建时在清空 dist 前保护仓库根目录相对路径的数据库及图片", (t) => {
+    // Use a disposable workspace so even a regression can only empty the fixture.
+    const workspace = temp()
+    t.after(() => rmSync(workspace, { recursive: true }))
+    const web = join(workspace, "apps/web")
+    const server = join(workspace, "apps/server/src")
+    const data = join(web, "dist/data")
+    mkdirSync(join(data, "media"), { recursive: true })
+    mkdirSync(server, { recursive: true })
+    for (const name of ["pnpm-workspace.yaml", "package.json", "apps/web/package.json",
+      "apps/server/src/local.ts", "apps/web/vite.config.ts"])
+      copyFileSync(join(root, name), join(workspace, name))
+    symlinkSync(join(root, "apps/web/node_modules"), join(web, "node_modules"))
+    writeFileSync(join(web, "index.html"), "build test")
+    writeFileSync(join(data, "remy.data"), "database")
+    writeFileSync(join(data, "media/shot.png"), "image")
+    for (const path of ["apps/web/dist/data/remy.data", "dist/data/remy.data"]) {
+      const result = spawnSync(process.execPath, [
+        "--input-type=module", "-e",
+        'import { build } from "vite"; await build({ build: { emptyOutDir: true } })',
+      ], { cwd: web, env: { ...process.env, REMY_DB_PATH: path }, encoding: "utf8" })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /Vite outDir 与 Remy 数据库或图片目录重叠/)
+      assert.equal(readFileSync(join(data, "remy.data"), "utf8"), "database")
+      assert.equal(readFileSync(join(data, "media/shot.png"), "utf8"), "image")
+    }
+  })
+
   it("真实 HTTP 拒绝伪造 Host、跨站和缺失 Origin，保证整库不变", async (t) => {
     const { db } = setup(t, true),
       dir = temp(),
@@ -192,6 +221,9 @@ describe("1 · 本机访问与静态隔离", () => {
     })
     // WAL mode creates -wal and -shm. Supply a journal marker for the alternate mode.
     writeFileSync(path + "-journal", "private journal marker")
+    mkdirSync(join(dir, "media"))
+    writeFileSync(join(dir, "media", "private.png"), "private image")
+    symlinkSync(join(dir, "media", "private.png"), join(dir, "copy.png"))
     symlinkSync(path, join(dir, "alias.txt"))
     writeFileSync(join(dir, "public.txt"), "public")
     const server = listen(db, 0, dir)
@@ -224,7 +256,7 @@ describe("1 · 本机访问与静态隔离", () => {
       assert.equal(readFileSync(join(output, "public.txt"), "utf8"), "public")
       assert.deepEqual(
         readdirSync(output).filter(
-          (name) => name.startsWith("workspace.data") || name === "alias.txt",
+          (name) => name.startsWith("workspace.data") || ["alias.txt", "copy.png", "media"].includes(name),
         ),
         [],
       )
@@ -236,6 +268,8 @@ describe("1 · 本机访问与静态隔离", () => {
           "workspace.data-shm",
           "workspace.data-journal",
           "alias.txt",
+          "copy.png",
+          "media/private.png",
         ]) {
           assert.equal((await localRequest(port, "/" + name)).status, 404, name)
           if (port === devPort)
@@ -272,7 +306,7 @@ describe("1 · 本机访问与静态隔离", () => {
       [false, false],
       [true, false],
     ]) {
-      const env = {
+      const env: NodeJS.ProcessEnv = {
         ...process.env,
         REMY_DB_PATH: join(
           dir,
@@ -322,4 +356,75 @@ describe("1 · 本机访问与静态隔离", () => {
       }
     }
   })
+})
+
+it("外部数据库和图片不经 Vite 别名、软链接、@fs 或构建副本泄露，危险输出目录保持原样", async (t) => {
+  const dir = temp()
+  const source = join(dir, "私有 数据")
+  const path = join(source, "custom.data")
+  const media = join(source, "media")
+  const image = join(media, "preview.png")
+  const publicDir = join(dir, "public")
+  const outDir = join(dir, "dist")
+  const aliasDir = join(dir, "source-alias")
+  const original = process.env.REMY_DB_PATH
+  process.env.REMY_DB_PATH = path
+  const db = openDatabase()
+  t.after(() => {
+    db.close()
+    if (original === undefined) delete process.env.REMY_DB_PATH
+    else process.env.REMY_DB_PATH = original
+    rmSync(dir, { recursive: true })
+  })
+  mkdirSync(media)
+  mkdirSync(publicDir)
+  writeFileSync(image, "secret image")
+  writeFileSync(join(publicDir, "public.txt"), "visible")
+  symlinkSync(path, join(publicDir, "db.txt"))
+  symlinkSync(media, join(publicDir, "images"))
+  symlinkSync(image, join(publicDir, "preview.png"))
+  symlinkSync(source, aliasDir)
+  const app = createApp(db, publicDir)
+  const webRoot = join(root, "apps/web")
+  const { createServer, build } = createRequire(join(webRoot, "package.json"))("vite")
+  const config = {
+    root: webRoot,
+    publicDir,
+    cacheDir: join(dir, "vite-cache"),
+    configFile: join(webRoot, "vite.config.ts"),
+    logLevel: "silent",
+    resolve: { alias: { "/outside": source } },
+  }
+  const vite = await createServer({
+    ...config,
+    server: { port: 0, strictPort: false },
+    optimizeDeps: { noDiscovery: true },
+  })
+  try {
+    await vite.listen()
+    const port = vite.httpServer.address().port
+    for (const target of ["/db.txt", "/images/preview.png", "/preview.png"]) {
+      assert.equal((await app.request(target, { headers: { host: "127.0.0.1" } })).status, 404)
+      assert.equal((await localRequest(port, target)).status, 404)
+    }
+    for (const target of [
+      "/outside/media/preview.png", "/outside/custom.data", "/@fs" + image,
+      "/@fs" + path, "/@fs" + join(aliasDir, "media", "preview.png") + "?raw",
+    ]) assert.equal((await localRequest(port, encodeURI(target))).status, 404, target)
+  } finally {
+    await vite.close()
+  }
+  await build({ ...config, build: { outDir } })
+  assert.equal(readFileSync(join(outDir, "public.txt"), "utf8"), "visible")
+  for (const name of ["db.txt", "images", "preview.png"])
+    assert.ok(!readdirSync(outDir).includes(name))
+  for (const unsafe of [source, media, join(media, "nested"), aliasDir]) {
+    await assert.rejects(build({ ...config, build: { outDir: unsafe, emptyOutDir: true } }), /outDir/)
+  }
+  await assert.rejects(build({
+    ...config, build: { outDir, emptyOutDir: true, rollupOptions: { output: { dir: aliasDir } } },
+  }), /outDir/)
+  assert.equal(readFileSync(image, "utf8"), "secret image")
+  assert.ok(readdirSync(source).includes("custom.data"))
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 6)
 })

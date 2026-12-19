@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import type { z } from "zod"
 import type { batchCreate, ExecutionStream, StageReport, T3Link, TaskExecution, ThreadMessageLimit } from "@remy/shared"
 import { now, rows, run, type DB } from "../db"
-import { conflict, invalid, missing, node, type Context } from "./model"
+import { conflict, inActiveProject, invalid, missing, node, type Context } from "./model"
+import { mediaDirectory } from "../local"
+import { redactMediaPaths, redactMediaPathsInValue } from "./media"
 import { mapStage } from "./placement"
 import { getStream, transition, writeHistory } from "./stages"
 import { t3Status } from "./t3-status"
@@ -40,7 +43,8 @@ export async function readStreamMessages(
   const result = await showThreadMessages(link.t3ThreadId, link.environmentId, link.dispatchProject, limit, signal)
   // The task may have been archived or its binding detached while T3 was reading.
   if (!isDeepStrictEqual(link, activeLink())) return conflict("T3 会话绑定已变更")
-  return result
+  const location = db.location()
+  return location ? redactMediaPathsInValue(result, mediaDirectory(location)) : result
 }
 
 export function taskExecution(db: DB, id: string): TaskExecution {
@@ -54,6 +58,7 @@ export function taskExecution(db: DB, id: string): TaskExecution {
   const links = rows<LinkRow>(
     db,
     `SELECT l.id,l.stream_id,l.dispatch_code,l.dispatch_project,l.dispatch_base_ref,
+       l.dispatch_worktree,l.dispatch_branch,l.dispatch_directory,
        l.environment_id,l.t3_thread_id,l.worktree_path,
        l.branch,l.run_status_raw,l.latest_run_id,l.pending_request_count,l.pull_requests_json,
        l.deep_link,l.sync_state,l.last_error,l.last_summary,l.last_synced_at
@@ -113,6 +118,15 @@ export function createBatch(c: Context, id: string, input: z.infer<typeof batchC
   return taskExecution(c.db, id)
 }
 
+// Evidence object key order has never been part of event identity.
+function reportDigest(input: StageReport) {
+  const json = JSON.stringify(input, (_key, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+      : value)
+  return createHash("sha256").update(json).digest("hex")
+}
+
 // The caller holds BEGIN IMMEDIATE. Replay the original receipt even if this
 // stream has since moved on, and reject reuse of the key for a different report.
 export function reportStage(c: Context, input: StageReport) {
@@ -120,9 +134,19 @@ export function reportStage(c: Context, input: StageReport) {
     .prepare("SELECT payload_json FROM activity_events WHERE source=? AND source_event_key=?")
     .get(c.actor.source, input.eventId)
   if (previous) {
-    if (!isDeepStrictEqual(JSON.parse(String(previous.payload_json)).report, input))
-      conflict("此 eventId 已用于其他事件")
+    const saved = JSON.parse(String(previous.payload_json))
+    const same = saved.reportDigest ? saved.reportDigest === reportDigest(input) : isDeepStrictEqual(saved.report, input)
+    if (!same) conflict("此 eventId 已用于其他事件")
+    getStream(c.db, input.streamId)
   } else {
+    const report = { ...input }
+    const location = c.db.location()
+    if (location) {
+      const dir = mediaDirectory(location)
+      report.summary = redactMediaPaths(input.summary, dir)
+      if (input.evidence !== undefined) report.evidence = redactMediaPathsInValue(input.evidence, dir)
+    }
+    const digest = isDeepStrictEqual(report, input) ? undefined : reportDigest(input)
     const reporter = { ...c, actor: { ...c.actor, sourceEventKey: input.eventId } }
     transition(
       reporter,
@@ -131,9 +155,9 @@ export function reportStage(c: Context, input: StageReport) {
         action: "advance",
         toStage: input.toStage,
         expectedStageRevision: input.expectedStageRevision,
-        reason: input.summary,
+        reason: report.summary,
       },
-      input,
+      { report, reportDigest: digest },
     )
     run(
       c.db,
@@ -177,7 +201,7 @@ export function listSyncGaps(db: DB) {
        s.stage_revision AS expected_stage_revision,s.stage,l.sync_state,l.last_synced_at,
        l.last_error,l.deep_link,l.dispatch_code
      FROM t3_thread_links l JOIN task_work_streams s ON l.stream_id=s.id
-     JOIN nodes n ON s.task_node_id=n.id WHERE n.archived_at IS NULL AND n.status!='completed'
+     JOIN nodes n ON s.task_node_id=n.id WHERE n.archived_at IS NULL AND ${inActiveProject("n")} AND n.status!='completed'
        AND s.cancelled_at IS NULL AND l.detached_at IS NULL AND l.is_stage_writer=1
        AND l.sync_state IN ('stage_pending','stale','error') ORDER BY n.id,s.position`,
   )

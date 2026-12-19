@@ -3,6 +3,7 @@ import type { ExecutionStream, T3Link } from "@remy/shared"
 import { isHistoryShortcut } from "@/app/use-hotkeys"
 import { SendT3Icon } from "@/components/scenes/rubber-hose-icons"
 import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { LaunchDialog } from "./launch-dialog"
 
 type LaunchProps = {
@@ -10,7 +11,7 @@ type LaunchProps = {
   title: string
   historyScope?: string
   label?: string
-  cardSize?: "xs" | "sm"
+  cardSize?: "xs" | "sm" | "icon"
   disabled?: boolean
   stream?: ExecutionStream
   link?: T3Link
@@ -55,35 +56,46 @@ export function TaskLaunch({ taskId, title, historyScope, label = "T3", cardSize
     else label = link.syncState === "error" ? "重试派发" : "核对派发"
   }
 
+  const iconOnly = cardSize === "icon"
+  const primary = cardSize || (stream?.kind === "main" && !link)
+  const button = (
+    <Button
+      ref={trigger}
+      type="button"
+      size={cardSize ?? (stream ? "sm" : "xs")}
+      variant={iconOnly ? "ghost" : primary ? "default" : "outline"}
+      title={cardSize && !iconOnly ? "发送到 T3 推进" : undefined}
+      className="nodrag nopan nokey relative z-10"
+      aria-label={stream ? undefined : "发送到 T3 · " + title}
+      aria-haspopup="dialog"
+      disabled={disabled}
+      data-launch-task={taskId}
+      onClick={(event) => {
+        const surface = event.currentTarget.closest("[data-launch-surface]")
+        open({
+          taskId, streamId: stream?.id, historyScope, retryMessage,
+          finalFocus: () => trigger.current
+            ?? surface?.querySelector<HTMLButtonElement>(`[data-launch-task="${CSS.escape(taskId)}"]`)
+            ?? surface?.querySelector<HTMLInputElement>('input[type="search"]'),
+        })
+      }}
+    >
+      <SendT3Icon />
+      {!iconOnly && label}
+    </Button>
+  )
+
   return (
     <span className="contents" onPointerDown={stopPropagation} onClick={stopPropagation} onDoubleClick={stopPropagation}
       onKeyDown={(event) => {
         if (event.key !== "Escape" && !isHistoryShortcut(event.nativeEvent)) event.stopPropagation()
       }}>
-      <Button
-        ref={trigger}
-        type="button"
-        size={cardSize ?? (stream ? "sm" : "xs")}
-        variant={cardSize || (stream?.kind === "main" && !link) ? "default" : "outline"}
-        title={cardSize ? "发送到 T3 推进" : undefined}
-        className="nodrag nopan nokey relative z-10"
-        aria-label={stream ? undefined : "发送到 T3 · " + title}
-        aria-haspopup="dialog"
-        disabled={disabled}
-        data-launch-task={taskId}
-        onClick={(event) => {
-          const surface = event.currentTarget.closest("[data-launch-surface]")
-          open({
-            taskId, streamId: stream?.id, historyScope, retryMessage,
-            finalFocus: () => trigger.current
-              ?? surface?.querySelector<HTMLButtonElement>(`[data-launch-task="${CSS.escape(taskId)}"]`)
-              ?? surface?.querySelector<HTMLInputElement>('input[type="search"]'),
-          })
-        }}
-      >
-        <SendT3Icon />
-        {label}
-      </Button>
+      {iconOnly ? (
+        <Tooltip>
+          <TooltipTrigger render={button} />
+          <TooltipContent>发送到 T3</TooltipContent>
+        </Tooltip>
+      ) : button}
       {local.dialog}
     </span>
   )

@@ -4,10 +4,13 @@ import { ApiFailure, write } from "./api"
 import { currentScope } from "./history"
 export type Body = { title: string; bodyMd: string }
 type Draft = {
+  snapshot: WorkNode
+  projectId: string | null
   value: Body
   base: Body
   revision: number
   conflict: boolean
+  failed: boolean
   scope: string
   pending?: Promise<void>
   closed?: boolean
@@ -22,21 +25,23 @@ export class Drafts {
   ) {}
   read(n: WorkNode): Draft {
     const d = this.entries.get(n.id)
-    if (
-      d &&
-      (d.pending ||
-        d.conflict ||
-        d.value !== d.base ||
-        d.revision === n.bodyRevision)
-    )
-      return d
+    if (!d) return this.fresh(n)
+    if (d.pending || d.conflict || d.value !== d.base || d.revision === n.bodyRevision) return d
+    // Saving can notify subscribers before React Query renders its refresh.
+    // Ignore only the older snapshot already on screen. A new snapshot may
+    // legitimately have a lower revision (e.g. after undo).
+    if (d.snapshot === n && d.revision > n.bodyRevision) return d
     return this.fresh(n)
   }
   private fresh(n: WorkNode): Draft {
     const value = { title: n.title, bodyMd: n.bodyMd }
-    return { value, base: value, revision: n.bodyRevision, conflict: false, scope: currentScope }
+    return {
+      snapshot: n, projectId: n.projectId, value, base: value, revision: n.bodyRevision,
+      conflict: false, failed: false, scope: currentScope,
+    }
   }
   receive(n: WorkNode, draft = this.read(n)) {
+    draft.snapshot = n
     draft.closed = false
     this.entries.set(n.id, draft)
     return draft
@@ -57,9 +62,18 @@ export class Drafts {
     this.entries.clear()
     this.changed()
   }
+  async flushProject(projectId: string) {
+    for (const [id, draft] of this.entries) {
+      if (draft.projectId !== projectId || draft.value === draft.base) continue
+      await this.flush(id)
+      if (draft.value !== draft.base)
+        throw Error("卡片编辑尚未保存，项目尚未删除。请重试或返回卡片检查标题和正文。")
+    }
+  }
   edit(n: WorkNode, change: Partial<Body>, source?: Draft) {
     const d = this.receive(n, source)
     d.scope = currentScope
+    d.failed = false
     d.value = { ...d.value, ...change }
     this.changed()
   }
@@ -67,6 +81,7 @@ export class Drafts {
     const d = this.entries.get(id)
     if (!d || d.conflict || d.value === d.base || !d.value.title.trim()) return
     if (d.pending) return d.pending
+    d.failed = false
     d.pending = (async () => {
       while (
         this.entries.get(id) === d &&
@@ -81,11 +96,13 @@ export class Drafts {
           d.base = value
         } catch (e) {
           d.conflict = e instanceof ApiFailure && e.code === "revision_conflict"
+          d.failed = !d.conflict && d.value !== d.base && !!d.value.title.trim()
           this.failed(e, id)
           break
         }
       }
     })()
+    this.changed()
     try {
       await d.pending
     } finally {
@@ -99,6 +116,7 @@ export class Drafts {
     if (overwrite) {
       d.revision = n.bodyRevision
       d.conflict = false
+      d.failed = false
       await this.flush(n.id)
     } else this.entries.set(n.id, this.fresh(n))
     this.changed()
@@ -111,6 +129,50 @@ export const draftVersion = () => version
 const notify = () => {
   version++
   listeners.forEach((fn) => fn())
+}
+
+const composingIds = new Set<string>()
+const compositionWaiters = new Map<string, Set<() => void>>()
+
+export function isNodeComposing(id: string) {
+  return composingIds.has(id)
+}
+
+export function setNodeComposing(id: string, active: boolean) {
+  if (active) {
+    composingIds.add(id)
+    return
+  }
+  if (!composingIds.delete(id)) return
+  const waiters = compositionWaiters.get(id)
+  compositionWaiters.delete(id)
+  waiters?.forEach((resolve) => resolve())
+}
+
+export function whenCompositionEnds(id: string) {
+  if (!composingIds.has(id)) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    let waiters = compositionWaiters.get(id)
+    if (!waiters) compositionWaiters.set(id, waiters = new Set())
+    waiters.add(resolve)
+  })
+}
+
+const flushTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+export function cancelDraftFlush(id: string) {
+  const timer = flushTimers.get(id)
+  if (!timer) return
+  clearTimeout(timer)
+  flushTimers.delete(id)
+}
+
+export function scheduleDraftFlush(id: string) {
+  cancelDraftFlush(id)
+  flushTimers.set(id, setTimeout(() => {
+    flushTimers.delete(id)
+    void drafts.flush(id)
+  }, 800))
 }
 export const subscribeToDrafts = (fn: () => void) => {
   listeners.add(fn)

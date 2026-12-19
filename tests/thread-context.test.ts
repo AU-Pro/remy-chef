@@ -1,12 +1,15 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { it, type TestContext } from "node:test"
 import { chromium } from "playwright"
 import { openDatabase, root } from "../apps/server/src/db"
+import { mediaDirectory } from "../apps/server/src/local"
 import { saveProject } from "../apps/server/src/domain/layout"
 import { context } from "../apps/server/src/domain/model"
 import { createNode } from "../apps/server/src/domain/nodes"
@@ -30,7 +33,7 @@ const output = {
 }
 
 function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "remy-read-thread-"))
+  const dir = mkdtempSync(join(tmpdir(), "remy-read-thread 对话-"))
   const db = openDatabase(join(dir, "fixture.sqlite"))
   const app = createApp(db)
   const c = context(db)
@@ -276,4 +279,21 @@ it("只在点击后读取对话，可展开、刷新、查看更多和重试，�
   assert.equal(requests.at(-1), path(task.id, batch.id) + "?limit=20")
   assert.ok(await batchDialog.evaluate((el) => el.scrollWidth <= el.clientWidth &&
     el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0))
+})
+
+it("核对绑定后同时替换用户和助手原文中的图片文件路径，保留项目目录和普通路径", async (t) => {
+  const { db, respond, path, get } = fixture(t)
+  const mediaDir = mediaDirectory(db.location()!)
+  const id = randomUUID()
+  const url = "/api/media/" + id
+  const file = join(mediaDir, id + ".webp")
+  const other = join(mediaDir, "plan.md")
+  respond({ ...output, messages: [
+    { role: "user", text: url + " → " + file + " 和 file://" + file },
+    { role: "assistant", text: "见 " + pathToFileURL(file).href + "，另见 " + other },
+  ] })
+  assert.deepEqual(await get(path()), { messages: [
+    { role: "user", text: url + " → " + url + " 和 " + url },
+    { role: "assistant", text: "见 " + url + "，另见 " + other },
+  ] })
 })

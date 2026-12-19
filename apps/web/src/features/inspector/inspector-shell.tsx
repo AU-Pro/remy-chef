@@ -1,8 +1,8 @@
-import { useLayoutEffect } from "react"
-import { useOptionalWorkbench } from "@/app/workbench-state"
+import { useLayoutEffect, useRef } from "react"
+import { PANEL, useOptionalWorkbench } from "@/app/workbench-state"
 import { canvasPath } from "@/lib/use-canvas"
 import { motion, useIsPresent, useReducedMotion } from "motion/react"
-import { X } from "lucide-react"
+import { GripVertical, MoveDiagonal2, X } from "lucide-react"
 import { kindNames, type Detail, type Process } from "@remy/shared"
 import { ApiFailure, client, useResource } from "@/lib/api"
 import { Frame, FramePanel } from "@/components/reui/frame"
@@ -92,7 +92,63 @@ function DetailPanel({ popover, ...props }: DetailProps) {
   )
 }
 
-export function Inspector(props: InspectorProps) {
+export function InspectorResize({
+  width, height, maxWidth, maxHeight, resize,
+}: {
+  width: number
+  height?: number
+  maxWidth: number
+  maxHeight?: number
+  resize: (width: number, height: number) => void
+}) {
+  const drag = useRef<{ x: number; y: number; direction: number } | null>(null)
+  const label = height ? "调整详情大小" : "调整详情宽度"
+  const direction = (handle: HTMLElement) => handle.parentElement?.dataset.side === "right" ? 1 : -1
+  function adjust(nextWidth: number, nextHeight: number) {
+    const minimum = PANEL.inspector.minSize
+    resize(
+      Math.min(maxWidth, Math.max(minimum, nextWidth)),
+      maxHeight ? Math.min(maxHeight, Math.max(minimum, nextHeight)) : 0,
+    )
+  }
+  return (
+    <div
+      role="separator"
+      tabIndex={0}
+      aria-label={label}
+      aria-orientation="vertical"
+      aria-valuenow={Math.round(width)}
+      aria-valuemin={PANEL.inspector.minSize}
+      aria-valuemax={Math.round(maxWidth)}
+      aria-valuetext={height ? Math.round(width) + " × " + Math.round(height) : undefined}
+      title={label + "（拖动或使用方向键）"}
+      className="inspector-resize absolute flex touch-none items-center justify-center text-muted-foreground outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      onPointerDown={(event) => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        const sign = direction(event.currentTarget)
+        drag.current = { x: event.clientX - sign * width, y: event.clientY - (height ?? 0), direction: sign }
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={(event) => {
+        const start = drag.current
+        if (start) adjust((event.clientX - start.x) * start.direction, event.clientY - start.y)
+      }}
+      onLostPointerCapture={() => { drag.current = null }}
+      onKeyDown={(event) => {
+        const dx = event.key === "ArrowRight" ? 10 : event.key === "ArrowLeft" ? -10 : 0
+        const dy = event.key === "ArrowDown" ? 10 : event.key === "ArrowUp" ? -10 : 0
+        if (!dx && !(height && dy)) return
+        event.preventDefault()
+        adjust(width + dx * direction(event.currentTarget), (height ?? 0) + dy)
+      }}
+    >
+      {height ? <MoveDiagonal2 className="size-4" aria-hidden /> : <GripVertical className="size-4" aria-hidden />}
+    </div>
+  )
+}
+
+export function Inspector({ maxWidth, ...props }: InspectorProps & { maxWidth?: number }) {
   const wb = useOptionalWorkbench()
   const reduced = useReducedMotion()
   return (
@@ -105,6 +161,10 @@ export function Inspector(props: InspectorProps) {
       <div className="inspector-frame flex min-h-0 flex-1 flex-col">
         <DetailCore {...props} />
       </div>
+      {wb && maxWidth !== undefined && maxWidth > PANEL.inspector.minSize && (
+        <InspectorResize width={Math.min(maxWidth, wb.inspectorWidth)} maxWidth={maxWidth}
+          resize={(width) => wb.setInspectorWidth(width)} />
+      )}
     </motion.aside>
   )
 }

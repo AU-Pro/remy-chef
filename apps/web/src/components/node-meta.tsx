@@ -1,5 +1,5 @@
 import { kindIcons } from "./scenes/rubber-hose-icons"
-import { stageNames, type NodeKind, type WorkNode } from "@remy/shared"
+import { stageNames, stripMarkdownImages, type NodeKind, type WorkNode } from "@remy/shared"
 import { Badge } from "@/components/reui/badge"
 import { IconTile } from "@/components/reui/icon-tile"
 
@@ -39,9 +39,11 @@ export function StageBadge({ stage }: { stage: WorkNode["stage"] }) {
   )
 }
 
-export const summary = (md: string) =>
-  md
+export function summary(md: string) {
+  const stripped = stripMarkdownImages(md)
+  const line = stripped
     .split("\n")
-    .map((l) => l.trim())
+    .map((item) => item.replace(/^\s*(?:#+|[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?/, "").trim())
     .find(Boolean)
-    ?.replace(/^(#+|[-*]|\d+\.)\s*(\[[ xX]\]\s*)?/, "")
+  return line || (stripped !== md ? "图片" : undefined)
+}

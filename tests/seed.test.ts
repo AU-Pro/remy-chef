@@ -275,6 +275,76 @@ describe("7 · 示例预览、清空、重载与故障恢复", () => {
       [],
     )
   })
+  it("两端都可重建时，重载会恢复完整示例关系和合并状态", async (t) => {
+    const { req } = setup(t, true)
+    const space = "seed_project_1"
+    const canvas = async () => Canvas.parse(await req("GET", "/canvas?space=" + space))
+    const edgeIds = (await canvas()).edges.map((edge) => edge.id).sort()
+    await req("POST", "/canvas/delete", { space, nodeIds: [], edgeIds })
+    assert.equal((await canvas()).edges.length, 0)
+    await req("POST", "/seed/reload")
+    assert.deepEqual((await canvas()).edges.map((edge) => edge.id).sort(), edgeIds)
+    const { sources } = await req("GET", "/nodes/seed_node_5")
+    assert.deepEqual(sources.map((n: { status: string }) => n.status), ["merged", "merged"])
+  })
+
+  for (const action of ["来源转 Task", "来源重新合并", "需求转 Task"] as const) {
+    it(`${action}，重载和清空再重载不补回与保留卡冲突的示例关系`, async (t) => {
+      const { db, req, make } = setup(t, true)
+      const count = fixtureCounter(db)
+      const space = "seed_project_1"
+      const id = action === "需求转 Task" ? "seed_node_5" : "seed_node_3"
+      const path = "/nodes/" + id
+      const read = async () => (await req("GET", path)).node
+      const canvas = async () => Canvas.parse(await req("GET", "/canvas?space=" + space))
+      const edges = (await canvas()).edges.filter((e) => e.sourceNodeId === id || e.targetNodeId === id)
+      assert.equal(edges.length, action === "需求转 Task" ? 4 : 1)
+      await req("POST", "/canvas/delete", { space, nodeIds: [], edgeIds: edges.map((e) => e.id) })
+      let destination: string | undefined
+      if (action === "来源重新合并") {
+        const other = await make("proposal", "另一个提案", space)
+        const merged = await req("POST", "/evolution/merge", { sourceIds: [id, other.id], title: "新需求" }, 201)
+        destination = merged.id
+      } else {
+        const convert = async (toKind: string) => {
+          const n = await read()
+          await req("POST", path + "/convert", { space, fromKind: n.nodeKind, toKind, expectedBodyRevision: n.bodyRevision })
+        }
+        if (action === "来源转 Task") await convert("requirement")
+        await convert("task")
+      }
+      const saved = await read()
+      for (const op of ["reload", "clear", "reload", "reload"]) {
+        const expected = (await req("GET", "/seed/preview"))[op]
+        assert.equal(count(db), expected.removed + expected.retained)
+        assert.deepEqual(await req("POST", "/seed/" + op), expected)
+        assert.equal(count(db), expected.retained + expected.loaded)
+        const current = await read()
+        assert.deepEqual([current.nodeKind, current.status, current.streamId], [saved.nodeKind, saved.status, saved.streamId])
+        const linked = (await canvas()).edges.filter((e) => e.sourceNodeId === id || e.targetNodeId === id)
+        assert.deepEqual(linked.map((e) => e.targetNodeId), destination ? [destination] : [])
+        assert.deepEqual(db.prepare(`SELECT id FROM nodes WHERE status='merged' AND NOT EXISTS (
+          SELECT 1 FROM node_edges WHERE relation='merge' AND source_node_id=nodes.id)`).all(), [])
+        assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+      }
+      if (action === "来源转 Task") {
+        const original = await req("GET", "/nodes/seed_node_5")
+        assert.equal(original.children.length, 2)
+        for (let child of original.children) {
+          while (child.stage !== "human_accept") {
+            child = await req("POST", "/streams/" + child.streamId + "/stage", {
+              action: "advance", expectedStageRevision: child.stageRevision,
+            })
+          }
+          await req("POST", "/streams/" + child.streamId + "/stage", { action: "accept", expectedStageRevision: child.stageRevision })
+        }
+        const result = await req("POST", "/requirements/seed_node_5/complete")
+        assert.deepEqual(result.completedSourceIds, ["seed_node_4"])
+        assert.equal((await read()).status, "open")
+      }
+    })
+  }
+
   it("清空后用户完结的需求不会因重载而重新挂上未完成的示例子项", async (t) => {
     const { db, req } = setup(t, true)
     const requirement = db

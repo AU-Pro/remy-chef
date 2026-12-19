@@ -1,20 +1,22 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { readFileSync, existsSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
+import { promisify } from "node:util"
 import { isAbsolute, join } from "node:path"
 import { stages, stageNames, ThreadMessages, type HandoffPreview, type ThreadMessageLimit } from "@remy/shared"
 import { z } from "zod"
 import { root, type DB } from "../db"
+import { resolveMedia } from "./media"
 import { invalid } from "./model"
 
 export class T3Error extends Error {}
 
-function cli(args: string[], input?: string, signal?: AbortSignal): Promise<unknown> {
+export function t3Command(args: string[], input?: string, signal?: AbortSignal): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       process.env.REMY_T3_BIN || "t3",
-      ["thread", ...args],
+      args,
       {
         timeout: Number(process.env.REMY_T3_TIMEOUT_MS || 30000),
         maxBuffer: 8 * 1024 * 1024,
@@ -45,9 +47,30 @@ function cli(args: string[], input?: string, signal?: AbortSignal): Promise<unkn
   })
 }
 
-const identifier = z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/)
+function cli(args: string[], input?: string, signal?: AbortSignal) {
+  return t3Command(["thread", ...args], input, signal)
+}
+
+export const identifier = z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/)
+export function userdata(file: string) {
+  const home = process.env.T3CODE_HOME || join(homedir(), ".t3")
+  return readFileSync(join(home, "userdata", file), "utf8")
+}
+
+export function localEnvironment(expected: string | null) {
+  let actual
+  try {
+    actual = identifier.parse(userdata("environment-id").trim())
+  } catch {
+    throw new T3Error("无法读取本机 T3 环境，请打开 T3 并核对配置")
+  }
+  if (expected && expected !== actual) throw new T3Error("T3 环境标识与本机环境不一致")
+  return actual
+}
+
 const reference = z.object({
   threadId: identifier,
+  projectId: identifier.nullish(),
   title: z.string().optional(),
   environmentId: identifier.nullish(),
   link: z.string().nullish(),
@@ -85,26 +108,23 @@ async function projectThreads(project: string) {
   return result.data
 }
 
-export async function verifyTarget(project: string, environment: string | null) {
-  // An unmatched directory must remain editable, without a pending dispatch
-  // that would keep looking up the wrong project on every subsequent retry.
-  let threads
+export async function checkBranch(branch: string) {
+  if (branch === "HEAD" || branch === "@") return invalid("请填写有效的 Git 分支名")
   try {
-    threads = await projectThreads(project)
-  } catch (error) {
-    if (!(error instanceof T3Error)) throw error
-    return invalid(error.message + "。请在 T3 中打开对应的 Git 项目，核对项目目录或标识。")
+    // Check a literal ref. --branch can expand @{-1} against Remy's own checkout.
+    await promisify(execFile)("git", ["check-ref-format", "refs/heads/" + branch])
+  } catch {
+    return invalid("请填写有效的 Git 分支名，并确认已安装 Git")
   }
-  if (!environment) return
-  const home = process.env.T3CODE_HOME || join(homedir(), ".t3")
-  const file = join(home, "userdata", "environment-id")
-  const local = threads.length ? threadEnvironment(threads[0]) : null
-  const actual = local || (existsSync(file) && readFileSync(file, "utf8").trim())
-  if (environment !== actual) invalid("T3 环境标识与本机环境不一致，请检查项目设置")
 }
 
-export async function findThread(project: string, code: string) {
+export async function findThread(project: string, code: string, environment: string | null) {
   const threads = await projectThreads(project)
+  for (const thread of threads) {
+    const actual = threadEnvironment(thread)
+    if ((thread.projectId && thread.projectId !== project) || (actual && environment && actual !== environment))
+      throw new T3Error("T3 会话列表与原派发项目或环境不一致")
+  }
   const matches = threads.filter((thread) => thread.title?.startsWith(`[${code}]`))
   if (matches.length > 1) throw new T3Error("多个会话使用了同一派发编号，请在 T3 中核对")
   if (!matches.length && threads.some((thread) => !thread.title?.trim()))
@@ -115,7 +135,8 @@ export async function findThread(project: string, code: string) {
 export async function startThread(
   project: string,
   code: string,
-  baseRef: string,
+  baseRef: string | null,
+  branch: string | null,
   title: string,
   input: string,
 ) {
@@ -129,10 +150,7 @@ export async function startThread(
       "gpt-6.3-astra",
       "--option",
       "reasoningEffort=ultra",
-      "--worktree",
-      baseRef,
-      "--branch",
-      "remy/" + code,
+      ...(baseRef ? ["--worktree", baseRef, "--branch", branch || "remy/" + code] : []),
       "--title",
       `[${code}] ${title}`,
       project,
@@ -144,7 +162,7 @@ export async function startThread(
     .union([
       reference,
       z.object({ thread: reference }).transform((v) => v.thread),
-      identifier.transform((threadId) => ({ threadId })),
+      identifier.transform((threadId) => ({ threadId, projectId: undefined })),
     ])
     .safeParse(value)
   if (!result.success) throw new T3Error("未收到 T3 会话编号")
@@ -183,13 +201,15 @@ export async function showThreadMessages(
   return { messages: messages.slice(-Number(limit)) }
 }
 
-export async function showThread(id: string) {
+export async function showThread(id: string, project: string | null) {
   const result = z
     .object({ thread: snapshot })
     .safeParse(await cli(["show", "--messages", "0", "--json", id]))
   if (!result.success || result.data.thread.threadId !== id)
     throw new T3Error("T3 返回的会话状态无效")
   const thread = result.data.thread
+  if (project && !isAbsolute(project) && thread.projectId && thread.projectId !== project)
+    throw new T3Error("T3 会话与原项目不一致")
   const pullRequests = new Set<string>()
   for (const pr of [...(thread.pullRequests ?? []), thread.linkedPullRequest]) {
     const url = typeof pr === "string" ? pr : pr?.url
@@ -210,6 +230,25 @@ export async function showThread(id: string) {
 }
 
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
+
+function attachedImages(db: DB, { media, destination }: HandoffPreview) {
+  if (!media.length) return ""
+  let local = !destination?.environment
+  if (destination?.environment) {
+    try {
+      local = localEnvironment(null) === destination.environment
+    } catch {
+      // A bound environment must be positively identified before sharing paths.
+      local = false
+    }
+  }
+  const lines = media.map(({ url }) => local ? url + " → " + (resolveMedia(db, url) ?? "文件缺失") : url)
+  return [
+    local ? "附带图片（本机文件，可直接用读图工具查看）" : "附带图片（仅列出 URL）",
+    lines.join("\n"),
+    "请结合正文中对应的图片理解需求。回报时使用图片 URL。",
+  ].join("\n\n")
+}
 
 export function handoff(db: DB, preview: HandoffPreview, message?: string) {
   const { taskId, stream, sections } = preview
@@ -234,7 +273,7 @@ export function handoff(db: DB, preview: HandoffPreview, message?: string) {
   )
   return [
     ...sections.map(({ heading, content }) => heading + "：" + content),
-    message && `补充说明：${message}`,
+    `本次需求：${message || "请按卡片标题、详情和本次执行范围开展工作。"}`,
     `当前执行线 ${stream.id}，第 ${stream.roundNo} 轮，阶段 ${stream.stage}，版本 ${stream.stageRevision}。`,
     "请按上述 Task 和本次执行范围开始工作。上游信息只作背景，不要执行其他任务。",
     stream.kind === "batch"
@@ -245,6 +284,7 @@ export function handoff(db: DB, preview: HandoffPreview, message?: string) {
     "遇到版本冲突时先读取最新执行线，再更新轮次和版本：",
     command("nodes show", { nodeId: taskId }),
     ...reports,
+    attachedImages(db, preview),
   ]
     .filter(Boolean)
     .join("\n\n")
