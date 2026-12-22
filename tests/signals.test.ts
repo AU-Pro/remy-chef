@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
 import {
-  Board, Canvas, CARD_HEIGHT, CARD_ROW_HEIGHT, CARD_WIDTH, Project, ProjectColor,
+  Board, Canvas, CARD_HEIGHT, CARD_ROW_HEIGHT, CARD_WIDTH, Project, ProjectPreset,
   ProjectIcon, priorityOf, T3_ENGINE_PRESETS, type CryoSpace,
 } from "../packages/shared/src"
 import { setup } from "./support"
@@ -19,8 +19,8 @@ it("重要度和紧急度的 16 种组合映射为一个优先级", () => {
 
 it("项目图标、分类色、默认引擎在创建、修改、模板切换、清空时一致", async (t) => {
   const { req, db } = setup(t)
-  for (const icon of ["⚡", "1️⃣", "🇨🇳", "👨‍👩‍👧‍👦", "👩🏽‍💻", "e\u0301"]) assert.equal(ProjectIcon.parse(icon), icon)
-  for (const icon of ["", " ", "a ", "👋⚡", "a\n", "\0", "\u200d", "\ufe0f", "\u0300", "a" + "\u0301".repeat(32)])
+  for (const icon of ["⚡", "1️⃣", "🇨🇳", "👨‍👩‍👧‍👦", "👩🏽‍💻", "rocket"]) assert.equal(ProjectIcon.parse(icon), icon)
+  for (const icon of ["", " ", "a ", "e\u0301", "not-an-icon", "a", "👋⚡", "a\n", "\0", "\u200d", "\ufe0f", "\u0300", "a" + "\u0301".repeat(32)])
     await req("POST", "/projects", { name: "无效", icon }, 422)
   const engine = T3_ENGINE_PRESETS[1].engine
   const p = Project.parse(await req("POST", "/projects", {
@@ -33,7 +33,7 @@ it("项目图标、分类色、默认引擎在创建、修改、模板切换、�
   assert.deepEqual([changed.icon, changed.color, changed.defaultT3Engine], ["1️⃣", "teal", engine])
   const custom = Project.parse(await req("PUT", path + "/board-mode", { mode: "custom" }))
   assert.deepEqual(custom.defaultT3Engine, engine)
-  for (const color of ProjectColor.options) assert.equal((await req("PATCH", path, { color })).color, color)
+  for (const color of ProjectPreset.options) assert.equal((await req("PATCH", path, { color })).color, color)
   await req("PATCH", path, { color: "mauve" }, 422)
   await req("PATCH", path, { defaultT3Engine: { ...engine, options: [{ id: "apiKey", value: "x" }] } }, 422)
   const cleared = Project.parse(await req("PATCH", path, { color: null, icon: null, defaultT3Engine: null }))
@@ -97,7 +97,7 @@ it("停滞按最后推进时间计算，冻结保留外部提示，解冻独立�
   assert.equal(note.attention, null)
   for (const days of [6, 7, 8]) {
     const task = await make("task", String(days))
-    db.prepare("UPDATE nodes SET last_progress_at=?,importance=2,urgency=3,card_color='info' WHERE id=?")
+    db.prepare("UPDATE nodes SET last_progress_at=?,importance=2,urgency=3,mark_color='info' WHERE id=?")
       .run(new Date(Date.now() - days * 86400000).toISOString(), task.id)
   }
   const board = async () => Board.parse(await req("GET", boardPath))
@@ -148,16 +148,48 @@ it("看板、画布与冷藏列表查询次数不随任务数增长", async (t) 
 
 it("共享尺寸决定合并、拆分及派生坐标，自动落点避开同空间其他节点", (t) => {
   const { c, db } = setup(t)
-  assert.deepEqual([CARD_WIDTH, CARD_HEIGHT, CARD_ROW_HEIGHT], [256, 72, 96])
+  assert.deepEqual([CARD_WIDTH, CARD_HEIGHT, CARD_ROW_HEIGHT], [288, 72, 96])
   const idea = createNode(c, { nodeKind: "idea", title: "源", x: 0, y: 0 })
   const other = createNode(c, { nodeKind: "idea", title: "并入", x: 0, y: 120 })
   const mark = createNode(c, { nodeKind: "note", title: "已有节点", x: 296, y: 0 })
   const children = split(c, { sourceId: idea.id, children: [{ title: "甲" }, { title: "乙" }] }).children
-  assert.deepEqual(children.map(({ x, y }) => [x, y]), [[296, 96], [296, 192]])
+  assert.deepEqual(children.map(({ x, y }) => [x, y]), [[328, 96], [328, 192]])
   const parent = merge(c, { sourceIds: [idea.id, other.id], title: "汇总" })
-  assert.deepEqual([parent.x, parent.y], [288, 368])
+  assert.deepEqual([parent.x, parent.y], [320, 368])
   createNode(c, { nodeKind: "note", title: "占位", x: 584, y: 368 })
   const task = derive(c, parent.id, { title: "下游" }, true)
-  assert.deepEqual([task.x, task.y], [584, 464])
+  assert.deepEqual([task.x, task.y], [648, 464])
   assert.deepEqual(node(db, mark.id), mark)
+})
+
+it("项目与五类卡片接受六位 HEX、白名单图标和单个 Emoji，复制和冷藏室保持一致", async (t) => {
+  const { req } = setup(t)
+  const style = { icon: "star", iconColor: "#123abc" }
+  const p = Project.parse(await req("POST", "/projects", { name: "风格", ...style, color: "#ABCdef" }, 201))
+  assert.deepEqual([p.icon, p.iconColor, p.color], ["star", "#123abc", "#ABCdef"])
+  const cards = []
+  for (const nodeKind of ["idea", "note", "proposal", "requirement", "task"]) {
+    const created = await req("POST", "/nodes", {
+      projectId: p.id, nodeKind, title: nodeKind, ...style, cardColor: "#1234Ab",
+    }, 201)
+    const path = "/nodes/" + created.id
+    const copy = await req("POST", path + "/duplicate", undefined, 201)
+    assert.deepEqual([copy.icon, copy.iconColor, copy.cardColor], ["star", "#123abc", "#1234Ab"])
+    const changed = await req("PATCH", path, { icon: "👩🏽‍💻", iconColor: null, cardColor: "info" })
+    assert.deepEqual([changed.icon, changed.iconColor, changed.cardColor], ["👩🏽‍💻", null, "info"])
+    cards.push(created.id, copy.id)
+  }
+  const cryo = await req("GET", "/cryo")
+  assert.equal(cryo.nodes.length, cards.length)
+  for (const item of cryo.nodes) {
+    const saved = (await req("GET", "/nodes/" + item.id)).node
+    assert.deepEqual([item.icon, item.iconColor, item.cardColor], [saved.icon, saved.iconColor, saved.cardColor])
+  }
+  for (const bad of ["#abc", "red", " #aaddff", "#12345678", "var(--color)", "url(x)"]) {
+    await req("PATCH", "/projects/" + p.id, { color: bad }, 422)
+    await req("PATCH", "/nodes/" + cards[0], { iconColor: bad }, 422)
+    await req("PATCH", "/nodes/" + cards[0], { cardColor: bad }, 422)
+  }
+  for (const icon of ["constructor", "alert-circle", "123", "🐭🐭", "字", "<svg>"])
+    await req("PATCH", "/nodes/" + cards[0], { icon }, 422)
 })

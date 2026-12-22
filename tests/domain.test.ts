@@ -30,10 +30,10 @@ describe("3 · 领域演化、冻结与统一阶段转换", () => {
       assert.equal(events(), ev)
     }
     for (const [method, url, body] of [
-      ["POST", "/nodes", { nodeKind: "note", title: "笔记", cardColor: "info" }],
+      ["POST", "/nodes", { nodeKind: "note", title: "笔记", cardColor: "#abcdef0" }],
       ["POST", "/nodes", { nodeKind: "task", title: "未知", cardColor: "black" }],
       ["PATCH", path, { cardColor: "black" }],
-      ["PATCH", "/nodes/" + note.id, { cardColor: "info" }],
+      ["PATCH", "/nodes/" + note.id, { icon: "unsafe" }],
     ] as const) assert.equal((await req(method, url, body, 422)).error.code, "invalid_input")
     assert.equal((await req("PATCH", path, { cardColor: null })).cardColor, null)
   })

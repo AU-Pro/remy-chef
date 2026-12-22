@@ -7,7 +7,7 @@ async function serve() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js")
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js")
   const db = openDatabase()
-  const server = new McpServer({ name: "remy", version: "0.8.0" })
+  const server = new McpServer({ name: "remy", version: "0.9.0" })
   for (const tool of agentTools) tool.register(server, db)
   server.server.onclose = () => db.close()
   await server.connect(new StdioServerTransport())

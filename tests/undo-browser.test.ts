@@ -381,7 +381,7 @@ describe("工作台撤销与重做", () => {
     await properties.getByLabel("目标版本").fill("v6")
     const input = await change(properties, "转为 Task", "task")
     assert.deepEqual(input, { fromKind: "requirement", toKind: "task", space: "none", expectedBodyRevision: 2 })
-    await panel.getByRole("button", { name: "执行阶段" }).waitFor()
+    await panel.getByRole("button", { name: "执行日志" }).waitFor()
     const task = await readNode(card.id)
     assert.deepEqual([task.bodyMd, task.targetVersion, task.stage], ["刚输入的验收标准", "v6", "clarify"])
     assert.equal(await panel.getByLabel("Markdown 正文").inputValue(), task.bodyMd)
@@ -416,7 +416,7 @@ describe("工作台撤销与重做", () => {
     await drawer.getByRole("button", { name: "属性" }).click()
     await properties.getByRole("button", { name: "转为 Task" }).click()
     await tile.locator('[data-stage="clarify"]').waitFor()
-    await drawer.getByRole("button", { name: "执行阶段" }).waitFor()
+    await drawer.getByRole("button", { name: "执行日志" }).waitFor()
     assert.equal((await readNode(task.id)).streamId, task.streamId)
     assert.deepEqual(failures, [])
   })
@@ -591,13 +591,13 @@ describe("工作台撤销与重做", () => {
     const arranged = page.waitForResponse("**/api/canvas/layout")
     await page.getByRole("button", { name: "一键整理", exact: true }).click()
     assert.equal(historySession(await arranged, scope), session)
-    await checkPosition(item.id, 80, 80)
+    await checkPosition(item.id, 300, 260)
     const undone = page.waitForResponse("**/api/history/undo")
     await page.getByRole("button", { name: "撤销", exact: true }).click()
     await checkReplay(await undone, scope, session)
     await checkPosition(item.id, 300, 250)
     await replay(page, "Shift+Control+z", scope, session)
-    await checkPosition(item.id, 80, 80)
+    await checkPosition(item.id, 300, 260)
     assert.equal((await readNode(frozen.id)).status, "snoozed")
   })
 
@@ -711,7 +711,7 @@ describe("工作台撤销与重做", () => {
     }
     const source = task.globalBoardColumnId!
     await checkTask(source, task.stage!)
-    const handle = { name: "拖动" + task.title, exact: true }
+    const handle = { name: task.title, exact: true }
     const target = column("global_plan")
     await page.mouse.move(...(await center(column(source).getByRole("button", handle))))
     await page.mouse.down()

@@ -159,7 +159,19 @@ export function useBoardCommit({
           afterTaskId: placed.afterTaskId,
           expectedStageRevision: snapshot.stageRevision,
         }
-        if (cmd.fromColumnId !== cmd.toColumnId && task.stage === "human_accept") {
+        if (cmd.fromColumnId !== cmd.toColumnId && dest.boundStages.includes("completed") &&
+            task.stage !== "human_accept" && task.stage !== "completed") {
+          const confirmed = await ask({
+            title: "直接完成此 Task？",
+            description: task.title + "。只记录本次完成，不补记中间阶段或人工验收。",
+            confirm: true,
+            submit: "直接完成",
+          })
+          if (!mountedRef.current) return
+          if (!confirmed) return rebuildVisibleGroups()
+          checkCurrent()
+          cmd.action = "complete"
+        } else if (cmd.fromColumnId !== cmd.toColumnId && task.stage === "human_accept") {
           const accept = dest.boundStages.includes("completed")
           if (accept || dest.boundStages.includes("plan") || dest.boundStages.includes("clarify")) {
             const answer = await ask(accept

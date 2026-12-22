@@ -16,10 +16,10 @@ import { api, write } from "@/lib/api"
 import { cn } from "cn"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { EngineEditor } from "@/components/t3/engine-editor"
-import { PROJECT_COLORS, projectColorLabels, projectSwatchClass } from "@/components/project-identity"
+import { PROJECT_COLORS, projectColorLabels, projectBarClass, ProjectGlyph } from "@/components/project-identity"
+import { ColorWheel, IconPicker } from "@/components/icon-picker"
 import { DeleteProject } from "./project-archive"
 
-const EMOJI_CHOICES = ["✍️", "🔎", "🍳", "📌", "⚡", "🎯", "🧪", "🗂️"]
 export type ProjectInput = ReturnType<typeof projectCreate.parse>
 
 export function ProjectForm({ id, project, busy, onSubmit, onValidityChange }: {
@@ -30,11 +30,13 @@ export function ProjectForm({ id, project, busy, onSubmit, onValidityChange }: {
   onValidityChange: (valid: boolean) => void
 }) {
   const [icon, setIcon] = useState(project?.icon ?? "")
+  const [iconColor, setIconColor] = useState(project?.iconColor ?? null)
   const [color, setColor] = useState<string>(project?.color ?? "")
   const [engine, setEngine] = useState<T3Engine | null>(project?.defaultT3Engine ?? null)
   const [engineValid, setEngineValid] = useState(true)
   const iconValue = icon.trim()
-  const iconOk = !iconValue || ProjectIcon.safeParse(iconValue).success
+  const unchangedIcon = iconValue === project?.icon
+  const iconOk = !iconValue || unchangedIcon || ProjectIcon.safeParse(iconValue).success
   const [kind, setKind] = useState<string>(project?.kind ?? "workstream")
   const [path, setPath] = useState(project?.localPath ?? "")
   const [t3Id, setT3Id] = useState(project?.t3ProjectId ?? "")
@@ -55,7 +57,8 @@ export function ProjectForm({ id, project, busy, onSubmit, onValidityChange }: {
         if (busy || !valid) return
         onSubmit(projectCreate.parse({
           ...Object.fromEntries(new FormData(event.currentTarget)),
-          icon: iconValue || null,
+          icon: unchangedIcon ? undefined : iconValue || null,
+          iconColor,
           color: color || null,
           defaultT3Engine: engine,
         }))
@@ -113,24 +116,18 @@ export function ProjectForm({ id, project, busy, onSubmit, onValidityChange }: {
           </div>
         </CollapsibleContent>
       </Collapsible>
-      <Field label="项目图标">
-        <Input
-          size="sm"
-          value={icon}
-          aria-invalid={!iconOk}
-          placeholder="一个 Emoji"
-          onChange={(event) => setIcon(event.target.value)}
-        />
-      </Field>
-      {!iconOk && <p role="alert" className="text-sm text-destructive">请输入一个可见的项目图标。</p>}
-      <div className="flex flex-wrap gap-1">
-        {EMOJI_CHOICES.map((emoji) => (
-          <Button key={emoji} type="button" size="sm" variant={icon === emoji ? "default" : "outline"} onClick={() => setIcon(emoji)}>
-            {emoji}
-          </Button>
-        ))}
-        <Button type="button" size="sm" variant="ghost" onClick={() => setIcon("")}>清除图标</Button>
+      <div className="flex items-end gap-2">
+        <IconPicker label="选择图标" icon={iconValue || null} iconColor={iconColor}
+          fallback={<ProjectGlyph project={{ kind: kind === "code" ? "code" : "workstream", icon: null, iconColor: null }} />}
+          onChange={(next) => { setIcon(next.icon ?? ""); setIconColor(next.iconColor) }} />
+        <Field label="项目图标" className="flex-1">
+          <Input size="sm" value={icon} aria-invalid={!iconOk} placeholder="默认跟随项目类型"
+            onChange={(event) => { setIcon(event.target.value); setIconColor(null) }} />
+        </Field>
+        <Button type="button" size="sm" variant="ghost"
+          onClick={() => { setIcon(""); setIconColor(null) }}>清除图标</Button>
       </div>
+      {!iconOk && <p role="alert" className="text-sm text-destructive">请选择图标或输入一个 Emoji。</p>}
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-muted-foreground">分类色</span>
         <ToggleGroup
@@ -144,13 +141,14 @@ export function ProjectForm({ id, project, busy, onSubmit, onValidityChange }: {
         >
           {PROJECT_COLORS.map((tone) => (
             <ToggleGroupItem key={tone} value={tone} aria-label={projectColorLabels[tone]} title={projectColorLabels[tone]}>
-              <span className={cn("size-3 rounded-full", projectSwatchClass[tone])} />
+              <span className={cn("size-3 rounded-full", projectBarClass[tone])} />
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
-        <Button type="button" size="sm" variant="ghost" className="self-start" onClick={() => setColor("")}>
-          恢复默认
-        </Button>
+        <div className="flex items-center gap-2">
+          <ColorWheel label="自选项目颜色" value={color} onChange={setColor} />
+          <Button type="button" size="sm" variant="ghost" onClick={() => setColor("")}>恢复默认</Button>
+        </div>
       </div>
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-muted-foreground">默认 T3 主控</span>
@@ -167,7 +165,7 @@ export function ProjectForm({ id, project, busy, onSubmit, onValidityChange }: {
 }
 
 export function ProjectDialog({ project, onClosed }: { project?: Project; onClosed: () => void }) {
-  const { switchSpace } = useWorkbench()
+  const { view, switchSpace, setBoardFilter } = useWorkbench()
   const [open, setOpen] = useState(true)
   const [valid, setValid] = useState(true)
   const save = useMutation({
@@ -176,7 +174,10 @@ export function ProjectDialog({ project, onClosed }: { project?: Project; onClos
     ),
     onSuccess: (saved) => {
       setOpen(false)
-      if (!project) switchSpace(saved.id)
+      if (!project) {
+        if (view === "board") setBoardFilter(saved.id)
+        else switchSpace(saved.id)
+      }
     },
   })
   return (

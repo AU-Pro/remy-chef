@@ -428,6 +428,7 @@ button.dock-row:hover {
     transparent
   );
   --board-tone-muted-title: #475569;
+  --board-tone-muted-tint: var(--color-slate-400);
   --board-tone-muted-card: color-mix(in srgb, #f2f4f8 76%, white);
   --board-tone-primary-surface: #f6f4fb;
   --board-tone-primary-border-strong: #e2d6fe;
@@ -437,6 +438,7 @@ button.dock-row:hover {
     transparent
   );
   --board-tone-primary-title: #6a45c2;
+  --board-tone-primary-tint: var(--color-violet-400);
   --board-tone-primary-card: color-mix(in srgb, #f6f4fb 76%, white);
   --board-tone-info-surface: #f1f6fa;
   --board-tone-info-border-strong: #c9ddee;
@@ -446,6 +448,7 @@ button.dock-row:hover {
     transparent
   );
   --board-tone-info-title: #2e6590;
+  --board-tone-info-tint: var(--color-sky-400);
   --board-tone-info-card: color-mix(in srgb, #f1f6fa 76%, white);
   --board-tone-warning-surface: #fbf6ec;
   --board-tone-warning-border-strong: #f1ddb0;
@@ -455,6 +458,7 @@ button.dock-row:hover {
     transparent
   );
   --board-tone-warning-title: #8a6114;
+  --board-tone-warning-tint: var(--color-amber-400);
   --board-tone-warning-card: color-mix(in srgb, #fbf6ec 76%, white);
   --board-tone-success-surface: #f2f8f5;
   --board-tone-success-border-strong: #cbecdf;
@@ -464,6 +468,7 @@ button.dock-row:hover {
     transparent
   );
   --board-tone-success-title: #2f7a5b;
+  --board-tone-success-tint: var(--color-emerald-400);
   --board-tone-success-card: color-mix(in srgb, #f2f8f5 76%, white);
   --board-tone-destructive-surface: #faf1f2;
   --board-tone-destructive-border-strong: #f4c6cb;
@@ -473,6 +478,7 @@ button.dock-row:hover {
     transparent
   );
   --board-tone-destructive-title: #a8434f;
+  --board-tone-destructive-tint: var(--color-rose-400);
   --board-tone-destructive-card: color-mix(in srgb, #faf1f2 76%, white);
 }
 
@@ -606,7 +612,7 @@ button.dock-row:hover {
 @container tools (width < 9rem) {
   .canvas-tools > * { display: none; }
 }
-.creation-tray::after, .board-lane::after, .task-card::after {
+.creation-tray::after, .board-lane::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -679,12 +685,9 @@ button.dock-row:hover {
 }
 @media (hover: hover) {
   [data-slot=kanban][data-dragging=false] .board-lane:hover::after,
-  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover > .task-card::after,
   .creation-tray:hover::after { opacity: 1; }
-  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover > .task-card::before { opacity: 0; }
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  [data-slot=kanban][data-dragging=false] [data-slot=kanban-item]:hover > .task-card,
   .creation-tray:hover { transform: translateY(-2px); }
   .creation-tray button:not(.remy-key-btn) { transition: transform 150ms var(--lift-ease); }
   .creation-tray button:hover, .remy-key-btn:enabled:hover { transform: translateY(-1px); }
@@ -695,15 +698,13 @@ button.dock-row:hover {
   .remy-key-btn:enabled:active::before { top: -4px; }
   .remy-key-btn:enabled:active::after { opacity: 0; }
 }
-[data-slot=kanban][data-dragging=true] .task-card,
-[data-slot=kanban][data-dragging=true] :is(.task-card,.board-lane)::after,
-[data-slot=kanban][data-dragging=true] .task-card::before { transition: none; }
+[data-slot=kanban][data-dragging=true] .board-lane::after { transition: none; }
 .task-card[data-completed] {
-  background: #f4f7f5;
+  --signal-base: #f4f7f5;
   opacity: 0.85;
 }
 .dark .task-card[data-completed] {
-  background: color-mix(in srgb, #22a06b 9%, #1b1e23);
+  --signal-base: color-mix(in srgb, #22a06b 9%, #1b1e23);
 }
 .task-card[data-completed] .task-title {
   text-decoration: line-through;
@@ -899,4 +900,68 @@ main:has(.inspector > .inspector-resize:active) .header-position { transition: n
     box-shadow: 0 2px 0 var(--border), var(--elevation-sm);
   }
   .canvas-inspector[data-side=right] .detail-rail { right: auto; left: calc(100% + 12px); }
+}
+
+/* The board priority sits opposite the pill. Canvas and cryo keep their wider left gutter. */
+.signal-row { padding-inline-start: 32px; }
+.task-card .signal-row, .task-card .lineage-chip {
+  padding-inline-start: calc(26px - var(--frame-panel-px));
+}
+.flow-face .signal-row { padding-inline-end: 6px; }
+
+:is(.task-card, .flow-face, [data-cryo-panel] li:has(> .signal-row)) {
+  --signal-surface: var(--signal-light, var(--signal-base, var(--card)));
+  --signal-start: color-mix(in srgb, var(--signal-surface) 95%, var(--board-tone-muted-title));
+  --signal-end: color-mix(in srgb, var(--signal-surface) 24%, var(--signal-base, var(--card)));
+  background-color: var(--signal-surface);
+  background-image: linear-gradient(to bottom right, var(--signal-start), var(--signal-end));
+}
+.dark :is(.task-card, .flow-face, [data-cryo-panel] li:has(> .signal-row)) {
+  --signal-surface: var(--signal-dark, var(--signal-base, var(--card)));
+  --signal-start: var(--signal-surface);
+  --signal-end: color-mix(in srgb, var(--signal-surface) 94%, var(--foreground));
+}
+
+@keyframes signal-sway {
+  0% { transform: translateY(0); }
+  25% { transform: translateY(-2px) rotate(-.55deg); }
+  60% { transform: translateY(-2px) rotate(.4deg); }
+  100% { transform: translateY(-2px); }
+}
+
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  :is(.task-card, .flow-face, [data-cryo-panel] li:has(> .signal-row))::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    box-shadow: 0 2px 3px -1px var(--card-hard-shadow), var(--elevation-sm);
+    opacity: 0;
+    transition: opacity 150ms;
+  }
+
+  /* Hover the stationary hit area so the lift cannot retrigger itself at the edge. */
+  [data-cryo-panel] li:has(> .signal-row):hover::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 -3px;
+    height: 3px;
+  }
+  :is(
+    [data-slot=kanban-item]:hover > .task-card:not([data-dragging]),
+    [data-fx-enabled=true][data-dragging=false] .flow-tile:hover > .flow-face,
+    body:not(:has([data-dragging=true])) [data-cryo-panel] li:has(> .signal-row):hover
+  ) {
+    &::after { opacity: 1; }
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(-2px);
+      animation: signal-sway 300ms cubic-bezier(.22, 1, .36, 1);
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .task-card:not([data-dragging]), [data-cryo-panel] li:has(> .signal-row) {
+      transition: transform 200ms var(--lift-ease);
+    }
+  }
 }

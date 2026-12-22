@@ -95,7 +95,7 @@ try {
     assert.ok(res.body.length)
     if (path === "/") assert.match(res.body.toString(), /<title>Remy/)
     if (path === "/api/health")
-      assert.deepEqual(JSON.parse(res.body), { ok: true, version: "0.8.0" })
+      assert.deepEqual(JSON.parse(res.body), { ok: true, version: "0.9.0" })
     if (path.startsWith("/api/canvas"))
       assert.ok(JSON.parse(res.body).nodes.length)
     if (path.startsWith("/api/board"))

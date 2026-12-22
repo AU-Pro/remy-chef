@@ -6,31 +6,21 @@
 }
 
 [data-board-density] {
-  --board-col-w: 280px;
+  --board-col-w: 312px;
   --board-col-gap: 12px;
   --board-card-gap: 8px;
-  --board-title-lines: 1;
 }
 
 [data-board-density="compact"] {
-  --board-col-w: 232px;
+  --board-col-w: 264px;
   --board-col-gap: 8px;
   --board-card-gap: 4px;
-  --board-title-lines: 1;
-}
-
-[data-board-density="standard"] {
-  --board-col-w: 280px;
-  --board-col-gap: 12px;
-  --board-card-gap: 8px;
-  --board-title-lines: 1;
 }
 
 [data-board-density="expanded"] {
-  --board-col-w: 320px;
+  --board-col-w: 352px;
   --board-col-gap: 16px;
   --board-card-gap: 8px;
-  --board-title-lines: 2;
 }
 
 [data-board-density] .board-col {
@@ -48,20 +38,65 @@
   gap: var(--board-card-gap);
 }
 
-[data-board-density] button.task-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-[data-board-density] .task-title {
-  -webkit-line-clamp: var(--board-title-lines);
-}
-
 [data-board-density="compact"] .signal-meta,
 [data-board-density="compact"] .lineage-chip {
   display: none;
 }
 
-[data-board-density="expanded"] .task-title {
-  white-space: normal;
+header[data-project-color] {
+  background-image: linear-gradient(to right, color-mix(in srgb, var(--project-tone) 16%, transparent), transparent);
+}
+
+header[data-project-color] .project-label {
+  color: color-mix(in oklab, var(--project-tone) 40%, var(--foreground));
+  font-weight: 600;
+}
+
+section[data-project-key] > header {
+  border-start-start-radius: var(--radius);
+  border-end-start-radius: var(--radius);
+}
+
+[data-project-drag-handle] {
+  cursor: grab;
+  user-select: none;
+}
+
+[data-project-drag-handle]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Disabled buttons must still be hit targets, or the header receives the drag. */
+[data-project-drag-handle] button:disabled {
+  pointer-events: auto;
+  cursor: default;
+}
+
+[data-project-drag-handle][data-dragging] {
+  cursor: grabbing;
+  opacity: .45;
+}
+
+[data-project-preview] {
+  border-radius: var(--radius);
+  box-shadow: var(--elevation-sm);
+  outline: 1px solid var(--ring);
+}
+
+section[data-project-key]:has(> [data-project-drop])::after {
+  content: "";
+  position: absolute;
+  z-index: 15;
+  inset-inline: 0;
+  top: -7px;
+  height: 3px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: var(--primary);
+}
+
+section[data-project-key]:has(> [data-project-drop="after"])::after {
+  top: auto;
+  bottom: -7px;
 }

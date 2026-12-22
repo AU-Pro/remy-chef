@@ -20,7 +20,6 @@ export type ProjectRow = {
   total: number
   needsMe: number
   highestPriority: Priority | null
-  lastActivityAt: string | null
   nextTask: BoardTask | null
 }
 
@@ -140,8 +139,8 @@ export function buildProjectRows({
     const project = projects.find((item) => item.id === key) ?? null
     const tasks = byProject.get(key) ?? []
     if (!filters.showEmpty && !tasks.length && filter === "all") continue
-    if (filter !== "all" && filter !== key) continue
     const visibleTasks = tasks.filter((task) => matchesQuick(task, filters.quick, data.stalledThresholdDays))
+    if (filters.quick.length && !visibleTasks.length) continue
     const open = tasks.filter((task) => task.status === "open")
     rows.push({
       key,
@@ -152,26 +151,41 @@ export function buildProjectRows({
       total: tasks.length,
       needsMe: new Set(tasks.filter((task) => task.attention.needsMe).map((task) => task.id)).size,
       highestPriority: highestOpenPriority(open),
-      lastActivityAt: tasks.map((task) => task.lastProgressAt).sort().at(-1) ?? null,
       nextTask: pickNextTask(visibleTasks, data.columns, track),
     })
   }
-  if (filters.quick.length && !rows.some((row) => row.visibleTasks.length)) return []
-  return rows.sort((a, b) => {
-    if (a.key === "none") return 1
-    if (b.key === "none") return -1
-    if (a.needsMe !== b.needsMe) return b.needsMe - a.needsMe
-    const pa = a.highestPriority ? priorityRank[a.highestPriority] : 3
-    const pb = b.highestPriority ? priorityRank[b.highestPriority] : 3
-    if (pa !== pb) return pa - pb
-    const ta = a.lastActivityAt ?? ""
-    const tb = b.lastActivityAt ?? ""
-    if (ta !== tb) return tb.localeCompare(ta)
-    const sa = a.project?.sortKey ?? 0
-    const sb = b.project?.sortKey ?? 0
-    if (sa !== sb) return sa - sb
-    return a.key.localeCompare(b.key)
-  })
+  return rows
+}
+
+export const PROJECT_ORDER_KEY = "remy.board.projectOrder.v1"
+
+export function readProjectOrder(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PROJECT_ORDER_KEY) ?? "[]")
+    return Array.isArray(saved)
+      ? [...new Set<string>(saved.filter((id) => typeof id === "string" && id && id !== "none"))]
+      : []
+  } catch {
+    return []
+  }
+}
+
+// Retain archived IDs too, so restoring a project restores its slot.
+export function projectOrder(saved: string[], projects: Project[]) {
+  return [...new Set([...saved, ...projects.map((project) => project.id)])]
+}
+
+// Only refill the slots occupied by visible projects. Hidden and archived IDs stay put.
+export function moveProject(order: string[], visible: string[], from: string, to: string) {
+  const source = visible.indexOf(from)
+  const target = visible.indexOf(to)
+  if (source < 0 || target < 0 || source === target) return order
+  const moved = [...visible]
+  moved.splice(source, 1)
+  moved.splice(target, 0, from)
+  const slots = new Set(visible)
+  let index = 0
+  return order.map((id) => slots.has(id) ? moved[index++] : id)
 }
 
 export function insertHiddenNeighbors({

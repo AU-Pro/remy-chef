@@ -4,7 +4,7 @@ import type { Detail, WorkNode } from "@remy/shared"
 import { api, write } from "@/lib/api"
 
 // Keep failed edits available when a user reopens the properties popup.
-export const versionEdits = new Map<string, { value: string; saved: string; pending?: Promise<void> }>()
+export const versionEdits = new Map<string, { value: string; saved: string; historyScope?: string; pending?: Promise<void> }>()
 export const versionKey = (id: string) => "remy.target-version." + id
 
 function clearStoredVersion(id: string, saved: string) {
@@ -26,7 +26,7 @@ export async function flushVersion(id: string) {
   edit.pending = (async () => {
     while (edit.saved !== edit.value.trim()) {
       const sent = edit.value.trim()
-      await write("/nodes/" + id, "PATCH", { targetVersion: sent || null })
+      await write("/nodes/" + id, "PATCH", { targetVersion: sent || null }, edit.historyScope)
       edit.saved = sent
     }
     clearStoredVersion(id, edit.saved)

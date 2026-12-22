@@ -43,6 +43,18 @@ async function inView(panel: Locator) {
   assert.deepEqual(bounds, { horizontal: true, vertical: true })
 }
 
+async function checkTitleAlignment(dialog: Locator) {
+  await dialog.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)))
+  const delta = await dialog.locator(".editor-title").evaluate((row) => {
+    const icon = row.querySelector("button")!.getBoundingClientRect()
+    const title = row.querySelector("textarea")!
+    const style = getComputedStyle(title)
+    const firstLine = title.getBoundingClientRect().top + title.clientTop + parseFloat(style.paddingTop) + parseFloat(style.lineHeight) / 2
+    return icon.top + icon.height / 2 - firstLine
+  })
+  assert.ok(Math.abs(delta) <= 1, "图标与首行相差 " + delta + "px")
+}
+
 async function beginComposition(page: Page, field: Locator) {
   await field.focus()
   await field.evaluate((el: HTMLInputElement | HTMLTextAreaElement) => el.setSelectionRange(0, 0))
@@ -168,6 +180,7 @@ describe("节点专注编辑与阶段操作", () => {
     await inspector.getByRole("button", { name: "专注编辑" }).click()
     await dialog.getByLabel("Markdown 正文").waitFor()
     await inView(dialog)
+    await checkTitleAlignment(dialog)
     assert.equal(await page.locator('textarea[aria-label="Markdown 正文"]').count(), 1)
     assert.ok((await body.boundingBox())!.width > 850 && (await body.boundingBox())!.height > 600)
     assert.deepEqual(await selection(), [512, 520, "backward", 40])
@@ -219,6 +232,7 @@ describe("节点专注编辑与阶段操作", () => {
     const preview = dialog.getByRole("region", { name: "Markdown 预览" })
     await inView(dialog)
     assert.ok((await title.boundingBox())!.height > 55)
+    await checkTitleAlignment(dialog)
     assert.ok((await body.boundingBox())!.width > 300)
     assert.ok((await preview.boundingBox())!.y > (await body.boundingBox())!.y + 150)
     await body.evaluate((el) => { el.scrollTop = 0 })
@@ -390,6 +404,21 @@ describe("节点专注编辑与阶段操作", () => {
     await body.waitFor()
   })
 
+  for (const action of ["complete", "accept"] as const) {
+    it("待验收时" + (action === "complete" ? "直接完成显示跳过验收" : "验收通过显示完成勾选"), async (t) => {
+      const { page, task, inspector, req, openTask } = await fixture(t)
+      const path = "/streams/" + task.streamId + "/stage"
+      for (let revision = 1; revision <= 6; revision++)
+        await req("POST", path, { expectedStageRevision: revision, action: "advance" })
+      await req("POST", path, { expectedStageRevision: 7, action })
+      await openTask()
+      await inspector.getByRole("button", { name: "执行日志" }).click()
+      const acceptance = page.locator('[data-slot="stepper-item"]').filter({ hasText: "人工验收" })
+      assert.equal(await acceptance.getAttribute("data-state"), action === "complete" ? "skipped" : "completed")
+      assert.equal(await acceptance.locator("svg").count(), action === "complete" ? 0 : 1)
+    })
+  }
+
   it("人工跨列显示跳过的阶段，退回后按新一轮进度显示", async (t) => {
     const { page, task, inspector, req, openTask } = await fixture(t)
     let node = task
@@ -403,7 +432,7 @@ describe("节点专注编辑与阶段操作", () => {
       })
     }
     await openTask()
-    await inspector.getByRole("button", { name: "执行阶段" }).click()
+    await inspector.getByRole("button", { name: "执行日志" }).click()
     const steps = page.getByRole("group", { name: "全部执行阶段" })
     const skipped = steps.locator('[data-state="skipped"]')
     await steps.waitFor()
@@ -426,9 +455,9 @@ describe("节点专注编辑与阶段操作", () => {
       await req("POST", "/streams/" + task.streamId + "/stage", { expectedStageRevision: revision, action: "advance" })
     }
     await openTask()
-    const trigger = inspector.getByRole("button", { name: "执行阶段" })
+    const trigger = inspector.getByRole("button", { name: "执行日志" })
     await trigger.press("Enter")
-    const panel = page.locator(".detail-subpanel[data-open]")
+    const panel = page.getByRole("dialog", { name: "执行日志" })
     await panel.getByRole("button", { name: "退回 Plan" }).click()
     const form = page.getByRole("dialog", { name: "退回 Plan" })
     await form.getByLabel("退回原因").fill("补充采访对象的授权范围")
@@ -440,7 +469,7 @@ describe("节点专注编辑与阶段操作", () => {
     assert.equal(await panel.locator('[data-slot="stepper-item"]').count(), 8)
     assert.equal(await panel.locator('[aria-current="step"] [data-slot="stepper-title"]').innerText(), "开发")
     assert.equal(await panel.getByRole("list", { name: "轮次历史" }).count(), 0)
-    assert.ok((await panel.boundingBox())!.height < 490)
+    assert.ok((await panel.getByRole("tabpanel").boundingBox())!.height <= 680)
     await inView(panel)
     await shot(page, "editor-stages")
     await panel.getByRole("button", { name: /轮次历史/ }).click()
@@ -862,7 +891,7 @@ describe("节点专注编辑与阶段操作", () => {
     const handoff = page.getByRole("dialog", { name: "确认派发到 T3" })
     await handoff.getByText("缺失图片 · 任务").waitFor()
     await handoff.getByText("上游来源").waitFor()
-    await handoff.getByRole("button", { name: /核对卡片详情/ }).click()
+    assert.equal(await handoff.getByRole("button", { name: /核对卡片详情/ }).count(), 0)
     await handoff.getByText("外链").waitFor()
     await handoff.getByText("相对").waitFor()
     const srcs = await handoff.locator(".markdown img").evaluateAll((els) => els.map((el) => el.getAttribute("src")))
@@ -926,8 +955,8 @@ describe("节点专注编辑与阶段操作", () => {
     }
     await req("POST", "/tasks/" + task.id + "/batches", { title: "整理采访照片", required: true }, 201)
     await openTask()
-    await inspector.getByRole("button", { name: "执行阶段" }).click()
-    const panel = page.locator(".detail-subpanel[data-open]")
+    await inspector.getByRole("button", { name: "执行日志" }).click()
+    const panel = page.getByRole("dialog", { name: "执行日志" })
     await panel.getByText(/必需批次待交付/).waitFor()
     assert.ok(await panel.getByRole("button", { name: "推进至人工验收" }).isDisabled())
     await inView(panel)

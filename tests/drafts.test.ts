@@ -99,14 +99,14 @@ describe("MD 草稿与转换", () => {
       wrapInFrame: true, items: [{ title: "一", bodyMd: "第一段" }, { title: "二" }],
     }, 201))
     assert.deepEqual(result.created.map((n) => [n.nodeKind, n.x, n.y, n.bodyMd, n.canvasFrameId]), [
-      ["proposal", 928, 80, "第一段", result.frameId],
-      ["proposal", 928, 176, "", result.frameId],
+      ["proposal", 960, 80, "第一段", result.frameId],
+      ["proposal", 960, 176, "", result.frameId],
     ])
     const canvas = Canvas.parse(await req("GET", "/canvas?space=" + project.id))
     const frame = canvas.frames.find((f) => f.id === result.frameId)!
     assert.ok(frame.x > existing.x + existing.width)
     assert.equal(frame.title, "MD · 拆分草稿")
-    assert.deepEqual([frame.x, frame.y, frame.width, frame.height], [904, 24, 304, 248])
+    assert.deepEqual([frame.x, frame.y, frame.width, frame.height], [936, 24, 336, 248])
     assert.equal(canvas.nodes.filter((n) => n.canvasFrameId === frame.id).length, 2)
   })
 
@@ -124,7 +124,7 @@ describe("MD 草稿与转换", () => {
     ])
     const canvas = Canvas.parse(await req("GET", "/canvas?space=none"))
     const frame = canvas.frames.find((f) => f.id === result.frameId)!
-    assert.deepEqual([frame.x, frame.y, frame.width, frame.height], [56, 24, 600, 248])
+    assert.deepEqual([frame.x, frame.y, frame.width, frame.height], [56, 24, 664, 248])
     assert.equal(canvas.nodes.filter((n) => n.canvasFrameId === frame.id).length, 3)
     assert.deepEqual(
       new Set(canvas.edges.map((edge) => [edge.relation, edge.sourceNodeId, edge.targetNodeId].join("/"))),
@@ -149,7 +149,7 @@ describe("MD 草稿与转换", () => {
     assert.deepEqual(snapshot(db), before)
     const batch = ConvertResult.parse(await req("POST", path, convert, 201))
     assert.equal(batch.frameId, null)
-    assert.deepEqual(batch.created.map((n) => [n.x, n.y, n.canvasFrameId]), [[376, 100, null], [376, 196, null]])
+    assert.deepEqual(batch.created.map((n) => [n.x, n.y, n.canvasFrameId]), [[408, 100, null], [408, 196, null]])
     const single = ConvertResult.parse(await req("POST", path, {
       ...convert, expectedRevision: 2, mode: "single", items: [{ title: "丙" }],
     }, 201))
@@ -188,7 +188,7 @@ describe("MD 草稿与转换", () => {
     assert.ok(archived.draft.archivedAt)
     const conversions = [kept, marked, archived]
     assert.deepEqual(conversions.map((result) => result.frameId), [null, null, null])
-    assert.deepEqual(conversions.map((result) => result.created[0].x), [80, 408, 736])
+    assert.deepEqual(conversions.map((result) => result.created[0].x), [80, 440, 800])
     assert.deepEqual(archived.draft.links.map((link) => link.id), conversions.map((result) => result.created[0].id))
     assert.deepEqual(await req("GET", "/drafts"), [])
     assert.deepEqual(await req("GET", "/drafts?status=archived"), [archived.draft])

@@ -66,7 +66,12 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   assert.ok(Math.abs(headerBox.x - rowBox.x) < 2)
   assert.ok(Math.abs(headerBox.width - rowBox.width) < 2)
 
+  assert.equal(headerBox.width, 312)
+  assert.equal(await page.getByRole("group", { name: "看板缩放" }).count(), 0)
+  await page.getByRole("button", { name: "尺寸", exact: true }).click()
+  assert.equal(await page.getByRole("group", { name: "快捷筛选" }).count(), 0)
   await page.getByRole("button", { name: "紧凑", exact: true }).click()
+  assert.equal((await rowCols.first().boundingBox())!.width, 264)
   await page.waitForFunction(() => document.querySelector("[data-board-scroll]")?.getAttribute("data-board-density") === "compact")
   const visible = await board.locator(".task-card").evaluateAll((cards) => {
     const area = document.querySelector("[data-board-scroll]")!.getBoundingClientRect()
@@ -82,13 +87,29 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
 
   const firstTask = firstRow.locator(".task-card").first()
   await firstTask.getByRole("button", { name: /^任务操作 ·/ }).click()
-  await page.getByRole("group", { name: /^任务操作 ·/ }).getByRole("button", { name: "编辑" }).click()
+  const compactActions = page.getByRole("group", { name: /^任务操作 ·/ })
+  const compactLog = compactActions.getByRole("button", { name: /^执行日志 ·/ })
+  await compactLog.click()
+  const journal = page.getByRole("dialog", { name: "执行日志" })
+  await journal.getByRole("group", { name: "全部执行阶段" }).waitFor()
+  await page.keyboard.press("Escape")
+  await journal.waitFor({ state: "detached" })
+  await compactLog.and(page.locator(":focus")).waitFor()
+  await compactActions.getByRole("button", { name: /^卡片属性 ·/ }).click()
+  await page.getByRole("group", { name: "拖动调整重要度和紧急度" }).waitFor()
+  await page.keyboard.press("Escape")
+  await page.getByRole("dialog", { name: "卡片属性" }).waitFor({ state: "detached" })
+  await compactActions.getByRole("button", { name: "编辑" }).click()
   await page.locator('[data-slot="popover-content"]').waitFor({ state: "detached" })
   await page.getByRole("complementary", { name: "Task 详情" }).getByLabel("关闭详情").click()
   await page.getByRole("complementary", { name: "Task 详情" }).waitFor({ state: "hidden" })
   await page.getByRole("button", { name: "标准", exact: true }).click()
   const longButton = board.getByRole("button", { name: longTitle, exact: true })
-  assert.ok(await longButton.evaluate((el) => el.scrollWidth > el.clientWidth && el.title.startsWith(el.textContent!)))
+  assert.ok(await longButton.evaluate((el) => {
+    const label = el.querySelector("span")!
+    return label.scrollHeight > label.clientHeight && getComputedStyle(label).webkitLineClamp === "2" &&
+      el.title.startsWith(el.textContent!)
+  }))
   for (const [width, height, colorScheme] of [
     [1440, 900, "light"], [1280, 720, "dark"], [390, 844, "light"],
   ] as const) {
@@ -105,8 +126,8 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
 
   await t.test("滚轮和捏合方向一致，切档保持首个完整可见任务的双向偏移", async () => {
     await page.setViewportSize({ width: 820, height: 680 })
-    await board.evaluate((el) => { el.scrollLeft = 120; el.scrollTop = 218 })
-    const anchor = await board.evaluate((el) => {
+    await board.evaluate((el) => { el.scrollLeft = 156; el.scrollTop = 218 })
+    const firstVisible = () => board.evaluate((el) => {
       const area = el.getBoundingClientRect()
       const header = el.querySelector("[data-board-header]")!.getBoundingClientRect()
       for (const card of el.querySelectorAll<HTMLElement>("[data-slot=kanban-item]")) {
@@ -117,16 +138,18 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
         }
       }
     })
+    const anchor = await firstVisible()
     assert.ok(anchor?.id)
-    const check = async (density: string) => {
+    const check = async (density: string, target = anchor) => {
+      assert.ok(target?.id)
       await page.locator(`[data-board-scroll][data-board-density="${density}"]`).waitFor()
-      const offset = await board.locator(`[data-slot=kanban-item][data-value="${anchor.id}"]`).evaluate((item) => {
+      const offset = await board.locator(`[data-slot=kanban-item][data-value="${target.id}"]`).evaluate((item) => {
         const rect = item.getBoundingClientRect()
         const area = item.closest("[data-board-scroll]")!.getBoundingClientRect()
         return { x: rect.left - area.left, y: rect.top - area.top }
       })
-      assert.ok(Math.abs(offset.x - anchor.x) <= 1 && Math.abs(offset.y - anchor.y) <= 1,
-        JSON.stringify({ density, offset, anchor }))
+      assert.ok(Math.abs(offset.x - target.x) <= 1 && Math.abs(offset.y - target.y) <= 1,
+        JSON.stringify({ density, offset, target }))
     }
     for (const [modifier, deltaY, density] of [
       ["ctrlKey", -70, "expanded"], ["metaKey", 70, "standard"],
@@ -151,8 +174,16 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     }
     await page.keyboard.press("Alt+Digit3")
     await check("expanded")
+    assert.equal((await headerCols.first().boundingBox())!.width, 352)
     await page.getByRole("button", { name: "标准", exact: true }).click()
     await check("standard")
+    await board.evaluate((el) => { el.scrollTop += 160 })
+    const next = await firstVisible()
+    assert.ok(next?.id && next.id !== anchor.id)
+    await page.getByRole("button", { name: "紧凑", exact: true }).click()
+    await check("compact", next)
+    await page.getByRole("button", { name: "标准", exact: true }).click()
+    await check("standard", next)
   })
 
   await page.setViewportSize({ width: 1280, height: 720 })
@@ -166,14 +197,14 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     assert.ok(await button.isDisabled())
     assert.equal(await reset.innerText(), limit + "%")
     assert.equal((await minus.boundingBox())!.width, controls!.width)
-    assert.ok(Math.abs((await headerCols.first().boundingBox())!.width - 280 * limit / 100) < 1)
-    assert.ok(Math.abs((await rowCols.first().boundingBox())!.width - 280 * limit / 100) < 1)
+    assert.ok(Math.abs((await headerCols.first().boundingBox())!.width - 312 * limit / 100) < 1)
+    assert.ok(Math.abs((await rowCols.first().boundingBox())!.width - 312 * limit / 100) < 1)
     await board.evaluate((el) => { el.scrollLeft = el.scrollWidth })
     const area = (await board.boundingBox())!
     const end = (await headerCols.last().boundingBox())!
     assert.ok(end.x + end.width <= area.x + area.width + 1)
     await reset.click()
-    assert.equal((await headerCols.first().boundingBox())!.width, 280)
+    assert.equal((await headerCols.first().boundingBox())!.width, 312)
   }
   await board.evaluate((el) => { el.scrollLeft = 0; el.scrollTop = 0 })
   const handle = board.locator("[data-board-header] [data-slot=kanban-column-handle]").first()
@@ -196,7 +227,7 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   const source = rows.nth(0).locator("[data-column-id]").first().locator("[data-slot=kanban-item]").last()
   const other = rows.nth(1).locator("[data-column-id]").first()
   await other.evaluate((el) => el.scrollIntoView({ block: "center" }))
-  const grip = source.locator("[data-slot=kanban-item-handle]")
+  const grip = source.locator("button.task-title")
   await grip.evaluate((el) => el.scrollIntoView({ block: "center" }))
   const from = (await grip.boundingBox())!
   const to = (await other.boundingBox())!
@@ -236,16 +267,17 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
           const box = button.getBoundingClientRect()
           return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
         }))
-        assert.deepEqual(hits, [true, true, true, true, true], String(width))
+        assert.deepEqual(hits, [true, true], String(width))
         assert.ok(await body.evaluate((el) => el === document.activeElement))
       }
       assert.equal(await body.inputValue(), "保留编辑内容")
       assert.equal(await search.inputValue(), "开场")
-      const stages = toolbar.getByRole("button", { name: "执行阶段" })
-      await stages.click()
-      await page.getByRole("button", { name: "关闭执行阶段" }).click()
-      await stages.press("ArrowRight")
-      assert.ok(await toolbar.getByRole("button", { name: "T3 批次" }).evaluate((el) => el === document.activeElement))
+      const log = toolbar.getByRole("button", { name: "执行日志" })
+      await log.click()
+      await page.getByRole("button", { name: "关闭执行日志" }).click()
+      await log.and(page.locator(":focus")).waitFor()
+      await log.press("ArrowRight")
+      assert.ok(await toolbar.getByRole("button", { name: "属性" }).evaluate((el) => el === document.activeElement))
     })
   }
   await t.test("自定义项目泳道在 100% 和 120% 缩放下滚到中段后切档，阅读卡片相对泳道顶部的偏移保持在 2px 内", async () => {
@@ -254,6 +286,7 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     for (let i = 0; i < 32; i++) await make("task", "阅读任务 " + (i + 1), project.id)
     await page.setViewportSize({ width: 1280, height: 720 })
     await page.goto("/board?project=" + project.id)
+    await page.getByRole("button", { name: "尺寸", exact: true }).click()
     const lane = board.locator(".lane").filter({ hasText: "阅读任务 1" })
     const anchor = lane.locator("[data-slot=kanban-item]").nth(15)
     await anchor.waitFor()

@@ -53,15 +53,16 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     urgency = 0,
     targetVersion = null,
     cardColor = null,
+    icon = null,
+    iconColor = null,
   } = input
   if (projectId) project(c.db, projectId)
   const id = c.newId("node"),
     task = nodeKind === "task"
-  if (!task && cardColor !== null) invalid("仅 Task 可以设置卡片颜色")
   const placement = task ? initialPlacement(c.db, projectId) : null
   run(
     c.db,
-    `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,card_color,board_column_id,board_position,global_board_column_id,global_board_position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,mark_color,icon,icon_color,board_column_id,board_position,global_board_column_id,global_board_position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id,
     projectId,
     nodeKind,
@@ -73,6 +74,8 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     urgency,
     targetVersion,
     cardColor,
+    icon,
+    iconColor,
     placement?.board_column_id ?? null,
     placement?.board_position ?? null,
     placement?.global_board_column_id ?? null,
@@ -127,7 +130,7 @@ export function convertNode(c: Context, id: string, input: S.NodeConvert) {
     global_board_column_id: null, global_board_position: null,
   }
   patch(db, "nodes", id, {
-    node_kind: toKind, ...placement, card_color: null, last_progress_at: clock, updated_at: clock,
+    node_kind: toKind, ...placement, last_progress_at: clock, updated_at: clock,
   })
   if (fromKind === "task") {
     patch(db, "task_work_streams", current.streamId!, { cancelled_at: clock, updated_at: clock })
@@ -149,7 +152,6 @@ export function updateNode(
   const current = node(c.db, id),
     editing = v.title !== undefined || v.bodyMd !== undefined
   if (v.expectedBodyRevision !== undefined && current.bodyRevision !== v.expectedBodyRevision) stale(current)
-  if (current.nodeKind !== "task" && v.cardColor != null) invalid("仅 Task 可以设置卡片颜色")
   patch(c.db, "nodes", id, {
     title: v.title,
     body_md: v.bodyMd,
@@ -158,10 +160,12 @@ export function updateNode(
     importance: v.importance,
     urgency: v.urgency,
     target_version: v.targetVersion,
-    card_color: v.cardColor,
+    mark_color: v.cardColor,
+    icon: v.icon,
+    icon_color: v.iconColor,
     updated_at: now(),
   })
-  if (v.cardColor === undefined || editing || v.importance !== undefined || v.urgency !== undefined || v.targetVersion !== undefined)
+  if (editing || v.importance !== undefined || v.urgency !== undefined || v.targetVersion !== undefined)
     event(c, "node.edited", id)
   return node(c.db, id)
 }
@@ -351,7 +355,7 @@ function nodeDetail(db: DB, n: S.WorkNode): S.Detail {
 export function complete(c: Context, id: string) {
   const d = detail(c.db, id)
   if (c.actor.actorKind !== "human" || !d.canComplete)
-    conflict("至少一条活动子 Task 且全部通过人工验收后，才能完结需求")
+    conflict("至少一条活动子 Task 且全部完成后，才能完结需求")
   const clock = now()
   for (const n of [d.node, ...d.sources]) {
     run(

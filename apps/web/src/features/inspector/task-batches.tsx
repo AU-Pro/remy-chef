@@ -39,7 +39,9 @@ function StreamRow({ task, stream, project, link, latest }: StreamProps & {
 }) {
   const batch = stream.kind === "batch"
   const title = batch ? stream.title : "主线"
-  const summary = latest?.action === "entered" ? link?.lastSummary : latest?.summary ?? link?.lastSummary
+  const summary = latest?.action === "entered" && latest.toStage !== "completed"
+    ? link?.lastSummary
+    : latest?.summary ?? link?.lastSummary
   const ready = !!stream.handoffReadyAt
   const editable = task.status === "open" && !ready && !stream.cancelledAt
   const gap = link?.syncState === "stage_pending"
@@ -77,7 +79,9 @@ function StreamRow({ task, stream, project, link, latest }: StreamProps & {
       {summary && <p className="whitespace-pre-wrap">{summary}</p>}
       {link && (
         <>
-          {gap && <p>本轮运行已结束，尚无阶段回报。请 T3 补报或核实后手动推进。</p>}
+          {gap && <p>{task.status === "completed"
+            ? "任务已完成。本轮未收到阶段回报，可打开会话核对。"
+            : "本轮运行已结束，尚无阶段回报。请 T3 补报或核实后手动推进。"}</p>}
           {link.lastError && <p role="status">{link.lastError}</p>}
           {link.dispatchCode && <span className="text-xs text-muted-foreground">派发编号 · {link.dispatchCode}</span>}
           {link.branch && (

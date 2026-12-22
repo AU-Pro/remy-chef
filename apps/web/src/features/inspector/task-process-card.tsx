@@ -22,13 +22,13 @@ import {
 import { relativeTime, usePrompt } from "@/components/common"
 import { StageStepper } from "./stage-stepper"
 import { pendingRequired } from "./execution"
-import type { InspectorActions } from "./inspector-parts"
 
 export const eventLabels: Record<string, string> = {
   "stage.entered": "开始执行",
   "stage.batch_ready": "批次已交付",
   "stage.passed": "阶段推进",
   "stage.returned": "退回规划",
+  "stage.complete": "直接完成",
   "stage.accept": "人工验收通过",
   "t3.dispatch": "Remy → T3 · 派发任务",
   "t3.retry": "Remy → T3 · 重试派发",
@@ -167,8 +167,14 @@ export function TaskStages({ d, execution }: { d: Process; execution: TaskExecut
   const pending = execution.streams.filter(pendingRequired)
   const frozen = d.node.status === "snoozed"
   const change = useMutation({
-    mutationFn: async (action: "advance" | "return" | "accept") => {
+    mutationFn: async (action: "advance" | "return" | "accept" | "complete") => {
       let reason: string | undefined
+      if (action === "complete" && !(await ask({
+        title: "直接完成此 Task？",
+        description: "只记录本次完成，不补记中间阶段或人工验收。需求由你另行完结。",
+        confirm: true,
+        submit: "直接完成",
+      }))) return
       if (action === "return") {
         const form = await ask({
           title: "退回 Plan",
@@ -258,6 +264,12 @@ export function TaskStages({ d, execution }: { d: Process; execution: TaskExecut
               <ArrowRight data-icon="inline-end" />
             </Button>
           )}
+          {next && (
+            <Button type="button" size="sm" variant="outline"
+              disabled={disabled || pending.length > 0} onClick={() => change.mutate("complete")}>
+              <Check />直接完成
+            </Button>
+          )}
         </FramePanel>
       </Frame>
       <StageStepper d={d} />
@@ -301,17 +313,17 @@ export function TaskStages({ d, execution }: { d: Process; execution: TaskExecut
   )
 }
 
-export function TaskHistory({ d, p, execution }: {
+export function TaskHistory({ d, open, execution }: {
   d: Process
-  p: InspectorActions
+  open: (node: WorkNode) => void
   execution: TaskExecution
 }) {
   return (
     <>
       {d.parent && (
-        <ParentProgress parent={d.parent} canComplete={d.parentCanComplete} open={p.open} />
+        <ParentProgress parent={d.parent} canComplete={d.parentCanComplete} open={open} />
       )}
-      <SourceList sources={d.sources} label="追溯" open={p.open} />
+      <SourceList sources={d.sources} label="追溯" open={open} />
       <Timeline value={d.events.length}>
         {d.events.map((e, i) => {
           const payload = JSON.parse(e.payloadJson)

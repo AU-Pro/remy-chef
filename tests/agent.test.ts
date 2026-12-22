@@ -88,7 +88,8 @@ it("Agent 看板操作记入日志，不能借移动卡片越过阶段回报和�
   }
   for (const toColumnId of ["global_plan", "global_done"])
     assert.throws(() => invoke("remy_move_task", { ...move, toColumnId }))
-  assert.throws(() => invoke("remy_move_task", { ...move, action: "accept" }))
+  for (const action of ["accept", "complete"])
+    assert.throws(() => invoke("remy_move_task", { ...move, toColumnId: "global_done", action }))
   invoke("remy_move_task", move)
   const after = await req("GET", "/nodes/" + task.id)
   assert.equal(after.node.stage, "clarify")

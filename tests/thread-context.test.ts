@@ -201,8 +201,10 @@ it("只在点击后读取对话，可展开、刷新、查看更多和重试，�
   respond({ ...output, messages })
   await page.goto("/board")
   await page.getByRole("button", { name: task.title, exact: true }).click()
-  await page.getByRole("toolbar", { name: "详情操作" }).getByRole("button", { name: "T3 批次" }).hover()
-  const panel = page.locator(".detail-subpanel[data-open]")
+  const log = page.getByRole("toolbar", { name: "详情操作" }).getByRole("button", { name: "执行日志" })
+  await log.click()
+  const panel = page.getByRole("dialog", { name: "执行日志" })
+  await panel.getByRole("tab", { name: "T3 批次" }).click()
   const show = (name: string) => panel.getByRole("region", { name }).getByRole("button", { name: "查看对话" })
   const main = show("主线")
   await main.waitFor()
@@ -279,6 +281,13 @@ it("只在点击后读取对话，可展开、刷新、查看更多和重试，�
   assert.equal(requests.at(-1), path(task.id, batch.id) + "?limit=20")
   assert.ok(await batchDialog.evaluate((el) => el.scrollWidth <= el.clientWidth &&
     el.getBoundingClientRect().right <= innerWidth && el.getBoundingClientRect().left >= 0))
+  await page.keyboard.press("Escape")
+  await show(batch.title).and(page.locator(":focus")).waitFor()
+  await page.keyboard.press("Escape")
+  await panel.waitFor({ state: "detached" })
+  await log.and(page.locator(":focus")).waitFor()
+  await page.keyboard.press("Escape")
+  await page.locator("aside.inspector").waitFor({ state: "hidden" })
 })
 
 it("核对绑定后同时替换用户和助手原文中的图片文件路径，保留项目目录和普通路径", async (t) => {

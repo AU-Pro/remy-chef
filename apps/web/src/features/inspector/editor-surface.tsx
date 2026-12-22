@@ -101,6 +101,7 @@ type EditorProps = {
   save: () => void
   status: ReactNode
   conflict: ReactNode
+  titleIcon: ReactNode
   sync: ReactNode
 }
 
@@ -143,7 +144,7 @@ function restore(el: HTMLInputElement | HTMLTextAreaElement, position?: Position
 
 const Preview = memo(MarkdownPreview)
 
-export function EditorSurface({ nodeId, projectId, kind, value, edit, composing, save, status, conflict, sync }: EditorProps) {
+export function EditorSurface({ nodeId, titleIcon, projectId, kind, value, edit, composing, save, status, conflict, sync }: EditorProps) {
   const target = useOptionalWorkbench()?.inspect
   const [reading] = useState<Reading>(() => (target && focused.get(target)) ?? { mode: "write" })
   const [mode, setMode] = useState(reading.mode)
@@ -306,21 +307,29 @@ export function EditorSurface({ nodeId, projectId, kind, value, edit, composing,
               <X />
             </DialogClose>
           </div>
-          <Textarea
-            {...titleProps}
-            rows={1}
-            className="editor-title min-h-0 max-h-[18dvh] shrink-0 resize-none border-transparent text-xl leading-snug font-semibold tracking-tight md:text-2xl dark:bg-transparent"
-            onKeyDown={(e) => {
-              if (e.key !== "Enter" || e.nativeEvent.isComposing || composing) return
-              if (e.shiftKey && (e.metaKey || e.ctrlKey)) return
-              e.preventDefault()
-              if (!e.shiftKey) (body.current ?? preview.current)?.focus()
-            }}
-          />
+          <div className="editor-title flex min-w-0 shrink-0 items-start gap-2">
+            <span className="flex h-[calc(1lh+1rem+2px)] items-center text-xl leading-snug md:text-2xl">
+              {titleIcon}
+            </span>
+            <Textarea
+              {...titleProps}
+              rows={1}
+              className="min-h-0 max-h-[18dvh] flex-1 resize-none border-transparent text-xl leading-snug font-semibold tracking-tight md:text-2xl dark:bg-transparent"
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.nativeEvent.isComposing || composing) return
+                if (e.shiftKey && (e.metaKey || e.ctrlKey)) return
+                e.preventDefault()
+                if (!e.shiftKey) (body.current ?? preview.current)?.focus()
+              }}
+            />
+          </div>
         </>
       ) : (
         <>
-          <Input {...titleProps} className="font-semibold text-foreground" />
+          <div className="flex min-w-0 items-center gap-2">
+            {titleIcon}
+            <Input {...titleProps} className="font-semibold text-foreground" />
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Button type="button" size="sm" variant="outline" onClick={toggleFocus}

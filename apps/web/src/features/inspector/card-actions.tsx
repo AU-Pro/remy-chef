@@ -1,22 +1,12 @@
-import { useRef, useState, type ReactElement } from "react"
-import { Archive, Palette, Snowflake, Sun } from "lucide-react"
+import type { ReactElement } from "react"
 import type { WorkNode } from "@remy/shared"
 import { useWorkbench } from "@/app/workbench-state"
-import { act } from "@/lib/api"
-import { LocateIcon, MoreIcon } from "@/components/scenes/rubber-hose-icons"
+import { LocateIcon } from "@/components/scenes/rubber-hose-icons"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Popover, PopoverContent, PopoverTitle } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { CardColorPicker } from "@/features/board/card-color-picker"
-import { freezeControl, useArchiveNode } from "./node-actions"
+import { CardPropertiesButton, TaskPropertyActions } from "./card-properties"
 import { TaskLaunch } from "./task-launch"
+import { TaskLogButton } from "./task-log"
 
 function ActionTooltip({ label, children }: { label: string; children: ReactElement }) {
   return (
@@ -24,56 +14,6 @@ function ActionTooltip({ label, children }: { label: string; children: ReactElem
       <TooltipTrigger render={children} />
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
-  )
-}
-
-function TaskMenu({ node, disabled }: { node: WorkNode; disabled?: boolean }) {
-  const trigger = useRef<HTMLButtonElement>(null)
-  const [picking, setPicking] = useState(false)
-  const archive = useArchiveNode()
-  const freeze = freezeControl(node)
-  return (
-    <>
-      <DropdownMenu>
-        <ActionTooltip label="更多操作">
-          <DropdownMenuTrigger
-            render={
-              <Button
-                ref={trigger}
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                className="ml-auto"
-                aria-label={"更多任务操作 · " + node.title}
-                disabled={disabled}
-              />
-            }
-          >
-            <MoreIcon />
-          </DropdownMenuTrigger>
-        </ActionTooltip>
-        {/* Portals sit outside the card's .nokey ancestor in the DOM. */}
-        <DropdownMenuContent align="end" finalFocus={!picking} className="nokey">
-          <DropdownMenuItem onClick={() => setPicking(true)}>
-            <Palette aria-hidden />改色
-          </DropdownMenuItem>
-          <DropdownMenuItem disabled={freeze.disabled} onClick={freeze.onClick}>
-            {node.status === "snoozed" ? <Sun aria-hidden /> : <Snowflake aria-hidden />}
-            {freeze.label}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onClick={() => void act(() => archive(node.id))}>
-            <Archive aria-hidden />归档
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Popover open={picking} onOpenChange={setPicking}>
-        <PopoverContent anchor={trigger} finalFocus={trigger} align="end" className="nokey w-fit">
-          <PopoverTitle className="sr-only">设置卡片背景色 · {node.title}</PopoverTitle>
-          <CardColorPicker n={node} />
-        </PopoverContent>
-      </Popover>
-    </>
   )
 }
 
@@ -132,11 +72,12 @@ export function CardActions({ node, edit, kitchen, disabled }: {
         </Button>
       </ActionTooltip>
       {task && (
-        <>
-          <TaskLaunch taskId={node.id} title={node.title} cardSize="icon" disabled={disabled} />
-          <TaskMenu node={node} disabled={disabled} />
-        </>
+        <TaskLaunch taskId={node.id} title={node.title} cardSize="icon" disabled={disabled} />
       )}
+      <CardPropertiesButton node={node} disabled={disabled}>
+        {task && <TaskPropertyActions node={node} />}
+      </CardPropertiesButton>
+      {task && <TaskLogButton node={node} card disabled={disabled} />}
     </div>
   )
 }

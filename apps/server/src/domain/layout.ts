@@ -50,7 +50,8 @@ export function saveProject(
     name: v.name,
     kind: v.kind,
     icon: v.icon,
-    color: v.color,
+    icon_color: v.iconColor,
+    identity_color: v.color,
     default_t3_engine_json: v.defaultT3Engine
       ? JSON.stringify(normalizeT3Engine(v.defaultT3Engine))
       : v.defaultT3Engine,

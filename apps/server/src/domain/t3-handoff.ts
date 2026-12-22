@@ -158,6 +158,7 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
     kind: p.kind,
     id: p.id,
     icon: p.icon,
+    iconColor: p.iconColor,
     color: p.color,
     defaultT3Engine: p.defaultT3Engine,
     description: p.description ?? null,

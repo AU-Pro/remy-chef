@@ -168,12 +168,10 @@ function Board() {
         <div className="gd-filter flex items-center justify-between gap-2">
           <div className="flex items-center gap-2"><KitchenBoardIcon /><FrameTitle>后厨看板</FrameTitle></div>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            按需求聚焦
-            <Select>
-              <SelectTrigger size="sm" className="text-foreground">
-                <Change at={850} before="全览">周五复盘</Change>
-              </SelectTrigger>
-            </Select>
+            侧栏 · 按需求聚焦
+            <Button type="button" size="sm" variant="secondary">
+              <Change at={850} before="全览">周五复盘</Change>
+            </Button>
           </div>
         </div>
       </FrameHeader>
@@ -182,18 +180,14 @@ function Board() {
           <Sticker stage="clarify" size={48} />
           <div className="flex min-w-0 flex-1 flex-col gap-2">
             <div className="flex items-center justify-between gap-2 font-semibold">
+              {title}
               {index === 0 ? (
-                <Point at={2900}>
-                  <Change at={1700} before={title}>
-                    <span className="text-(--board-tone-primary-title) underline underline-offset-4">{title}</span>
-                  </Change>
-                </Point>
-              ) : title}
-              {index === 0 ? (
-                <Change at={3100} before={<GripVertical className="ml-auto size-4 text-muted-foreground" />}>
-                  <span className="flex items-center gap-1 text-xs font-medium">
-                    <ListChecks className="size-4" /><span className="gd-wide">执行阶段</span>
-                  </span>
+                <Change at={1700} before={<GripVertical className="ml-auto size-4 text-muted-foreground" />}>
+                  <Point at={2900}>
+                    <span className="flex items-center gap-1 text-xs font-medium">
+                      <img src="/scenes/stage/plan.png" width={18} height={18} alt="" aria-hidden /><span className="gd-wide">执行日志</span>
+                    </span>
+                  </Point>
                 </Change>
               ) : <GripVertical className="size-4 text-muted-foreground" />}
             </div>

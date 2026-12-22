@@ -581,6 +581,8 @@ describe("图层选择与框内联编辑", () => {
           left, right, lod: row.dataset.lod,
           meta: getComputedStyle(row.querySelector(".signal-meta")!).visibility,
           project: row.innerText.includes("⚡"),
+          pillWidth: row.querySelector<HTMLElement>("[data-urgency]")!.offsetWidth,
+          priority: getComputedStyle(row.querySelector(".signal-priority")!).visibility,
           badges: row.querySelectorAll("[data-slot=badge]").length,
           actions: row.querySelector<HTMLElement>(".signal-actions")!.inert,
           title: row.querySelector<HTMLElement>(".task-title")!.innerText,
@@ -590,15 +592,17 @@ describe("图层选择与框内联编辑", () => {
       assert.equal(tiles.length, 5)
       for (const tile of tiles) {
         const lod = zoom < 0.6
-        assert.ok(tile.height <= CARD_HEIGHT + 0.5 && tile.natural <= CARD_HEIGHT, JSON.stringify(tile))
+        assert.ok(tile.height > CARD_HEIGHT && tile.height <= 82 && tile.natural <= 82, JSON.stringify(tile))
         assert.ok(Math.abs(tile.width - CARD_WIDTH) < 1)
         assert.equal(tile.lod, lod ? "true" : undefined)
         assert.equal(tile.meta, lod ? "hidden" : "visible")
-        assert.equal(tile.project, !lod)
-        assert.equal(tile.badges, lod ? 0 : 1)
+        assert.equal(tile.project, false)
+        assert.equal(tile.pillWidth, 12)
+        assert.equal(tile.priority, lod ? "hidden" : "visible")
+        assert.equal(tile.badges, 1)
         assert.equal(tile.actions, lod)
         assert.equal(tile.title, titles[tile.kind as keyof typeof titles])
-        assert.ok(tile.kindIcon)
+        assert.ok(!tile.kindIcon)
       }
       return tiles
     }

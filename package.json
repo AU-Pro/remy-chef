@@ -1,7 +1,8 @@
 {
   "name": "remy-chef",
   "private": true,
-  "version": "0.8.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "version": "0.9.0",
   "packageManager": "pnpm@11.9.0",
   "engines": {
     "node": "22.22.0"

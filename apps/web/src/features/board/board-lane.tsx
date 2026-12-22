@@ -56,7 +56,7 @@ export function BoardLane({
   children: ReactNode
 }) {
   const c = column
-  const width = mini ? "w-56" : "board-col"
+  const width = mini ? "w-[256px]" : "board-col"
   const lane = cn(
     "lane flex min-h-0 flex-col overflow-y-auto overscroll-y-contain pt-1 pb-1.5 *:shrink-0",
     mini || density === "compact" ? "gap-1" : "gap-2",

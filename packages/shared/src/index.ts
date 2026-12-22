@@ -65,7 +65,7 @@ export const id = z.string().trim().min(1)
 const title = z.string().trim().min(1)
 const optionalText = z.string().nullable().optional()
 const point = { x: z.number(), y: z.number() }
-export const CARD_WIDTH = 256
+export const CARD_WIDTH = 288
 export const CARD_HEIGHT = 72
 export const CARD_ROW_HEIGHT = CARD_HEIGHT + 24
 
@@ -118,21 +118,36 @@ const priority = z.number().int().min(0).max(3)
 const obj = z.strictObject
 export const CanvasSpace = id
 export type CanvasSpace = z.infer<typeof CanvasSpace>
-export const ProjectColor = z.enum([
+export const ProjectPreset = z.enum([
   "slate", "blue", "cyan", "teal", "emerald",
   "amber", "orange", "rose", "violet", "pink",
 ])
+export type ProjectPreset = z.infer<typeof ProjectPreset>
+export const HexColor = z.string().regex(/^#[\da-f]{6}$/i, "请选择六位 HEX 颜色")
+export const ProjectColor = z.union([ProjectPreset, HexColor])
 export type ProjectColor = z.infer<typeof ProjectColor>
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
-export const ProjectIcon = z.string().min(1).max(32).refine(
-  (value) => !/[\s\p{Cc}\p{Cs}]/u.test(value)
-    && /[^\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(value)
-    && [...graphemes.segment(value)].length === 1,
-  "请输入一个可见的项目图标",
-)
+export const CardColor = z.union([ColorToken, HexColor])
+export const IconName = z.enum([
+  "star", "heart", "flag", "bookmark", "target", "zap", "flame", "rocket",
+  "lightbulb", "palette", "pen", "book", "message", "calendar", "clock", "list",
+  "code", "bug", "terminal", "database", "box", "folder", "briefcase", "check",
+  "bell", "pin", "tag", "link", "file", "clipboard", "notebook", "search",
+  "brain", "puzzle", "layers", "chart", "compass", "map", "globe", "users",
+  "camera", "image", "music", "video", "mic", "coffee", "leaf", "sun",
+])
+export type IconName = z.infer<typeof IconName>
+const singleEmoji = new RegExp("^\\p{RGI_Emoji}$", "v")
+export const ProjectIcon = z.union([
+  IconName,
+  z.string().regex(singleEmoji, "请选择图标或输入一个 Emoji"),
+])
 export type ProjectIcon = z.infer<typeof ProjectIcon>
-const projectIdentity = {
+const iconFields = {
   icon: ProjectIcon.nullable(),
+  iconColor: ProjectColor.nullable(),
+}
+const projectIdentity = {
+  ...iconFields,
   color: ProjectColor.nullable(),
   defaultT3Engine: T3Engine.nullable(),
 }
@@ -211,14 +226,16 @@ export const nodeCreate = obj({
   y: z.number().default(100),
   importance: priority.default(0),
   urgency: priority.default(0),
-  cardColor: ColorToken.nullable().optional(),
+  cardColor: CardColor.nullable().optional(),
+  ...obj(iconFields).partial().shape,
   targetVersion: optionalText,
 })
 export const nodePatch = obj({
   ...content.shape,
   importance: priority,
   urgency: priority,
-  cardColor: ColorToken.nullable().optional(),
+  cardColor: CardColor.nullable().optional(),
+  ...obj(iconFields).partial().shape,
   targetVersion: optionalText,
   expectedBodyRevision: Revision,
 })
@@ -254,7 +271,7 @@ export const visualEdge = obj({
   targetSide: EdgeSide.default("left"),
 })
 export const StageCommand = obj({
-  action: z.enum(["advance", "return", "accept"]),
+  action: z.enum(["advance", "return", "accept", "complete"]),
   expectedStageRevision: Revision,
   toStage: Stage.optional(),
   reason: z.string().optional(),
@@ -339,6 +356,8 @@ export const Project = obj({
   ...common,
   ...projectFields,
   ...projectIdentity,
+  // v7 allowed any single visible grapheme. Preserve it on read.
+  icon: z.string().nullable(),
   boardMode: boardMode.shape.mode,
   sortKey: z.number(),
   archivedAt: z.string().nullable(),
@@ -369,7 +388,8 @@ export type Frame = z.infer<typeof Frame>
 export const WorkNode = obj({
   ...common,
   ...nodeCreate.shape,
-  cardColor: ColorToken.nullable(),
+  cardColor: CardColor.nullable(),
+  ...iconFields,
   bodyMd: z.string(),
   bodyRevision: Revision,
   layoutRevision: Revision,

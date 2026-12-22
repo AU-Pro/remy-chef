@@ -31,7 +31,7 @@ it("自定义数据库连同已发布图片整目录恢复，忽略未完成的�
   cpSync(dirname(path), restored, { recursive: true })
   const copy = new DatabaseSync(join(restored, "remy.sqlite"))
   try {
-    assert.equal(copy.prepare("PRAGMA user_version").get()?.user_version, 7)
+    assert.equal(copy.prepare("PRAGMA user_version").get()?.user_version, 8)
     assert.equal(copy.prepare("SELECT body_md FROM nodes WHERE id=?").get(node.id)?.body_md, bodyMd)
     const response = await createApp(copy).request(url, { headers: { host: "127.0.0.1" } })
     assert.equal(response.status, 200)

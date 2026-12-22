@@ -1,3 +1,4 @@
+import { TaskLogHost } from "@/features/inspector/task-log"
 import { TaskLaunchHost } from "@/features/inspector/task-launch"
 import { useCanvas } from "@/lib/use-canvas"
 import {
@@ -81,7 +82,9 @@ export function Workbench() {
     )
   return (
     <WorkbenchProvider projects={projects.data}>
-      <WorkbenchShell />
+      <TaskLogHost>
+        <WorkbenchShell />
+      </TaskLogHost>
     </WorkbenchProvider>
   )
 }

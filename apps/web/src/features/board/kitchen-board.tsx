@@ -36,9 +36,14 @@ import { boardColors, colorLabels } from "./board-colors"
 import { TaskCard } from "./task-card"
 import { useBoardCommit, type Columns } from "./use-board-commit"
 import { BoardColumnHeader } from "./board-column-header"
+import { ProjectSort } from "./project-sort"
 import { ProjectRow } from "./project-row"
 import {
   EMPTY_KEY,
+  PROJECT_ORDER_KEY,
+  projectOrder,
+  readProjectOrder,
+  moveProject,
   buildProjectRows,
   emptyGroups,
   groupTasks,
@@ -89,7 +94,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
                   ["none", "无项目"],
                   ...wb.projects.map((p) => [p.id, p.name] as [string, string]),
                 ],
-                value: projectId === null ? "none" : projectId ?? project?.id ?? (wb.space === "none" ? "none" : wb.space),
+                value: projectId === null ? "none" : projectId ?? wb.boardProject?.id ?? "none",
               },
             ],
             submit: "创建 Task",
@@ -293,7 +298,7 @@ function BoardChrome({
     setQuick([])
   }
   const [showEmpty, setShowEmpty] = useState(() => localStorage.getItem(EMPTY_KEY) === "1")
-  const [dragging, setDragging] = useState(false)
+  const { boardDragging: dragging, setBoardDragging: setDragging } = wb
   const locatedFocus = useRef<string | null>(null)
   useEffect(() => {
     if (!data) return
@@ -433,7 +438,7 @@ function BoardSkeleton({ mini }: { mini: boolean }) {
       className="flex w-max gap-3"
     >
       {Array.from({ length: mini ? 3 : 5 }, (_, i) => (
-        <Frame key={i} spacing="sm" className={mini ? "w-56" : "board-col"}>
+        <Frame key={i} spacing="sm" className={mini ? "w-[256px]" : "board-col"}>
           <FrameHeader>
             <Skeleton className="h-5 w-24" />
           </FrameHeader>
@@ -565,11 +570,10 @@ function LaneBoard({
                       value={n.id}
                       key={n.id}
                       data-dimmed={dimmed || undefined}
-                      tabIndex={-1}
+                      tabIndex={undefined}
                     >
                       <TaskCard
                         n={n}
-                        project={wb.projects.find((p) => p.id === n.projectId)}
                         column={c}
                         density={density}
                         mini={mini}
@@ -609,7 +613,7 @@ function LaneBoard({
             }
             const task = tasksById.get(String(value))
             return task && (
-              <Frame style={{ zoom }} spacing={density === "compact" ? "xs" : "sm"} data-board-density={density} className="w-(--board-col-w)">
+              <Frame style={{ zoom }} spacing={density === "compact" ? "xs" : "sm"} data-board-density={density} className={mini ? "w-[256px]" : "w-(--board-col-w)"}>
                 <TaskCard preview mini={mini} n={task} column={column} density={density} lineage={data.lineage[task.id]} isDragging highlight={null} />
               </Frame>
             )
@@ -663,13 +667,33 @@ function MatrixBoard({
     setDragData(active ? data : null)
     filters.setDragging(active)
   }
+  const [savedOrder, setSavedOrder] = useState(readProjectOrder)
+  const order = useMemo(() => projectOrder(savedOrder, wb.projects), [savedOrder, wb.projects])
+  useEffect(() => {
+    const syncOrder = (event: StorageEvent) => {
+      if (event.key === PROJECT_ORDER_KEY) setSavedOrder(readProjectOrder())
+    }
+    window.addEventListener("storage", syncOrder)
+    return () => window.removeEventListener("storage", syncOrder)
+  }, [])
+  const orderedProjects = useMemo(() => {
+    const byId = new Map(wb.projects.map((project) => [project.id, project]))
+    return order.flatMap((id) => byId.get(id) ?? [])
+  }, [order, wb.projects])
   const rows = useMemo(() => buildProjectRows({
     data: layout,
-    projects: wb.projects,
+    projects: orderedProjects,
     filter: view.filter,
     track: view.track,
     filters: { quick: filters.quick, showEmpty: filters.showEmpty || view.filter !== "all" },
-  }), [layout, wb.projects, view.filter, view.track, filters.quick, filters.showEmpty])
+  }), [layout, orderedProjects, view.filter, view.track, filters.quick, filters.showEmpty])
+  const sortableIds = view.filter === "all" ? rows.flatMap((row) => row.project?.id ?? []) : []
+  function saveOrder(from: string, to: string) {
+    const next = moveProject(order, sortableIds, from, to)
+    if (next === order) return
+    localStorage.setItem(PROJECT_ORDER_KEY, JSON.stringify(next))
+    setSavedOrder(next)
+  }
   const keys = [...wb.projects.map((project) => project.id), "none"]
   const [collapsed, setCollapsed] = useState(() => readCollapsed(keys))
   const [headerGroups, setHeaderGroups] = useState(() => emptyGroups(data.columns))
@@ -752,7 +776,7 @@ function MatrixBoard({
 
   return (
     <div className="flex w-max min-w-full flex-col gap-3" inert={columnDrag === "saving"}>
-      <div data-board-header className="sticky top-0 z-20 bg-surface pb-1">
+      <div data-board-header inert={!!dragData && !columnDrag} className="sticky top-0 z-20 bg-surface pb-1">
         <Kanban
           className="flex w-max"
           style={{ zoom }}
@@ -797,46 +821,49 @@ function MatrixBoard({
           </KanbanOverlay>
         </Kanban>
       </div>
-      {rows.map((row) => (
-        <ProjectRow
-          key={row.key}
-          row={row}
-          zoom={zoom}
-          data={data}
-          view={view}
-          quick={filters.quick}
-          columns={orderedColumns}
-          groups={rowGroups[row.key] ?? emptyGroups(orderedColumns)}
-          setGroups={(next) => setRowGroups((old) => ({
-            ...old,
-            [row.key]: typeof next === "function" ? next(old[row.key] ?? emptyGroups(orderedColumns)) : next,
-          }))}
-          collapsed={collapsed.has(row.key)}
-          density={filters.density}
-          dimFor={dimFor}
-          dragging={filters.dragging}
-          columnDrag={!!columnDrag}
-          historyScope={view.filter === "all" ? "all" : view.filter}
-          highlight={highlight}
-          onToggle={(key) => setCollapsed((old) => {
-            const next = new Set(old)
-            if (next.has(key)) next.delete(key)
-            else next.add(key)
-            writeCollapsed(next)
-            return next
-          })}
-          onCreateTask={(projectId) => void createTask(projectId)}
-          onLaunchNext={(task, trigger) => {
-            wb.locateBoardTask(task.id)
-            launch({ taskId: task.id, trigger })
-          }}
-          onEditProject={(project) => wb.openProjectDialog(project)}
-          open={wb.openInspector}
-          focusRequirement={focusRequirement}
-          hoverRequirement={setHoverReq}
-          onDragState={setDragging}
-        />
-      ))}
+      <ProjectSort ids={sortableIds} onMove={saveOrder} onDragState={setDragging}>
+        {rows.map((row, index) => (
+          <ProjectRow
+            key={row.key}
+            row={row}
+            sortIndex={row.project && sortableIds.length > 1 ? index : undefined}
+            zoom={zoom}
+            data={data}
+            view={view}
+            quick={filters.quick}
+            columns={orderedColumns}
+            groups={rowGroups[row.key] ?? emptyGroups(orderedColumns)}
+            setGroups={(next) => setRowGroups((old) => ({
+              ...old,
+              [row.key]: typeof next === "function" ? next(old[row.key] ?? emptyGroups(orderedColumns)) : next,
+            }))}
+            collapsed={collapsed.has(row.key)}
+            density={filters.density}
+            dimFor={dimFor}
+            dragging={filters.dragging}
+            columnDrag={!!columnDrag}
+            historyScope={view.filter === "all" ? "all" : view.filter}
+            highlight={highlight}
+            onToggle={(key) => setCollapsed((old) => {
+              const next = new Set(old)
+              if (next.has(key)) next.delete(key)
+              else next.add(key)
+              writeCollapsed(next)
+              return next
+            })}
+            onCreateTask={(projectId) => void createTask(projectId)}
+            onLaunchNext={(task, trigger) => {
+              wb.locateBoardTask(task.id)
+              launch({ taskId: task.id, trigger })
+            }}
+            onEditProject={(project) => wb.openProjectDialog(project)}
+            open={wb.openInspector}
+            focusRequirement={focusRequirement}
+            hoverRequirement={setHoverReq}
+            onDragState={setDragging}
+          />
+        ))}
+      </ProjectSort>
       {!rows.length && (
         <Blank
           title={filters.quick.length ? "没有匹配的 Task" : "还没有 Task"}

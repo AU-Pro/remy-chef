@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState } from "react"
-import { GripVertical, MoreHorizontal } from "lucide-react"
-import { stageNames, type Board, type BoardTask, type Column, type Project, type WorkNode } from "@remy/shared"
+import { MoreHorizontal } from "lucide-react"
+import { stageNames, type Board, type BoardTask, type Column, type WorkNode } from "@remy/shared"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
-import { KanbanItemHandle } from "@/components/reui/kanban"
 import type { Highlight } from "@/app/workbench-state"
 import { FramePanel } from "@/components/reui/frame"
-import { SignalRow } from "@/components/signal-row"
+import { signalCardStyle, SignalRow } from "@/components/signal-row"
 import { LineageChip } from "./lineage-chip"
 import { CardActions } from "@/features/inspector/card-actions"
 import { TaskPreview } from "./task-preview"
 import type { BoardDensity } from "./use-board-density"
 import { cn } from "cn"
 
+// KanbanItem omits tabindex so dnd-kit restores keyboard focus to this card's
+// title after a drag. A tabindex of -1 would focus the wrapper instead.
 export function TaskCard({
   n,
-  project,
   column,
   density = "standard",
   dimmed,
@@ -29,7 +29,6 @@ export function TaskCard({
   hoverRequirement,
 }: {
   n: BoardTask
-  project?: Project | null
   column?: Column
   density?: BoardDensity
   dimmed?: boolean
@@ -79,13 +78,15 @@ export function TaskCard({
     <FramePanel
       fit
       ref={ref}
+      style={signalCardStyle(n.cardColor)}
       inert={preview}
       aria-hidden={preview || undefined}
+      data-dragging={(!preview && isDragging) || undefined}
       data-completed={n.stage === "completed" || undefined}
       data-dimmed={dimmed || undefined}
       data-stage={n.stage}
       className={cn(
-        "task-card group/task relative flex flex-col",
+        "task-card group/task relative isolate flex flex-col",
         compact ? "gap-0" : "gap-1",
         dimmed && "opacity-40",
       )}
@@ -98,22 +99,11 @@ export function TaskCard({
         />
       )}
       <SignalRow
+        board
         node={n}
-        project={project ?? undefined}
-        compactStatus={compact}
-        showProject={!compact}
-        titleLines={expanded ? 2 : 1}
         titleSlot={<TaskPreview anchor={ref} task={n} open={open} disabled={disabled} lineage={lineage} />}
         meta={meta}
-        trailing={!preview && (
-          <KanbanItemHandle
-            className="relative z-10 touch-none text-muted-foreground"
-            render={<Button type="button" size="icon-xs" variant="ghost" aria-label={"拖动" + n.title} />}
-          >
-            <GripVertical aria-hidden />
-          </KanbanItemHandle>
-        )}
-        actions={compact && !preview && (
+        actions={compact && (
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
             <PopoverTrigger render={
               <Button ref={menuTrigger} type="button" size="icon-xs" variant="ghost" className="relative z-10"

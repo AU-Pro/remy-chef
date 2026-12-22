@@ -1,5 +1,6 @@
-import { useEffect, useState, useSyncExternalStore, type RefObject } from "react"
+import { memo, useEffect, useState, useSyncExternalStore, type RefObject } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
+import { cn } from "cn"
 import { toast } from "sonner"
 import {
   DEFAULT_T3_ENGINE, extractMediaImages, type HandoffSection,
@@ -15,10 +16,9 @@ import {
 import { EngineEditor, readLastEngine, writeLastEngine } from "@/components/t3/engine-editor"
 import { Failure, Field, Loading } from "@/components/common"
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
-import { ChevronDown, TriangleAlert } from "lucide-react"
+import { TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { ProjectForm, type ProjectInput } from "@/features/dock/project-dialog"
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -76,6 +76,40 @@ function HandoffImages({ preview }: { preview: HandoffPreview }) {
     </div>
   )
 }
+
+// The old 11:9 split shared only the width left after the gap.
+const handoffColumns = "md:grid md:[--handoff-gap:1rem] md:gap-(--handoff-gap) md:grid-cols-[minmax(0,1fr)_calc((100%_-_var(--handoff-gap))*0.45_-_20px)]"
+const handoffPane = "flex min-h-0 min-w-0 flex-col p-1 md:overflow-y-auto md:overscroll-contain md:[scrollbar-gutter:stable]"
+
+const HandoffDetails = memo(function HandoffDetails({ preview }: { preview: HandoffPreview }) {
+  return (
+    <section aria-label="交接内容" tabIndex={0}
+      className={cn(
+        handoffPane,
+        "gap-4 max-md:mt-4 max-md:border-t max-md:pt-4 md:border-l md:pl-4",
+        "[&_.markdown>:last-child]:mb-0 [&_.markdown_table]:block [&_.markdown_table]:overflow-x-auto",
+      )}>
+      <h3 className="font-semibold tracking-tight">核对卡片详情、项目说明与上游内容</h3>
+      <dl className="flex min-w-0 flex-col gap-3 divide-y">
+        {preview.sections.map(({ nodeKind, heading, content, format }) => {
+          if (!nodeKind) return null
+          const Icon = kindIcons[nodeKind]
+          return (
+            <div key={heading} className="flex min-w-0 flex-col gap-1.5 pb-3 last:pb-0">
+              <dt className="flex items-center gap-1.5 font-medium">
+                <Icon />{heading}
+              </dt>
+              <dd className={cn("min-w-0 leading-relaxed", format !== "markdown" && "whitespace-pre-wrap")}>
+                <HandoffText content={content} format={format} />
+              </dd>
+            </div>
+          )
+        })}
+      </dl>
+      <HandoffImages preview={preview} />
+    </section>
+  )
+})
 
 const dialogTitles = {
   dispatch: "确认派发到 T3",
@@ -137,6 +171,7 @@ export function LaunchDialog({
     : mode === "dispatch" && lastEngine ? "本机最近选择" : "系统默认"
   useEffect(() => setLiveEngine(null), [preview])
   const config = preview?.configuration
+  const handoff = query.error || query.isFetching || editing ? undefined : preview
   const dispatch = mode === "dispatch" || mode === "retry"
   const gap = mode === "send" && link?.syncState === "stage_pending"
   let initialMessage = ""
@@ -146,9 +181,6 @@ export function LaunchDialog({
   const note = message ?? initialMessage
   const isolated = worktree ?? (link?.dispatchWorktree !== 0)
   const requestedBranch = branch ?? link?.dispatchBranch ?? ""
-  const context = preview?.sections.filter((part) => part.nodeKind) ?? []
-  const showContext = context.some(({ content }) => content !== "未填写") &&
-    context.every(({ content }) => content.length < 360)
   const start = baseRef ?? link?.dispatchBaseRef ?? "HEAD"
 
   // A second click on the control that just refreshed the preview must
@@ -259,7 +291,7 @@ export function LaunchDialog({
       }}
     >
       <DialogContent size="lg" finalFocus={finalFocus} showCloseButton={!action.isPending}
-        className="gap-3">
+        className={cn("gap-3", !editing && "max-w-[1040px]!")}>
         <DialogHeader className="flex-row items-center gap-3">
           <SendT3Icon className="size-9" />
           <div className="flex min-w-0 flex-col gap-1 pr-6">
@@ -267,14 +299,18 @@ export function LaunchDialog({
             <DialogDescription>{description}</DialogDescription>
           </div>
         </DialogHeader>
-        <div key={editing ? "settings" : "handoff"}
-          className="-mx-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-1 wrap-anywhere [scrollbar-gutter:stable]">
+        <div key={editing ? "settings" : "handoff"} className={cn(
+          "-mx-1 min-h-0 max-h-[680px] overflow-y-auto overscroll-contain wrap-anywhere",
+          handoff && handoffColumns, handoff && "md:grid-rows-1 md:overflow-visible",
+        )}>
           {query.error ? <Failure error={query.error} retry={reload} />
             : !preview || query.isFetching ? <Loading label={isNodeUploading(taskId) ? "正在等待图片上传" : "正在核对 T3 项目与任务"} />
             : editing && config ? (
-              <ProjectForm id="t3-project-settings" project={config} busy={busy} onSubmit={action.mutate} onValidityChange={setProjectValid} />
+              <div className="p-1">
+                <ProjectForm id="t3-project-settings" project={config} busy={busy} onSubmit={action.mutate} onValidityChange={setProjectValid} />
+              </div>
             ) : (
-              <>
+              <section className={cn(handoffPane, "gap-3")} aria-label="执行设置">
                 {preview.issue && (
                   <Alert variant="info" role="status">
                     <AlertDescription>{preview.issue}</AlertDescription>
@@ -302,6 +338,7 @@ export function LaunchDialog({
                     </div>
                   ))}
                 </dl>
+                {(dispatch || mode === "send" || mode === "sync") && <Separator />}
                 {dispatch && (
                   <div className="flex flex-col gap-2">
                     <span className="text-xs font-medium text-muted-foreground">T3 主控</span>
@@ -394,96 +431,76 @@ export function LaunchDialog({
                     )}
                   </div>
                 )}
-                <Separator />
-                <Collapsible defaultOpen={showContext}>
-                  <CollapsibleTrigger render={<Button type="button" variant="ghost" size="sm" />}>
-                    核对卡片详情、项目说明与上游内容 <ChevronDown />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent>
-                    <dl className="flex flex-col gap-3" aria-label="交接内容">
-                      {context.map(({ nodeKind, heading, content, format }) => {
-                        const Icon = kindIcons[nodeKind!]
-                        return (
-                          <div key={heading} className="flex min-w-0 flex-col gap-1.5">
-                            <dt className="flex items-center gap-1.5 font-medium">
-                              <Icon />{heading}
-                            </dt>
-                            <dd className={"ml-2 min-w-0 border-l border-border pl-4 leading-relaxed" + (format === "markdown" ? "" : " whitespace-pre-wrap")}>
-                              <HandoffText content={content} format={format} />
-                            </dd>
-                          </div>
-                        )
-                      })}
-                    </dl>
-                  </CollapsibleContent>
-                </Collapsible>
-                <HandoffImages preview={preview} />
-              </>
+              </section>
             )}
+          {handoff && <HandoffDetails preview={handoff} />}
         </div>
-        {registration ? (
-          <Alert variant="info" role="status" className="wrap-anywhere">
-            <AlertDescription>此目录尚未注册到 T3。确认注册并派发到 {registration} 吗？</AlertDescription>
-          </Alert>
-        ) : action.error && (
-          <Alert variant="destructive" role="status">
-            <AlertDescription>{action.error.message}</AlertDescription>
-          </Alert>
+        {action.error && (
+          <div className="max-h-[20dvh] shrink-0 overflow-y-auto overscroll-contain wrap-anywhere">
+            <Alert variant={registration ? "info" : "destructive"} role="status">
+              <AlertDescription>
+                {registration ? `此目录尚未注册到 T3。确认注册并派发到 ${registration} 吗？` : action.error.message}
+              </AlertDescription>
+            </Alert>
+          </div>
         )}
         <DialogFooter>
-          <Button type="button" size="sm" variant="outline" disabled={action.isPending}
-            onClick={() => {
-              if (editing) {
-                setEditing(false)
-                action.reset()
-              } else setOpen(false)
-            }}>
-            取消
-          </Button>
-          {!query.error && preview && (
-            editing ? (
-              <Button type="submit" form="t3-project-settings" size="sm" disabled={busy || !projectValid}>保存并核对</Button>
-            ) : conflict && !registration ? (
-              <Button type="button" size="sm" disabled={busy} onClick={reload}>刷新预览</Button>
-            ) : (
-              <>
-                {config && (mode === "dispatch" || mode === "configure") && (
-                  <Button type="button" size="sm" variant="outline" disabled={busy}
-                    onClick={() => {
-                      action.reset()
-                      setEditing(true)
-                    }}>
-                    编辑项目
-                  </Button>
-                )}
-                {mode === "thaw" && (
-                  <Button type="button" size="sm" disabled={busy} onClick={() => action.mutate("thaw")}>
-                    解冻并核对
-                  </Button>
-                )}
-                {(mode === "sync" || mode === "retry") && (
-                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("sync")}>
-                    同步核对
-                  </Button>
-                )}
-                {(dispatch || mode === "send") && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="remy-key-btn"
-                    disabled={busy || reviewing || (mode === "send" && !note.trim()) || (dispatch && !engineValid)}
-                    onClick={(event) => {
-                      // A double click can arrive before the mutation publishes its pending state.
-                      if (event.detail > 1) return
-                      action.mutate(registration ? { registerProject: registration } : "submit")
-                    }}
-                  >
-                    {action.isPending ? "处理中…" : submitLabel}
-                  </Button>
-                )}
-              </>
-            )
-          )}
+          <div className="flex min-w-0 flex-wrap justify-end gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={action.isPending}
+              onClick={() => {
+                if (editing) {
+                  setEditing(false)
+                  action.reset()
+                } else setOpen(false)
+              }}>
+              取消
+            </Button>
+            {!query.error && preview && (
+              editing ? (
+                <Button type="submit" form="t3-project-settings" size="sm" disabled={busy || !projectValid}>保存并核对</Button>
+              ) : conflict && !registration ? (
+                <Button type="button" size="sm" disabled={busy} onClick={reload}>刷新预览</Button>
+              ) : (
+                <>
+                  {config && (mode === "dispatch" || mode === "configure") && (
+                    <Button type="button" size="sm" variant="outline" disabled={busy}
+                      onClick={() => {
+                        action.reset()
+                        setEditing(true)
+                      }}>
+                      编辑项目
+                    </Button>
+                  )}
+                  {mode === "thaw" && (
+                    <Button type="button" size="sm" disabled={busy} onClick={() => action.mutate("thaw")}>
+                      解冻并核对
+                    </Button>
+                  )}
+                  {(mode === "sync" || mode === "retry") && (
+                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("sync")}>
+                      同步核对
+                    </Button>
+                  )}
+                  {(dispatch || mode === "send") && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="remy-key-btn max-w-full"
+                      title={submitLabel}
+                      disabled={busy || reviewing || (mode === "send" && !note.trim()) || (dispatch && !engineValid)}
+                      onClick={(event) => {
+                        // A double click can arrive before the mutation publishes its pending state.
+                        if (event.detail > 1) return
+                        action.mutate(registration ? { registerProject: registration } : "submit")
+                      }}
+                    >
+                      <span className="truncate">{action.isPending ? "处理中…" : submitLabel}</span>
+                    </Button>
+                  )}
+                </>
+              )
+            )}
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

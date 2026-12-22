@@ -253,7 +253,7 @@ export type HandoffPreview = {
   issue: string | null
   destination: { project: string; environment: string | null } | null
   targetChanged: boolean
-  configuration: Pick<Project, "id" | "name" | "kind" | "description" | "icon" | "color" | "defaultT3Engine" | "localPath" | "t3ProjectId" | "t3EnvironmentId"> | null
+  configuration: Pick<Project, "id" | "name" | "kind" | "description" | "icon" | "iconColor" | "color" | "defaultT3Engine" | "localPath" | "t3ProjectId" | "t3EnvironmentId"> | null
   link: Pick<T3Link, "syncState" | "status" | "pendingRequestCount" | "lastError" | "deepLink" | "dispatchBaseRef" | "dispatchWorktree" | "dispatchBranch" | "dispatchEngine"> | null
   sections: HandoffSection[]
   media: HandoffMedia[]

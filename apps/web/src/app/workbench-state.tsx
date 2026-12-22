@@ -53,9 +53,11 @@ function useWorkbenchValue(projects: Project[]) {
   const [headerHeight, setHeaderHeight] = useState(80)
   const { settings } = useTheme()
   const [linkedProject] = useState(() => new URLSearchParams(location.search).get("project"))
-  const [choice, choose] = useState(
-    () => linkedProject ?? localStorage.getItem("remy.space") ?? projects[0]?.id ?? "none",
-  )
+  const [choice, choose] = useState(() => {
+    const saved = localStorage.getItem("remy.space")
+    const initial = location.pathname === "/board" ? saved ?? linkedProject : linkedProject ?? saved
+    return initial ?? projects[0]?.id ?? "none"
+  })
   const project = projects.find((p) => p.id === choice)
   const space = project?.id ?? "none"
   const [view, setViewState] = useState<View>(() =>
@@ -75,6 +77,7 @@ function useWorkbenchValue(projects: Project[]) {
   const [projectDialog, setProjectDialog] = useState<{ project?: Project } | null>(null)
   const [boardLocate, setBoardLocate] = useState<Highlight | null>(null)
   const [boardZoom, setBoardZoom] = useState(100)
+  const [boardDragging, setBoardDragging] = useState(false)
   const [inspectorWidth, setInspectorWidth] = useState<number>(PANEL.inspector.width)
   const [boardFocus, setBoardFocus] = useState<Locatable | null>(null)
   const [inspect, setInspect] = useState<NodeLink | null>(null)
@@ -123,6 +126,8 @@ function useWorkbenchValue(projects: Project[]) {
     if (v === "board") {
       setArrivals([])
       setFocus(null)
+    } else {
+      setBoardDragging(false)
     }
     setViewState(v)
     if (!linkedProject) history.replaceState(null, "", "/" + v)
@@ -327,6 +332,7 @@ function useWorkbenchValue(projects: Project[]) {
     boardProject,
     boardTrack,
     boardZoom, setBoardZoom,
+    boardDragging, setBoardDragging,
     inspectorWidth, setInspectorWidth,
     boardFocus: boardFocus?.id ?? null,
     setBoardFocus,

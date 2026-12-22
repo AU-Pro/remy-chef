@@ -200,7 +200,7 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   const draftListStatus = z
     .enum(["open", "active", "converted", "archived", "all"])
     .default("open")
-  app.get("/api/health", (h) => h.json({ ok: true, version: "0.8.0" }))
+  app.get("/api/health", (h) => h.json({ ok: true, version: "0.9.0" }))
   // data_version tracks commits by other connections (CLI/MCP). The two
   // background jobs use this connection, so include their own update stamps.
   const changes = db.prepare(`

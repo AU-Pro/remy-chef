@@ -8,7 +8,7 @@ import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/reui/badge"
 import { summary } from "@/components/node-meta"
 import { CardActions } from "@/features/inspector/card-actions"
-import { SignalRow } from "@/components/signal-row"
+import { signalCardStyle, SignalRow } from "@/components/signal-row"
 import { useWorkbench } from "@/app/workbench-state"
 
 export { CARD }
@@ -60,10 +60,9 @@ function canvasMeta(n: WorkNode, progress?: TileData["progress"]) {
 export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) {
   const { n, progress } = data
   const actions = useContext(CanvasActionsContext)
-  const { highlight, projects } = useWorkbench()
+  const { highlight } = useWorkbench()
   const lod = useStore((state) => state.transform[2] < 0.6)
   const lit = highlight?.id === n.id
-  const project = projects.find((item) => item.id === n.projectId)
   return (
     <>
       {[Position.Left, Position.Right, Position.Top, Position.Bottom].map((side) =>
@@ -83,11 +82,11 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
           data-selected={selected || undefined}
           data-editing={actions.editingId === n.id || undefined}
           className={cn(
-            "flow-face relative",
+            "flow-face relative overflow-visible",
             n.nodeKind === "task" && "task-surface",
             n.status === "merged" && "opacity-80",
           )}
-          style={{ width: CARD.width }}
+          style={{ width: CARD.width, ...signalCardStyle(n.cardColor) }}
         >
           {lit && (
             <span
@@ -98,14 +97,12 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
           )}
           <SignalRow
             node={n}
-            project={project}
             lod={lod}
-            titleLines={1}
             meta={<span className="block min-h-4 truncate">{canvasMeta(n, progress)}</span>}
             trailing={<StatusBadge n={n} />}
             actions={
               <span className={cn(
-                "absolute right-1 bottom-2 inline-flex bg-card transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:duration-100",
+                "absolute right-1 bottom-2 inline-flex bg-(--signal-end) transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:duration-100",
                 !selected && actions.editingId !== n.id && [
                   "[@media(hover:hover)_and_(pointer:fine)_and_(not_(any-pointer:coarse))]:opacity-0",
                   "[.flow-tile:is(:hover,:focus-within)_&]:opacity-100 [:focus-visible>.flow-tile_&]:opacity-100",

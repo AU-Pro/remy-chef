@@ -44,11 +44,11 @@ it("提案、需求和 Task 原位双向转换，保留内容和引用，复用�
   const process = () => req("GET", "/tasks/" + task.id + "/process")
   const history = (await process()).history
   assert.equal(history.length, 1)
-  await req("PATCH", "/nodes/" + task.id, { cardColor: "success" })
+  await req("PATCH", "/nodes/" + task.id, { cardColor: "success", icon: "rocket", iconColor: "#DE8765" })
   const back = WorkNode.parse(await convert(task, "requirement"))
   for (const key of [
     "streamId", "stage", "roundNo", "stageRevision", "boardColumnId", "boardPosition",
-    "globalBoardColumnId", "globalBoardPosition", "cardColor",
+    "globalBoardColumnId", "globalBoardPosition",
   ] as const) assert.equal(back[key], null, key)
   await req("GET", "/tasks/" + task.id + "/process", undefined, 404)
   await req("POST", "/streams/" + task.streamId + "/stage", { action: "advance", expectedStageRevision: 1 }, 404)
@@ -62,6 +62,8 @@ it("提案、需求和 Task 原位双向转换，保留内容和引用，复用�
       assert.equal(card[key], original[key], key)
   assert.deepEqual((await canvas()).edges, edges)
   const resumed = await convert(await convert(proposal, "requirement"), "task")
+  for (const n of [back, proposal, resumed])
+    assert.deepEqual([n.cardColor, n.icon, n.iconColor], ["success", "rocket", "#DE8765"])
   assert.equal(resumed.streamId, task.streamId)
   assert.deepEqual((await process()).history, history)
   assert.deepEqual((await board()).tasks.map((n: WorkNode) => n.id), [first.id, next.id, task.id])

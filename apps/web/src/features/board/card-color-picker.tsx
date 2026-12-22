@@ -3,16 +3,17 @@ import { useIsMutating, useMutation } from "@tanstack/react-query"
 import { toast } from "sonner"
 import type { WorkNode } from "@remy/shared"
 import { client, write } from "@/lib/api"
+import { ColorWheel } from "@/components/icon-picker"
 import { boardColors, colorLabels } from "./board-colors"
 
-export function CardColorPicker({ n }: { n: WorkNode }) {
+export function CardColorPicker({ n, historyScope }: { n: Pick<WorkNode, "id" | "cardColor">; historyScope?: string }) {
   const name = useId()
   const mutationKey = ["cardColor", n.id]
   const saving = useIsMutating({ mutationKey }) > 0
   const save = useMutation({
     mutationKey,
     mutationFn: (cardColor: WorkNode["cardColor"]) =>
-      write("/nodes/" + n.id, "PATCH", { cardColor }),
+      write("/nodes/" + n.id, "PATCH", { cardColor }, historyScope),
     onError: (error) => toast.error(error.message),
   })
   return (
@@ -45,6 +46,8 @@ export function CardColorPicker({ n }: { n: WorkNode }) {
           />
         )
       })}
+      <ColorWheel label="自选卡片颜色" value={n.cardColor} disabled={saving}
+        onChange={(color) => save.mutate(color)} />
     </fieldset>
   )
 }

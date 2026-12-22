@@ -8,8 +8,8 @@ import {
   type WorkNode,
 } from "@remy/shared"
 import { now, rows, run, type DB } from "../db"
-import { conflict, event, inActiveProject, missing, node, stale, type Context } from "./model"
-import { mapStage } from "./placement"
+import { columns, conflict, event, inActiveProject, missing, node, stale, type Context } from "./model"
+import { custom, mapStage } from "./placement"
 
 // A move back is inferred by the board and isn't a public stage command.
 export type TransitionAction = StageCommand["action"] | "moveBack"
@@ -78,13 +78,13 @@ export function writeHistory(
     task.stageRevision,
     from,
     task.stage,
-    action,
+    action === "complete" ? "entered" : action,
     summary,
     report?.evidence === undefined ? null : JSON.stringify(report.evidence),
     eventId,
   )
-  // Local moves back and undo/redo use "entered" and never acknowledge a T3 run.
-  if (link && action !== "entered") {
+  // Local movement, undo and direct completion do not acknowledge a T3 run.
+  if (link && action !== "entered" && action !== "complete") {
     run(
       c.db,
       `UPDATE t3_thread_links SET awaiting_report=0,
@@ -118,6 +118,8 @@ export function transition(
   // A required batch can make the card look earlier than the main stream.
   // Never rewind a hidden main stage on the strength of that projection.
   let rule = transitions.get(stream.stage)?.find((t) => t.action === cmd.action)
+  if (cmd.action === "complete" && stream.stage !== "completed")
+    rule = { action: "complete", target: "completed", history: "complete" }
   if (
     cmd.action === "moveBack" && source === "board" && cmd.toStage &&
     task.stage === stream.stage &&
@@ -157,6 +159,17 @@ export function transition(
     if (pending) conflict(`请先交付必需批次「${pending.title}」，再完成主线整合测试`)
   }
 
+  if (cmd.action === "complete") {
+    if (report || task.nodeKind !== "task" || task.streamId !== stream.id ||
+        task.stage !== stream.stage || task.cryoOverride === "frozen" || task.completedAt)
+      conflict("主线与卡片状态不一致，无法直接完成")
+    const global = columns(c.db, null)
+    const local = custom(c.db, task.projectId) ? columns(c.db, task.projectId) : global
+    for (const [template, current] of [[global, task.globalBoardColumnId], [local, task.boardColumnId]] as const) {
+      if (!template.some((column) => column.id === current)) conflict("卡片所在列已变化")
+    }
+  }
+
   const clock = now()
   const roundNo = stream.roundNo + Number(cmd.action === "return")
   run(
@@ -178,9 +191,9 @@ export function transition(
     clock,
     task.id,
   )
-  const summary = cmd.action === "moveBack"
-    ? `从${stageNames[stream.stage]}拖回${stageNames[target]}`
-    : cmd.reason?.trim() || null
+  let summary = cmd.reason?.trim() || null
+  if (cmd.action === "moveBack") summary = `从${stageNames[stream.stage]}拖回${stageNames[target]}`
+  if (cmd.action === "complete") summary = `从${stageNames[stream.stage]}直接完成`
   writeHistory(
     c,
     { id: task.id, streamId, roundNo, stageRevision: stream.stageRevision + 1, stage: target },

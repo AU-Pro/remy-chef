@@ -1,6 +1,7 @@
 import { useState, type RefObject } from "react"
 import { stageNames, type Board, type BoardTask, type WorkNode } from "@remy/shared"
 import { modKey } from "@/app/use-hotkeys"
+import { SignalTitle } from "@/components/signal-row"
 import { KanbanItemHandle } from "@/components/reui/kanban"
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { ExecutionData, ThreadStatus, threadUrl } from "@/features/inspector/execution"
@@ -24,14 +25,16 @@ export function TaskPreview({
     ? `已停滞 ${task.attention.stalledDays} 天` : null
   return (
     <HoverCard open={shown && !disabled} onOpenChange={setShown}>
-      {/* The title's stretched hit area covers the face. Keep keyboard dragging on the grip. */}
+      {/* The title's stretched hit area covers the face. Space drags, Enter opens. */}
       <KanbanItemHandle
-        render={({ onMouseDown, onTouchStart }) => (
+        render={({ onMouseDown, onTouchStart, onKeyDown }) => (
           <HoverCardTrigger
             delay={300}
             title={stalled ? task.title + " · " + stalled : task.title}
-            render={<button type="button" disabled={disabled} onMouseDown={onMouseDown} onTouchStart={onTouchStart} />}
-            className="task-title max-w-full text-left wrap-anywhere outline-none after:absolute after:inset-0 after:z-1 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:pointer-events-none"
+            render={<button type="button" disabled={disabled} onMouseDown={onMouseDown} onTouchStart={onTouchStart}
+              aria-keyshortcuts="Space Enter"
+              onKeyDown={(event) => { if (event.code === "Space") onKeyDown?.(event) }} />}
+            className="task-title block max-w-full text-left outline-none after:absolute after:inset-0 after:z-1 after:rounded-[inherit] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset disabled:pointer-events-none"
             onClick={(event) => {
               setShown(false)
               if (url && (event.metaKey || event.ctrlKey)) {
@@ -40,7 +43,7 @@ export function TaskPreview({
               } else open?.(task)
             }}
           >
-            {task.title}
+            <SignalTitle node={task} />
           </HoverCardTrigger>
         )}
       />
@@ -80,7 +83,7 @@ export function TaskPreview({
                   <p className="line-clamp-3 wrap-anywhere">{task.t3Summary}</p>
                 )}
                 <span className="text-xs text-muted-foreground">
-                  {url ? modKey() + " + 点击直达 T3" : "点击查看详情与 T3 批次"}
+                  {url ? modKey() + " + 点击直达 T3" : "点击标题查看详情，点「执行日志」查看 T3 批次"}
                 </span>
               </>
             )

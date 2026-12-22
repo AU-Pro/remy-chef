@@ -47,6 +47,11 @@ export function PipelineStrip() {
   const scope = board ? wb.boardFilter : wb.space
   const q = useResource<Pipeline>("/pipeline?space=" + encodeURIComponent(scope))
   const p = q.data
+  function focusStat(kind: "topic" | "requirement") {
+    const destination = scope === "all" ? wb.space : scope
+    if (destination !== wb.space) wb.switchSpace(destination)
+    wb.focusCanvas({ kind }, destination)
+  }
   return (
     <div
       className="pipeline-stats ml-auto flex min-w-0 items-center gap-1 overflow-x-auto"
@@ -72,7 +77,7 @@ export function PipelineStrip() {
             hint={
               p && `开放 ${p.topics.open} · 冻结 ${p.topics.snoozed} · 已汇聚 ${p.topics.merged}`
             }
-            onClick={() => wb.focusCanvas({ kind: "topic" })}
+            onClick={() => focusStat("topic")}
           />
           <Step
             icon={kindIcons.requirement}
@@ -80,7 +85,7 @@ export function PipelineStrip() {
             active={!board}
             value={p?.requirements.open}
             hint={p && `开放 ${p.requirements.open} · 已完结 ${p.requirements.completed}`}
-            onClick={() => wb.focusCanvas({ kind: "requirement" })}
+            onClick={() => focusStat("requirement")}
           />
           <Step
             icon={kindIcons.task}

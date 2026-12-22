@@ -6,7 +6,11 @@ import { Badge } from "@/components/reui/badge"
 import { Button } from "@/components/ui/button"
 import { useResource } from "@/lib/api"
 
-/** Mounted only while a preview or an inspector tool is open. Reads Remy's saved snapshot. */
+/** Both the hover preview and execution log read Remy's saved snapshot. */
+export function useExecution(taskId: string) {
+  return useResource<TaskExecution>("/tasks/" + taskId + "/t3")
+}
+
 export function ExecutionData({
   taskId,
   children,
@@ -14,7 +18,7 @@ export function ExecutionData({
   taskId: string
   children: (execution: TaskExecution) => ReactNode
 }) {
-  const q = useResource<TaskExecution>("/tasks/" + taskId + "/t3")
+  const q = useExecution(taskId)
   if (q.error) return <Failure error={q.error} retry={q.refetch} />
   if (!q.data) return <Loading label="正在读取执行进度" />
   return children(q.data)

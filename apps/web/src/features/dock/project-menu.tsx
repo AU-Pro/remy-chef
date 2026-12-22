@@ -16,7 +16,10 @@ import { useWorkbench } from "@/app/workbench-state"
 import { useProjectActions } from "./use-project-actions"
 
 export function ProjectMenu() {
-  const { project, projects, space, switchSpace, openProjectDialog } = useWorkbench()
+  const wb = useWorkbench()
+  const { projects, openProjectDialog } = wb
+  const board = wb.view === "board"
+  const project = board ? wb.boardProject : wb.project
   const [deletedOpen, setDeletedOpen] = useState(false)
   const { toggleBoardMode } = useProjectActions()
   return (
@@ -31,8 +34,10 @@ export function ProjectMenu() {
         <WorkspacePicker
           size="default"
           projects={projects}
-          value={space}
-          onValueChange={switchSpace}
+          includeAll={board}
+          label={board ? "项目筛选" : "切换工作空间"}
+          value={board ? wb.boardFilter : wb.space}
+          onValueChange={board ? wb.setBoardFilter : wb.switchSpace}
           onCreate={() => openProjectDialog()}
           className="flex-1"
         />

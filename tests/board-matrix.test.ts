@@ -9,6 +9,8 @@ import {
   matchesQuick,
   pickNextTask,
   projectKeyOf,
+  projectOrder,
+  moveProject,
 } from "../apps/web/src/features/board/board-matrix"
 
 const attention = (patch: Partial<BoardTask["attention"]> = {}): BoardTask["attention"] => ({
@@ -55,7 +57,7 @@ describe("看板矩阵纯函数", () => {
     assert.equal(matchesQuick(task("b"), ["running"], 7), false)
   })
 
-  it("项目行按需要我、优先级、最近推进排序，空项目默认隐藏且无项目垫底", () => {
+  it("项目行只按给定顺序，空项目默认隐藏且无项目垫底", () => {
     const data = {
       columns: [column("c1")],
       stalledThresholdDays: 7,
@@ -67,15 +69,35 @@ describe("看板矩阵纯函数", () => {
       ],
     } as Board
     const hidden = buildProjectRows({
-      data, projects: [project("p1"), project("p2"), project("p3")],
+      data, projects: [project("p2"), project("p1"), project("p3")],
       filter: "all", track: "global", filters: { quick: [], showEmpty: false },
     })
-    assert.deepEqual(hidden.map((row) => row.key), ["p1", "p2", "none"])
+    assert.deepEqual(hidden.map((row) => row.key), ["p2", "p1", "none"])
     const shown = buildProjectRows({
-      data, projects: [project("p1"), project("p2"), project("p3")],
+      data, projects: [project("p2"), project("p1"), project("p3")],
       filter: "all", track: "global", filters: { quick: [], showEmpty: true },
     })
     assert.ok(shown.some((row) => row.key === "p3" && row.total === 0))
+  })
+
+  it("跨行插入只重排可见项目，筛选隐藏和归档项目保位，新项目追加", () => {
+    const original = ["a", "hidden", "b", "archived", "c", "d"]
+    const current = projectOrder(original, [project("b"), project("hidden"), project("new")])
+    const visible = ["a", "b", "c", "d"]
+    const moved = moveProject(current, visible, "d", "a")
+    assert.deepEqual(moved, ["d", "hidden", "a", "archived", "b", "c", "new"])
+    assert.deepEqual(moveProject(current, visible, "a", "c"), ["b", "hidden", "c", "archived", "a", "d", "new"])
+    assert.deepEqual(projectOrder(moved, [project("archived"), project("new")]), moved)
+    assert.deepEqual(current, [...original, "new"])
+    assert.deepEqual(visible, ["a", "b", "c", "d"])
+  })
+
+  it("原位松开、拖至无项目或拖动目标已隐藏时不保存", () => {
+    const current = ["a", "b", "hidden"]
+    const visible = ["a", "b"]
+    assert.equal(moveProject(current, visible, "a", "a"), current)
+    assert.equal(moveProject(current, visible, "a", "none"), current)
+    assert.equal(moveProject(current, visible, "hidden", "b"), current)
   })
 
   it("派发下一个只选未派发主线，并按优先级和列位置稳定排序", () => {

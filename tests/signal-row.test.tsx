@@ -2,7 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { SignalRow } from "../apps/web/src/components/signal-row"
-import type { Project, WorkNode } from "../packages/shared/src"
+import { IconName, type WorkNode } from "../packages/shared/src"
 
 const web = createRequire(new URL("../apps/web/package.json", import.meta.url))
 const { createElement } = web("react")
@@ -19,17 +19,20 @@ const node = (patch: Partial<WorkNode> = {}): WorkNode => ({
 } as WorkNode)
 
 describe("SignalRow", () => {
-  it("五类节点使用类型图标，优先级和标记色点可区分，状态只用一个 Badge", () => {
+  it("五类节点只显示自选图标，仅保留紧急度色条，优先级和状态可区分", () => {
     for (const kind of ["idea", "proposal", "requirement", "task", "note"] as const) {
-      const html = render(createElement(SignalRow, { node: node({ nodeKind: kind, attention: kind === "task" ? node().attention : null }) }))
-      assert.match(html, /lucide/)
-      assert.ok(html.includes(kind))
+      const html = render(createElement(SignalRow, { node: node({ nodeKind: kind, attention: null }) }))
+      assert.doesNotMatch(html, /lucide/)
+      assert.match(html, /data-card-color="info"/)
+      assert.match(html, /data-urgency="3"/)
     }
     const html = render(createElement(SignalRow, {
-      node: node(),
-      project: { id: "p1", name: "每周食谱", icon: "🍳", color: "amber", kind: "workstream" } as Project,
+      node: node({ icon: "rocket", iconColor: "#30cc22" }),
     }))
-    assert.match(html, /🍳/)
+    assert.doesNotMatch(html, /🍳/)
+    assert.match(html, /lucide-rocket/)
+    assert.match(html, /#30cc22/)
+    assert.doesNotMatch(html, /data-project-color|signal-bars/)
     assert.match(html, /P0/)
     assert.match(html, /data-card-color="info"/)
     assert.match(html, /需要我/)
@@ -37,18 +40,45 @@ describe("SignalRow", () => {
     assert.match(html, /aria-label="整理周五采购清单"|title="整理周五采购清单"/)
   })
 
-  it("无项目使用缺省图标，LOD 隐藏徽标和操作但仍保留标题", () => {
+  it("仅后厨把优先级放在右上角，紧急度用窄条并为注意标记与紧凑操作留空", () => {
+    for (const [importance, urgency, label] of [[3, 2, "P0"], [1, 2, "P1"], [3, 1, "P2"]] as const) {
+      const task = node({ importance, urgency })
+      const normal = render(createElement(SignalRow, { node: task }))
+      assert.match(normal, /signal-priority[^"]*left-0/)
+      assert.match(normal, /data-urgency=[^>]+w-3 top-5/)
+      for (const actions of [null, createElement("button", { type: "button" }, "操作")]) {
+        const board = render(createElement(SignalRow, { node: task, board: true, actions }))
+        assert.match(board, /signal-priority[^"]*right-0/)
+        assert.match(board, /data-urgency=[^>]+w-2 top-1.5/)
+        assert.match(board, /pr-6/)
+        assert.match(board, /需要我/)
+        assert.ok(board.includes("优先级 " + label))
+      }
+    }
+    const noBadge = render(createElement(SignalRow, { board: true, node: node({ importance: 0, urgency: 1 }) }))
+    assert.doesNotMatch(noBadge, /signal-priority|pr-6/)
+  })
+
+  it("图标白名单的所有选项均渲染为可调色的线条图标", () => {
+    assert.ok(IconName.options.length >= 48)
+    for (const icon of IconName.options) {
+      const html = render(createElement(SignalRow, { node: node({ icon, iconColor: "#135abc", attention: null }) }))
+      assert.match(html, /<svg[^>]*class="lucide[^>]*color:#135abc/, icon)
+    }
+  })
+
+  it("LOD 隐藏徽标和操作但保留标题、卡色和紧急度", () => {
     const unassigned = node({ projectId: null, projectName: null })
     const full = render(createElement(SignalRow, { node: unassigned }))
-    assert.match(full, /lucide-circle-dashed|CircleDashed|circle-dashed/)
+    assert.doesNotMatch(full, /circle-dashed/)
     const html = render(createElement(SignalRow, {
       node: unassigned,
       lod: true,
       actions: createElement("button", { type: "button" }, "操作"),
     }))
-    assert.doesNotMatch(html, /circle-dashed|需要我|P0/)
+    assert.match(html, /signal-priority[^"]*invisible/)
     assert.match(html, /整理周五采购清单/)
-    assert.doesNotMatch(html, /data-card-color/)
+    assert.match(html, /data-card-color="info"/)
     assert.match(html, /invisible/)
   })
 })

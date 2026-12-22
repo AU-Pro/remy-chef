@@ -92,36 +92,31 @@ describe("Task 执行面板", () => {
       }
     })
     const title = page.getByRole("button", { name: task.title, exact: true })
-    const panel = page.locator(".detail-subpanel[data-open]")
-    const tool = (name: string) => page.getByRole("toolbar", { name: "详情操作" }).getByRole("button", { name })
-    return { page, panel, title, tool, c, db, task, dir, registry }
+    const panel = page.getByRole("dialog", { name: "执行日志" })
+    const tab = (name: string) => panel.getByRole("tab", { name })
+    const log = page.getByRole("toolbar", { name: "详情操作" }).getByRole("button", { name: "执行日志" })
+    return { page, panel, title, tab, log, c, db, task, dir, registry }
   }
 
   it("从工作空间下拉新建，再通过原菜单选目录，取消保留，切换或清空目录移除旧 ID", async (t) => {
     const { page, db, dir } = await fixture(t)
     await page.goto("/board")
-    const workspace = page.getByLabel("切换工作空间", { exact: true })
     const filter = page.getByLabel("项目筛选", { exact: true })
-    await workspace.waitFor()
+    await filter.waitFor()
+    assert.equal(await page.getByLabel("切换工作空间", { exact: true }).count(), 0)
     assert.equal(await page.getByRole("button", { name: "新建项目", exact: true }).count(), 0)
-    const original = await workspace.innerText()
+    const originalSpace = await page.evaluate(() => localStorage.getItem("remy.space"))
     const originalFilter = await filter.innerText()
     const option = page.getByRole("option", { name: "新建项目", exact: true })
     await filter.click()
-    await page.getByRole("listbox").waitFor()
-    assert.equal(await option.count(), 0)
-    await page.keyboard.press("Escape")
-    await page.getByRole("listbox").waitFor({ state: "hidden" })
-    await workspace.click()
     await option.waitFor()
-    assert.deepEqual((await page.getByRole("option").allTextContents()).slice(0, 2), ["新建项目", "无项目"])
+    assert.deepEqual((await page.getByRole("option").allTextContents()).slice(0, 3), ["全部项目", "新建项目", "无项目"])
     const create = page.getByRole("dialog", { name: "新建项目" })
     await option.click()
     await create.getByRole("button", { name: "取消" }).click()
     await create.waitFor({ state: "hidden" })
-    assert.equal(await workspace.innerText(), original)
     assert.equal(await filter.innerText(), originalFilter)
-    await workspace.click()
+    await filter.click()
     await option.click()
     await create.getByRole("button", { name: "保存" }).click()
     assert.ok(await create.isVisible())
@@ -131,6 +126,8 @@ describe("Task 执行面板", () => {
     await create.waitFor({ state: "hidden" })
     const saved = () => db.prepare("SELECT * FROM projects WHERE name='只填名称'").get()!
     assert.equal(saved().local_path, null)
+    assert.equal(await filter.innerText(), "只填名称")
+    assert.equal(await page.evaluate(() => localStorage.getItem("remy.space")), originalSpace)
     const open = async () => {
       await page.getByRole("button", { name: "项目操作" }).click()
       await page.getByRole("menuitem", { name: "新建项目" }).waitFor()
@@ -173,7 +170,7 @@ describe("Task 执行面板", () => {
     assert.equal(saved().t3_project_id, null)
     assert.equal(saved().description, "随卡片交给 T3")
     assert.equal(saved().icon, "🍳")
-    assert.equal(saved().color, "blue")
+    assert.equal(saved().identity_color, "blue")
     assert.deepEqual(JSON.parse(String(saved().default_t3_engine_json)), T3_ENGINE_PRESETS[1].engine)
   })
 
@@ -225,20 +222,64 @@ describe("Task 执行面板", () => {
   })
 
   it("缺少项目目录时提供设置入口，读取出错后可在原位重试", async (t) => {
-    const { page, panel, title, tool } = await fixture(t, false)
+    const { page, panel, title, tab, log } = await fixture(t, false)
     await page.goto("/board")
     await title.click()
     await page.route("**/api/tasks/*/t3", (route) => route.fulfill({
       status: 503, json: { error: { code: "internal_error", message: "模拟读取失败" } },
     }))
-    await tool("T3 批次").click()
-    await panel.getByText("模拟读取失败").waitFor()
+    await log.click()
+    await tab("T3 批次").click()
+    const batches = panel.getByRole("tabpanel", { name: "T3 批次" })
+    await batches.getByText("模拟读取失败").waitFor()
     await page.unroute("**/api/tasks/*/t3")
-    await panel.getByRole("button", { name: "重试" }).click()
+    await batches.getByRole("button", { name: "重试" }).click()
     await panel.getByText("需要配置 T3 项目").waitFor()
     assert.equal(await panel.getByRole("button", { name: "派发到 T3" }).count(), 0)
     await panel.getByRole("button", { name: "编辑项目" }).click()
-    await page.getByRole("dialog", { name: "编辑项目" }).getByLabel("本机目录").waitFor()
+    const settings = page.getByRole("dialog", { name: "编辑项目" })
+    await settings.getByLabel("本机目录").waitFor()
+    await page.keyboard.press("Escape")
+    await settings.waitFor({ state: "hidden" })
+    await panel.getByRole("button", { name: "编辑项目" }).and(page.locator(":focus")).waitFor()
+  })
+
+  it("长批次列表在日志内独立滚动，切换菜单和缩窄窗口后仍能操作末项", async (t) => {
+    const { page, panel, tab, c, task, dir } = await fixture(t)
+    for (let i = 1; i <= 10; i++) createBatch(c, task.id, { title: "校对第 " + i + " 章", required: false })
+    await page.goto("/board")
+    await page.getByRole("button", { name: "执行日志 · " + task.title }).click()
+    const stages = tab("执行阶段")
+    await stages.and(page.locator(":focus")).waitFor()
+    await stages.press("ArrowDown")
+    await tab("T3 批次").and(page.locator(":focus")).waitFor()
+    await page.keyboard.press("Enter")
+    const last = panel.getByRole("region", { name: "校对第 10 章" })
+    const content = panel.getByRole("tabpanel", { name: "T3 批次" })
+    await last.waitFor()
+    for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 580 }]) {
+      await page.setViewportSize(viewport)
+      await tab("执行阶段").click()
+      await panel.getByRole("group", { name: "全部执行阶段" }).waitFor()
+      const width = (await panel.getByRole("tabpanel", { name: "执行阶段" }).boundingBox())!.width
+      await tab("T3 批次").click()
+      await last.waitFor()
+      assert.equal((await content.boundingBox())!.width, width)
+      assert.ok(await content.evaluate((el) => el.clientHeight <= 680 && el.scrollHeight > el.clientHeight
+        && el.scrollWidth <= el.clientWidth && el.scrollTop === 0))
+      const menu = panel.getByRole("tablist")
+      const before = await menu.boundingBox()
+      const dispatch = last.getByRole("button", { name: "派发到 T3" })
+      await dispatch.scrollIntoViewIfNeeded()
+      assert.ok(await content.evaluate((el) => el.scrollTop > 0))
+      assert.deepEqual(await menu.boundingBox(), before)
+      await dispatch.click()
+      const preview = page.getByRole("dialog", { name: "确认派发到 T3" })
+      await preview.getByText(/仅此批次 · 校对第 10 章/).waitFor()
+      await page.keyboard.press("Escape")
+      await dispatch.and(page.locator(":focus")).waitFor()
+    }
+    assert.ok(!existsSync(join(dir, "commands")))
   })
 
   it("项目设置打开即显示自定义主控，取消、删除选项和恢复默认都不会回写旧草稿", async (t) => {
@@ -349,10 +390,11 @@ describe("Task 执行面板", () => {
   })
 
   it("派发前核对范围与路径，按原编号重试，区分等待和漏报并向原会话续发", async (t) => {
-    const { page, panel, title, tool, db, task, dir } = await fixture(t)
+    const { page, panel, title, tab, log, db, task, dir } = await fixture(t)
     await page.goto("/board")
     await title.click()
-    await tool("T3 批次").click()
+    await log.click()
+    await tab("T3 批次").click()
     const dispatch = panel.getByRole("button", { name: "派发到 T3" })
     await dispatch.click()
     const dialog = page.getByRole("dialog", { name: "确认派发到 T3" })
@@ -407,7 +449,8 @@ describe("Task 执行面板", () => {
     await page.setViewportSize({ width: 390, height: 800 })
     await page.emulateMedia({ colorScheme: "dark" })
     await title.click()
-    await tool("T3 批次").click()
+    await log.click()
+    await tab("T3 批次").click()
     await panel.getByText("阶段待同步").waitFor()
     assert.ok(await panel.evaluate((el) => {
       const rect = el.getBoundingClientRect()
@@ -416,10 +459,11 @@ describe("Task 执行面板", () => {
   })
 
   it("项目设置变更后，重试仍显示原派发项目并可更正工作树起点", async (t) => {
-    const { page, panel, title, tool, db, task, dir } = await fixture(t)
+    const { page, panel, title, tab, log, db, task, dir } = await fixture(t)
     await page.goto("/board")
     await title.click()
-    await tool("T3 批次").click()
+    await log.click()
+    await tab("T3 批次").click()
     await panel.getByRole("button", { name: "派发到 T3" }).click()
     const dialog = page.getByRole("dialog", { name: "确认派发到 T3" })
     await dialog.getByLabel(/工作树起点/).fill("orgin/main")
@@ -432,7 +476,8 @@ describe("Task 执行面板", () => {
     await page.setViewportSize({ width: 390, height: 800 })
     await page.reload()
     await title.click()
-    await tool("T3 批次").click()
+    await log.click()
+    await tab("T3 批次").click()
     await panel.getByRole("button", { name: "重试派发" }).click()
     const retry = page.getByRole("dialog", { name: "核对并重试派发" })
     await retry.getByText("原派发项目").waitFor()
@@ -458,7 +503,7 @@ describe("Task 执行面板", () => {
   })
 
   it("按批次预览回报和证据，主线独立推进，只等待必需批次并保留人工验收", async (t) => {
-    const { page, panel, title, tool, db, c, task } = await fixture(t)
+    const { page, panel, title, tab, log, db, c, task } = await fixture(t)
     const batch = withTransaction(db, () => {
       for (let revision = 1; revision <= 4; revision++) {
         transition(c, task.streamId!, { action: "advance", expectedStageRevision: revision })
@@ -483,10 +528,11 @@ describe("Task 执行面板", () => {
     await page.keyboard.press("Escape")
     await preview.waitFor({ state: "hidden" })
     await title.press("Enter")
-    await tool("流转日志／追溯").click()
+    await log.click()
+    await tab("流转日志／追溯").click()
     await panel.getByText(/mapping\.csv/).waitFor()
     assert.match(await panel.innerText(), /T3 → Remy/)
-    await tool("执行阶段").click()
+    await tab("执行阶段").click()
     await panel.getByRole("button", { name: "推进至测试" }).click()
     const accept = panel.getByRole("button", { name: "推进至人工验收" })
     await accept.waitFor()
@@ -495,7 +541,7 @@ describe("Task 执行面板", () => {
     assert.equal(latest.stage, "plan")
     assert.equal(latest.streams[0].stage, "testing")
     assert.equal(latest.streams[0].stageRevision, 6)
-    await tool("T3 批次").click()
+    await tab("T3 批次").click()
     await panel.getByRole("button", { name: "新建批次" }).click()
     const form = page.getByRole("dialog", { name: "新建批次" })
     await form.getByLabel("批次名称").fill("附加示例")
@@ -513,7 +559,7 @@ describe("Task 执行面板", () => {
     }
     await row.getByText("已交付").waitFor()
     assert.equal(taskExecution(db, task.id).stage, "testing")
-    await tool("执行阶段").click()
+    await tab("执行阶段").click()
     await accept.click()
     await panel.getByRole("button", { name: "人工验收", exact: true }).click()
     await page.getByRole("alertdialog").getByRole("button", { name: "取消" }).click()
@@ -633,14 +679,15 @@ describe("Task 执行面板", () => {
   })
 
   it("目标版本保存失败先保留改动，重试成功后才能按新版本交接", async (t) => {
-    const { page, title, task, tool, panel, c, db, dir } = await fixture(t)
+    const { page, title, task, c, db, dir } = await fixture(t)
+    const panel = page.locator(".detail-subpanel[data-open]")
     updateNode(c, task.id, { targetVersion: "v1" })
     const path = "**/api/nodes/" + task.id
     await page.route(path, (route) => route.request().method() !== "PATCH" ? route.continue() :
       route.fulfill({ status: 503, json: { error: { code: "busy", message: "暂时无法保存目标版本" } } }))
     await page.goto("/board")
     await title.click()
-    await tool("属性").click()
+    await page.getByRole("toolbar", { name: "详情操作" }).getByRole("button", { name: "属性" }).click()
     await panel.getByLabel("目标版本").fill("v2")
     await page.keyboard.press("Escape")
     await panel.waitFor({ state: "hidden" })
@@ -776,11 +823,10 @@ describe("Task 执行面板", () => {
     updateNode(c, task.id, { bodyMd: "有变化\n" + "验收".repeat(4000), expectedBodyRevision: task.bodyRevision })
     await confirm.click()
     await dialog.getByRole("button", { name: "刷新预览" }).click()
-    await dialog.getByRole("button", { name: /核对卡片详情/ }).click()
-    await dialog.getByText(/有变化/).waitFor()
+    await dialog.getByRole("region", { name: "交接内容" }).getByText(/有变化/).waitFor()
     assert.ok(!existsSync(join(dir, "commands")))
     assert.ok(await dialog.evaluate((element) => {
-      const body = element.querySelector("dl")!.parentElement!
+      const body = element.querySelector('[aria-label="交接内容"]')!
       const footer = element.querySelector('[data-slot="dialog-footer"]')!
       return element.scrollWidth <= element.clientWidth && body.scrollHeight > body.clientHeight
         && footer.getBoundingClientRect().bottom <= innerHeight

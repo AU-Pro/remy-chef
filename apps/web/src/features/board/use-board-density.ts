@@ -82,8 +82,9 @@ function firstVisibleTask(scroll: HTMLElement) {
   const top = scroll.querySelector("[data-board-header]")?.getBoundingClientRect().bottom ?? viewport.top
   for (const item of scroll.querySelectorAll<HTMLElement>("[data-slot=kanban-item][data-value]")) {
     const rect = item.getBoundingClientRect()
+    // A wider density may clip this same card's right edge on narrow boards.
     if (rect.top >= top && rect.left >= viewport.left &&
-        rect.right <= viewport.left + scroll.clientWidth && rect.bottom <= viewport.top + scroll.clientHeight) {
+        rect.left < viewport.left + scroll.clientWidth && rect.bottom <= viewport.top + scroll.clientHeight) {
       const lane = item.closest<HTMLElement>("[data-lane-scroll]")
       const laneRect = lane?.getBoundingClientRect()
       if (laneRect && (rect.top < laneRect.top || rect.bottom > laneRect.bottom)) continue
@@ -97,6 +98,24 @@ function firstVisibleTask(scroll: HTMLElement) {
     }
   }
   return null
+}
+
+type TaskAnchor = ReturnType<typeof firstVisibleTask>
+
+function taskElement(scroll: HTMLElement, id: string) {
+  return scroll.querySelector(`[data-slot=kanban-item][data-value="${CSS.escape(id)}"]`)
+}
+
+function readingAnchor(scroll: HTMLElement, previous: TaskAnchor) {
+  // Compact cards can reveal another full card above the one we just positioned.
+  // Keep reading the same card until scrolling or a layout change moves it.
+  if (previous && !previous.laneId) {
+    const rect = taskElement(scroll, previous.id)?.getBoundingClientRect()
+    const viewport = scroll.getBoundingClientRect()
+    if (rect && Math.abs(rect.top - viewport.top - previous.top) <= 1 &&
+        Math.abs(rect.left - viewport.left - previous.left) <= 1) return previous
+  }
+  return firstVisibleTask(scroll)
 }
 
 function blockedTarget(target: EventTarget | null) {
@@ -128,13 +147,14 @@ export function useBoardDensity({
   draggingRef.current = dragging
   const acc = useRef(createDensityAccumulator())
 
-  const anchor = useRef<ReturnType<typeof firstVisibleTask>>(null)
+  const anchor = useRef<TaskAnchor>(null)
+  const lastRestored = useRef<TaskAnchor>(null)
   useLayoutEffect(() => {
     const scroll = scrollRef.current
     const saved = anchor.current
     anchor.current = null
     if (!scroll || !saved) return
-    const item = scroll.querySelector(`[data-slot=kanban-item][data-value="${CSS.escape(saved.id)}"]`)
+    const item = taskElement(scroll, saved.id)
     if (!item) return
     // Restore the independent lane first, then measure the remaining board displacement.
     if (saved.laneId && saved.laneOffsetTop !== undefined) {
@@ -148,12 +168,13 @@ export function useBoardDensity({
     const viewport = scroll.getBoundingClientRect()
     const rect = item.getBoundingClientRect()
     scroll.scrollBy(rect.left - viewport.left - saved.left, rect.top - viewport.top - saved.top)
+    lastRestored.current = saved
   }, [density, scrollRef, zoom])
 
   const apply = useCallback((next: BoardDensity, announce: boolean) => {
     if (next === densityRef.current) return
     onBeforeChange?.()
-    anchor.current = scrollRef.current && firstVisibleTask(scrollRef.current)
+    anchor.current = scrollRef.current && readingAnchor(scrollRef.current, lastRestored.current)
     densityRef.current = next
     setDensityState(next)
     localStorage.setItem(DENSITY_KEY, next)

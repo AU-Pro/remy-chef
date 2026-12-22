@@ -64,7 +64,7 @@ function entries(db: DB, thresholds: CryoThresholds, projectId?: string | null, 
   // Thawing restarts the cooling period without changing the date of actual work.
   const active = rows<Entry>(db, `
     SELECT n.id,n.title,n.node_kind,n.project_id,p.name AS project_name,n.status,n.cryo_override,n.last_progress_at,
-      n.importance,n.urgency,n.card_color,${taskStageSql} AS stage,
+      n.importance,n.urgency,n.mark_color AS card_color,n.icon,n.icon_color,n.target_version,${taskStageSql} AS stage,
       MAX(n.last_progress_at,COALESCE(${lastThawSql},n.last_progress_at)) AS cooling_since,
       (SELECT payload_json FROM activity_events WHERE node_id=n.id AND type=?
        ORDER BY occurred_at DESC,rowid DESC LIMIT 1) AS reminder_json

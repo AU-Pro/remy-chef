@@ -1,66 +1,16 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { GitMerge, History, ListChecks, MessagesSquare, SlidersHorizontal, Snowflake, Sun, X } from "lucide-react"
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { GitMerge, SlidersHorizontal, Snowflake, Sun, X } from "lucide-react"
 import { InlineDetailRail } from "@/app/workbench-state"
-import { saveVersion, useVersionRecovery, versionEdits, versionKey } from "./target-version"
-import type { Detail, Process, WorkNode } from "@remy/shared"
-import { act, write } from "@/lib/api"
+import { useVersionRecovery } from "./target-version"
+import type { Detail, Process } from "@remy/shared"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Field, OptionSelect, type Option } from "@/components/common"
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
-import { CardColorPicker } from "@/features/board/card-color-picker"
+import { CardProperties, TaskPropertyActions } from "./card-properties"
 import type { InspectorActions } from "./inspector-parts"
 import { RequirementTools } from "./node-editor"
-import { TaskStages, TaskHistory } from "./task-process-card"
-import { ExecutionData } from "./execution"
-import { TaskBatches } from "./task-batches"
+import { TaskLogButton } from "./task-log"
 import { freezeControl } from "./node-actions"
 import { NodeConversion } from "./node-conversion"
-
-const levels: Option[] = ["未标记", "低", "中", "高"].map((v, i) => [String(i), v])
-
-function Properties({ n }: { n: WorkNode }) {
-  const [value, setValue] = useState(() =>
-    versionEdits.get(n.id)?.value ?? localStorage.getItem(versionKey(n.id)) ?? n.targetVersion ?? "")
-  useEffect(() => () => saveVersion(n.id), [n.id])
-  return (
-    <>
-      <div className="grid grid-cols-2 gap-2">
-        {(["importance", "urgency"] as const).map((key, i) => (
-          <Field key={key} label={i ? "紧急度" : "重要度"}>
-            <OptionSelect
-              label={i ? "紧急度" : "重要度"}
-              size="default"
-              className="w-full"
-              value={String(n[key])}
-              options={levels}
-              onValueChange={(v) =>
-                void act(() => write("/nodes/" + n.id, "PATCH", { [key]: Number(v) }))
-              }
-            />
-          </Field>
-        ))}
-        <Field label="目标版本" className="col-span-2">
-          <Input
-            value={value}
-            placeholder="例如 v0.5"
-            onBlur={() => saveVersion(n.id)}
-            onChange={(event) => {
-              const text = event.currentTarget.value
-              const edit = versionEdits.get(n.id) ?? { saved: n.targetVersion ?? "", value: "" }
-              localStorage.setItem(versionKey(n.id), text)
-              edit.value = text
-              versionEdits.set(n.id, edit)
-              setValue(text)
-            }}
-          />
-        </Field>
-      </div>
-      <NodeConversion node={n} />
-      {n.nodeKind === "task" && <CardColorPicker n={n} />}
-    </>
-  )
-}
 
 export function DetailRail({ d, p }: { d: Detail | Process; p: InspectorActions }) {
   const [active, setActive] = useState<{ label: string; pinned: boolean } | null>(null)
@@ -147,8 +97,7 @@ export function DetailRail({ d, p }: { d: Detail | Process; p: InspectorActions 
           data-rail-pinned={pinned || undefined}
           initialFocus={pinned}
           finalFocus={pinned}
-          className={"detail-subpanel max-w-[calc(100vw-24px)] overflow-auto overscroll-contain " +
-            (label === "执行阶段" ? "w-96" : "")}
+          className="detail-subpanel max-w-[calc(100vw-24px)] overflow-auto overscroll-contain"
         >
           <div className="flex shrink-0 items-center justify-between gap-2">
             <PopoverTitle className="font-semibold tracking-tight">{label}</PopoverTitle>
@@ -183,39 +132,22 @@ export function DetailRail({ d, p }: { d: Detail | Process; p: InspectorActions 
       }}
     >
       {"history" in d ? (
-        <>
-          {tool("执行阶段", <ListChecks />,
-            <ExecutionData taskId={n.id}>
-              {(execution) => <TaskStages d={d} execution={execution} />}
-            </ExecutionData>,
-          )}
-          {tool("T3 批次", <MessagesSquare />,
-            <ExecutionData taskId={n.id}>
-              {(execution) => <TaskBatches task={n} execution={execution} />}
-            </ExecutionData>,
-          )}
-          {tool("流转日志／追溯", <History />,
-            <ExecutionData taskId={n.id}>
-              {(execution) => <TaskHistory d={d} p={p} execution={execution} />}
-            </ExecutionData>,
-          )}
-        </>
+        <TaskLogButton node={n} />
       ) : (
         n.nodeKind === "requirement" &&
         tool("来源与子 Task", <GitMerge />, <RequirementTools d={d} p={p} />)
       )}
-      {tool("属性", <SlidersHorizontal />, <Properties n={n} />)}
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        aria-label={freeze.label}
-        title={freeze.label}
-        disabled={freeze.disabled}
-        onClick={freeze.onClick}
-      >
-        {n.status === "snoozed" ? <Sun /> : <Snowflake />}
-      </Button>
+      {tool("属性", <SlidersHorizontal />, <>
+        <CardProperties n={n} />
+        <NodeConversion node={n} />
+        {n.nodeKind === "task" && <TaskPropertyActions node={n} />}
+      </>)}
+      {n.nodeKind !== "task" && (
+        <Button type="button" size="icon-sm" variant="ghost"
+          aria-label={freeze.label} title={freeze.label} disabled={freeze.disabled} onClick={freeze.onClick}>
+          {n.status === "snoozed" ? <Sun /> : <Snowflake />}
+        </Button>
+      )}
     </div>
   )
 }

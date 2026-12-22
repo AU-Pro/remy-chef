@@ -186,9 +186,9 @@ export function move(c: Context, v: S.BoardMove) {
     let action: TransitionAction | undefined
     let toStage: S.Stage | undefined
     if (bound.includes("completed") && task.stage !== "completed") {
-      if (v.action !== "accept" || task.stage !== "human_accept")
-        conflict("必须到达人工验收并确认完成")
-      action = "accept"
+      if (v.action === "complete") action = "complete"
+      else if (v.action === "accept" && task.stage === "human_accept") action = "accept"
+      else conflict("请确认直接完成，或在人工验收阶段验收通过")
       toStage = "completed"
     } else if (
       task.stage === "human_accept" &&

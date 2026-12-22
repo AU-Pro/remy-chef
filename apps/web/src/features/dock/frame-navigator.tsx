@@ -169,7 +169,7 @@ export function RequirementFocusList({ dismiss }: { dismiss?: () => void }) {
     dismiss?.()
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div role="group" aria-label="按需求聚焦" className="flex min-h-0 flex-1 flex-col gap-2">
       <Heading>按需求聚焦</Heading>
       {q.error ? <Failure error={q.error} retry={q.refetch} /> : !q.data ? (
         <RowsSkeleton />

@@ -1,6 +1,8 @@
-import { ChevronDown, ChevronRight, Plus, Send } from "lucide-react"
+import type { CSSProperties, MouseEventHandler } from "react"
+import { ChevronDown, ChevronRight, Plus, Send, Settings, type LucideIcon } from "lucide-react"
 import { type Board, type BoardTask, type Column, type Project, type WorkNode } from "@remy/shared"
 import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Badge } from "@/components/reui/badge"
 import { Frame } from "@/components/reui/frame"
 import {
@@ -11,7 +13,8 @@ import {
   KanbanItem,
   KanbanOverlay,
 } from "@/components/reui/kanban"
-import { ProjectIdentity } from "@/components/project-identity"
+import { ProjectIdentity, projectColorOf } from "@/components/project-identity"
+import { ProjectHeader } from "./project-sort"
 import { TaskCard } from "./task-card"
 import { useBoardCommit } from "./use-board-commit"
 import type { BoardDensity } from "./use-board-density"
@@ -19,6 +22,27 @@ import { groupTasks, type BoardGroups, type ProjectRow as Row, type QuickFilter 
 import type { BoardView } from "@remy/shared"
 
 const priorityVariant = { P0: "destructive-light", P1: "warning-light", P2: "info-light" } as const
+
+function ProjectAction({ icon: Icon, label, tooltip = label, disabledReason, onClick }: {
+  icon: LucideIcon
+  label: string
+  tooltip?: string
+  disabledReason?: string
+  onClick: MouseEventHandler<HTMLButtonElement>
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger render={
+        <Button type="button" size="icon-xs" variant="outline" aria-label={label}
+          disabled={!!disabledReason} focusableWhenDisabled className="aria-disabled:opacity-50"
+          onClick={onClick} />
+      }>
+        <Icon aria-hidden />
+      </TooltipTrigger>
+      <TooltipContent>{tooltip}{disabledReason && `（${disabledReason}）`}</TooltipContent>
+    </Tooltip>
+  )
+}
 
 export function ProjectRow({
   row,
@@ -36,6 +60,7 @@ export function ProjectRow({
   columnDrag,
   historyScope,
   highlight,
+  sortIndex,
   onToggle,
   onCreateTask,
   onLaunchNext,
@@ -60,6 +85,7 @@ export function ProjectRow({
   columnDrag: boolean
   historyScope: string
   highlight: { id: string; seq: number } | null
+  sortIndex?: number
   onToggle: (key: string) => void
   onCreateTask: (projectId: string | null) => void
   onLaunchNext: (task: BoardTask, trigger: HTMLElement) => void
@@ -81,14 +107,23 @@ export function ProjectRow({
     canEdit: false,
     setGroups,
   })
+  const color = projectColorOf(row.project)
+  const tone = color && !color.startsWith("#") ? `var(--color-${color}-500)` : color
   const progress = row.total ? Math.round((row.completed / row.total) * 100) : 0
   return (
     <section
       data-project-key={row.key}
       inert={columnDrag}
-      className="flex w-max min-w-full flex-col gap-1 inert:opacity-60"
+      className="relative flex w-max min-w-full flex-col gap-1 inert:opacity-60"
     >
-      <header inert={dragging} className="sticky left-0 z-10 flex w-[min(100cqw,42rem)] flex-wrap items-center gap-2 bg-surface py-0.5">
+      <ProjectHeader
+        row={row}
+        sortIndex={sortIndex}
+        dragging={dragging}
+        data-project-color={color}
+        style={tone ? { "--project-tone": tone } as CSSProperties : undefined}
+        className="sticky left-0 z-10 flex w-[min(100cqw,42rem)] flex-wrap items-center gap-2 bg-surface py-1.5 pl-1"
+      >
         <Button
           type="button"
           size="icon-xs"
@@ -99,13 +134,13 @@ export function ProjectRow({
         >
           {collapsed ? <ChevronRight /> : <ChevronDown />}
         </Button>
-        <ProjectIdentity project={row.project} name={row.project?.name ?? "无项目"} />
-        <span className="h-1 w-16 overflow-hidden rounded-full bg-muted" aria-hidden>
+        <ProjectIdentity project={row.project} />
+        <span data-project-progress className="h-1 w-16 overflow-hidden rounded-full bg-muted" aria-hidden>
           <span className="block h-full bg-primary" style={{ width: progress + "%" }} />
         </span>
         <span className="text-xs text-muted-foreground tabular-nums">{row.completed}/{row.total}</span>
         {row.highestPriority && (
-          <Badge variant={priorityVariant[row.highestPriority]}>{row.highestPriority}</Badge>
+          <Badge variant={priorityVariant[row.highestPriority]} className="dark:[--info:var(--board-tone-primary-title)]">{row.highestPriority}</Badge>
         )}
         {row.needsMe > 0 && (
           <Badge variant="warning-light" aria-label={"需要我 " + row.needsMe}>需要我 {row.needsMe}</Badge>
@@ -113,33 +148,35 @@ export function ProjectRow({
         {row.visibleTasks.length !== row.tasks.length && (
           <span className="text-xs text-muted-foreground tabular-nums">匹配 {row.visibleTasks.length}</span>
         )}
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label={"在" + (row.project?.name ?? "无项目") + "新建 Task"}
-          onClick={() => onCreateTask(row.project?.id ?? null)}
+        <div
+          role="group"
+          aria-label="项目操作"
+          className="inline-flex items-center gap-1"
+          onMouseDown={(event) => event.stopPropagation()}
+          onTouchStart={(event) => event.stopPropagation()}
         >
-          <Plus />
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={!row.nextTask || row.key === "none"}
-          title={row.key === "none" ? "无项目不能派发下一个" : row.nextTask ? "派发下一个" : "没有可派发的 Task"}
-          onClick={(event) => row.nextTask && onLaunchNext(row.nextTask, event.currentTarget)}
-        >
-          <Send />
-          派发下一个
-        </Button>
-        {row.project && (
-          <Button type="button" size="xs" variant="ghost" aria-label={row.project.name + " · 项目设置"}
-            onClick={() => onEditProject(row.project!)}>
-            项目设置
-          </Button>
-        )}
-      </header>
+          <ProjectAction
+            icon={Plus}
+            label={"在" + (row.project?.name ?? "无项目") + "新建 Task"}
+            tooltip="新建 Task"
+            onClick={() => onCreateTask(row.project?.id ?? null)}
+          />
+          <ProjectAction
+            icon={Send}
+            label="派发下一个"
+            disabledReason={row.key === "none" ? "无项目不能派发下一个" : row.nextTask ? undefined : "没有可派发的 Task"}
+            onClick={(event) => row.nextTask && onLaunchNext(row.nextTask, event.currentTarget)}
+          />
+          {row.project && (
+            <ProjectAction
+              icon={Settings}
+              label={row.project.name + " · 项目设置"}
+              tooltip="项目设置"
+              onClick={() => onEditProject(row.project!)}
+            />
+          )}
+        </div>
+      </ProjectHeader>
       {!collapsed && (
         <Kanban
           className="pointer-events-none flex w-max"
@@ -184,10 +221,9 @@ export function ProjectRow({
                       const lineage = data.lineage[task.id]
                       const dimmed = !!dimFor && lineage?.requirement?.id !== dimFor
                       return (
-                        <KanbanItem value={task.id} key={task.id} data-dimmed={dimmed || undefined} tabIndex={-1}>
+                        <KanbanItem value={task.id} key={task.id} data-dimmed={dimmed || undefined} tabIndex={undefined}>
                           <TaskCard
                             n={task}
-                            project={row.project}
                             column={column}
                             density={density}
                             dimmed={dimmed}
@@ -215,7 +251,6 @@ export function ProjectRow({
                   <TaskCard
                     preview
                     n={task}
-                    project={row.project}
                     column={column}
                     density={density}
                     lineage={data.lineage[task.id]}

@@ -23,6 +23,8 @@ export function StageStepper({ d }: { d: Process }) {
       for (const step of stages.slice(to)) skipped.delete(step)
     } else {
       for (const step of stages.slice(from + 1, to)) skipped.add(step)
+      // A task can be completed directly even while it is awaiting acceptance.
+      if (entry.toStage === "completed" && entry.action !== "accept") skipped.add("human_accept")
     }
   }
   return (

@@ -70,8 +70,9 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       const card = page.locator(view === "canvas" ? ".flow-tile" : "[data-slot=kanban-item] .task-card").filter({ hasText: task.title })
       const group = card.getByRole("group", { name: "任务操作 · " + task.title })
       const edit = group.getByRole("button", { name: "编辑", exact: true })
+      const properties = group.getByRole("button", { name: "卡片属性 · " + task.title })
       const send = group.getByRole("button", { name: launchName })
-      const more = group.getByRole("button", { name: "更多任务操作 · " + task.title })
+      const log = group.getByRole("button", { name: "执行日志 · " + task.title })
       const destination = view === "canvas" ? "去后厨看板" : "回菜品设计台定位"
       const navigate = group.getByRole("button", { name: destination })
       await page.mouse.move(1, 1)
@@ -101,14 +102,15 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       assert.equal(await group.innerText(), "")
       assert.deepEqual(await group.locator("button img.rh-art").evaluateAll((images) =>
         images.map((el) => el.getAttribute("src"))), [
-        "/icons/ui/locate-24.png", "/cursors/pencil.png", "/icons/ui/send-t3-24.png", "/icons/ui/more-24.png",
+        "/icons/ui/locate-24.png", "/cursors/pencil.png", "/icons/ui/send-t3-24.png",
+        "/icons/ui/workbench-settings-24.png", "/scenes/stage/plan.png",
       ])
       assert.ok(await group.locator("button img").evaluateAll(async (images: HTMLImageElement[]) => {
         await Promise.all(images.map((img) => img.decode()))
         return images.every((img) => !img.draggable && img.alt === "" && img.getAttribute("aria-hidden") === "true")
       }))
       assert.equal(await card.locator('[data-slot=button-group], [data-slot=separator]').count(), 0)
-      assert.equal(await group.getByRole("button").count(), 4)
+      assert.equal(await group.getByRole("button").count(), 5)
       assert.equal(await card.getByRole("button", { name: /设置卡片标记色/ }).count(), 0)
       const styles = await card.evaluate((el) => {
         const title = getComputedStyle(el.querySelector(".task-title")!)
@@ -120,8 +122,8 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       assert.equal(styles[2], "info")
       if (view === "canvas") canvasStyles = styles
       else assert.equal(styles[2], canvasStyles?.[2])
-      assert.equal(await group.getByRole("button").count(), 4)
-      for (const button of [navigate, edit, send, more]) {
+      assert.equal(await group.getByRole("button").count(), 5)
+      for (const button of [navigate, edit, send, properties, log]) {
         assert.ok(await button.isVisible())
         assert.ok(await button.isEnabled())
         assert.ok(await button.evaluate((el) => {
@@ -134,7 +136,7 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       await checkOpacity(touch ? "1" : "0")
       const tooltip = (label: string) => page.locator("[data-slot=tooltip-content][data-open]").filter({ hasText: label })
       if (!touch) {
-        for (const [button, label] of [[navigate, destination], [edit, "编辑"], [send, "发送到 T3"], [more, "更多操作"]] as const) {
+        for (const [button, label] of [[navigate, destination], [edit, "编辑"], [send, "发送到 T3"], [log, "执行日志"]] as const) {
           await button.hover()
           await tooltip(label).waitFor()
         }
@@ -145,21 +147,56 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       await navigate.and(focus).waitFor()
       await tooltip(destination).waitFor()
       await checkOpacity("1")
-      if (touch) await more.tap()
-      else await more.press("ArrowDown")
-      const menu = page.getByRole("menu")
-      await menu.getByRole("menuitem", { name: "冻结" }).waitFor()
-      await menu.getByRole("menuitem", { name: "归档" }).waitFor()
-      const changeColor = menu.getByRole("menuitem", { name: "改色" })
-      if (touch) await changeColor.tap()
-      else await changeColor.press("Enter")
-      const color = page.getByRole("radio", { name: "天青" })
-      await color.waitFor()
+      if (touch) await properties.tap()
+      else await properties.press("Enter")
+      const props = page.locator('[data-slot="popover-content"][data-open]').filter({
+        has: page.getByRole("button", { name: "归档", exact: true }),
+      })
+      await props.getByRole("button", { name: "冻结" }).waitFor()
+      await props.getByRole("button", { name: "归档" }).waitFor()
+      const color = props.getByRole("radio", { name: "天青" })
       assert.ok(await color.isChecked())
-      if (!touch) await page.getByRole("radio").and(focus).waitFor()
+      if (!touch) {
+        await color.focus()
+        await color.and(focus).waitFor()
+      }
       await page.keyboard.press("Escape")
       await color.waitFor({ state: "hidden" })
-      await more.and(focus).waitFor()
+      await properties.and(focus).waitFor()
+      if (touch) await log.tap()
+      else await log.press("Enter")
+      const journal = page.getByRole("dialog", { name: "执行日志", exact: true })
+      await journal.getByText(task.title, { exact: true }).waitFor()
+      const tabs = journal.getByRole("tablist")
+      const panel = journal.getByRole("tabpanel")
+      await panel.getByRole("button", { name: "推进至规划" }).waitFor()
+      assert.equal(await journal.getByRole("tab", { selected: true }).getAttribute("aria-label"), "执行阶段")
+      assert.equal((await tabs.getAttribute("aria-orientation")) ?? "horizontal", touch ? "horizontal" : "vertical")
+      const menuBox = (await tabs.boundingBox())!
+      const contentBox = (await panel.boundingBox())!
+      assert.ok(contentBox.height <= 680)
+      assert.ok(touch ? menuBox.y + menuBox.height <= contentBox.y : menuBox.x + menuBox.width <= contentBox.x)
+      assert.ok(await journal.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+      await capture(journal, "log-" + view + "-" + viewport.width)
+      await activate(journal.getByRole("tab", { name: "T3 批次" }))
+      const add = journal.getByRole("button", { name: "新建批次" })
+      await activate(add)
+      const batch = page.getByRole("dialog", { name: "新建批次" })
+      await batch.getByLabel("批次名称").fill("取消测试")
+      await page.keyboard.press("Escape")
+      await batch.waitFor({ state: "hidden" })
+      await add.and(focus).waitFor()
+      const launch = journal.getByRole("button", { name: "派发到 T3" })
+      await activate(launch)
+      await dialog.getByText("test-kitchen").waitFor()
+      await page.keyboard.press("Escape")
+      await dialog.waitFor({ state: "hidden" })
+      await launch.and(focus).waitFor()
+      await activate(journal.getByRole("tab", { name: "流转日志／追溯" }))
+      await panel.getByText(/开始执行/).waitFor()
+      await page.keyboard.press("Escape")
+      await journal.waitFor({ state: "hidden" })
+      await log.and(focus).waitFor()
       assert.equal(await inspector.count(), 0)
       assert.equal(await page.locator(".react-flow__node.selected").count(), 0)
       await activate(send)
@@ -172,7 +209,21 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       await activate(edit)
       assert.equal(await inspector.getByRole("textbox", { name: "标题", exact: true }).inputValue(), task.title)
       const frame = page.locator(".inspector-frame")
-      await frame.getByRole("toolbar", { name: "详情操作" }).waitFor()
+      const toolbar = frame.getByRole("toolbar", { name: "详情操作" })
+      await toolbar.waitFor()
+      assert.deepEqual(await toolbar.getByRole("button").evaluateAll((buttons) =>
+        buttons.map((button) => button.getAttribute("aria-label"))), ["执行日志", "属性"])
+      const detailLog = toolbar.getByRole("button", { name: "执行日志" })
+      await activate(detailLog)
+      await journal.getByRole("tab", { name: "执行阶段", selected: true }).waitFor()
+      await activate(journal.getByRole("button", { name: "关闭执行日志" }))
+      await detailLog.and(focus).waitFor()
+      await activate(toolbar.getByRole("button", { name: "属性" }))
+      await props.getByRole("button", { name: "冻结" }).waitFor()
+      await props.getByRole("button", { name: "归档" }).waitFor()
+      assert.ok(await color.isChecked())
+      await page.keyboard.press("Escape")
+      await props.waitFor({ state: "hidden" })
       await capture(frame, "details-" + view + "-" + viewport.width)
       const details = await frame.evaluate((el) =>
         [el, el.querySelector("[data-slot=frame]")!, el.querySelector("[data-slot=frame-panel]")!, el.querySelector(".detail-rail")!].map((item) => {
@@ -185,10 +236,11 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
         assert.deepEqual(details, canvasInspector)
         assert.equal((await frame.boundingBox())!.height, viewport.height - 24)
         if (!touch) {
-          await page.getByRole("button", { name: "看板模板操作" }).click()
-          await menu.getByRole("menuitem", { name: "新增泳道列" }).waitFor()
+          await page.getByRole("button", { name: "新增泳道列" }).click()
+          const addColumn = page.getByRole("dialog", { name: "新增泳道列" })
+          await addColumn.waitFor()
           await page.keyboard.press("Escape")
-          await menu.waitFor({ state: "hidden" })
+          await addColumn.waitFor({ state: "hidden" })
         }
       }
       assert.equal(await dialog.count(), 0)
@@ -203,7 +255,7 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       await send.and(focus).waitFor()
 
       if (view === "board" && !touch) {
-        const handle = card.getByRole("button", { name: "拖动" + task.title })
+        const handle = card.getByRole("button", { name: task.title, exact: true })
         await dialog.waitFor({ state: "detached" })
         const box = (await handle.boundingBox())!
         const height = (await card.boundingBox())!.height
@@ -215,9 +267,9 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
         const preview = page.locator(".task-card[inert]")
         await preview.waitFor()
         assert.ok(await edit.isDisabled() && await send.isDisabled())
-        assert.ok(await more.isDisabled() && await navigate.isDisabled())
+        assert.ok(await log.isDisabled() && await navigate.isDisabled() && await properties.isDisabled())
         assert.equal(await card.locator("button.task-title").evaluate((el) => getComputedStyle(el).pointerEvents), "none")
-        assert.equal(await preview.locator(".task-actions button").count(), 4)
+        assert.equal(await preview.locator(".task-actions button").count(), 5)
         assert.equal(await preview.locator(".task-actions button:enabled").count(), 0)
         assert.ok(Math.abs((await preview.boundingBox())!.height - height) <= 8)
         await page.keyboard.press("Escape")
@@ -228,10 +280,14 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
         await page.getByTestId("rf__node-" + task.id).waitFor()
       } else if (view === "board") {
         const projectFilter = page.getByRole("combobox", { name: "项目筛选" })
-        await page.getByRole("button", { name: "清除项目筛选" }).tap()
+        await page.getByRole("button", { name: "打开工作台导航" }).tap()
+        await projectFilter.tap()
+        await page.getByRole("option", { name: "全部项目" }).tap()
         await projectFilter.and(focus).waitFor()
         assert.equal(await projectFilter.innerText(), "全部项目")
-        assert.equal(await page.getByRole("listbox").count(), 0)
+        await page.getByRole("listbox").waitFor({ state: "hidden" })
+        await page.keyboard.press("Escape")
+        await projectFilter.waitFor({ state: "hidden" })
 
         const title = card.locator("button.task-title")
         await title.tap()

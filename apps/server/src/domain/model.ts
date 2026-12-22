@@ -90,10 +90,10 @@ export function storedEngine(json: string | null) {
   return result.success ? normalizeT3Engine(result.data) : null
 }
 
-type ProjectRow = Omit<Project, "defaultT3Engine"> & { defaultT3EngineJson: string | null }
+type ProjectRow = Omit<Project, "defaultT3Engine"> & { defaultT3EngineJson: string | null; identityColor: Project["color"] }
 
-function projectFromRow({ defaultT3EngineJson, ...row }: ProjectRow): Project {
-  return { ...row, defaultT3Engine: storedEngine(defaultT3EngineJson) }
+function projectFromRow({ defaultT3EngineJson, identityColor, ...row }: ProjectRow): Project {
+  return { ...row, color: identityColor, defaultT3Engine: storedEngine(defaultT3EngineJson) }
 }
 
 export function projects(db: DB) {
@@ -135,7 +135,7 @@ export const taskStageSql = `(SELECT w.stage FROM task_work_streams w
   ORDER BY CASE w.stage ${stageOrder} END LIMIT 1)`
 
 export function allNodes(db: DB, where: string, ...params: Value[]) {
-  type Card = Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status">
+  type Card = Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status"> & { markColor: WorkNode["cardColor"] }
   const cards = rows<Card>(
     db,
     `SELECT n.*,p.name AS project_name,s.id AS stream_id,${taskStageSql} AS stage,s.stage_revision,s.round_no,
@@ -149,10 +149,11 @@ export function allNodes(db: DB, where: string, ...params: Value[]) {
     ...params,
   )
   const signals = taskSignals(db, cards)
-  return cards.map((card): WorkNode => {
+  return cards.map(({ markColor, ...card }): WorkNode => {
     const signal = signals.get(card.id)
     return {
       ...card,
+      cardColor: markColor,
       attention: signal?.attention ?? null,
       t3Status: signal?.status ?? null,
       t3DeepLink: signal?.deepLink ?? null,

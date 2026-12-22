@@ -1,6 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import type { BoardMove, WorkNode } from "../packages/shared/src"
+import { transition } from "../apps/server/src/domain/stages"
 import { move } from "../apps/server/src/domain/board"
 import { context } from "../apps/server/src/domain/model"
 import { setup, snapshot } from "./support"
@@ -444,4 +445,121 @@ it("全局矩阵按项目完整顺序核对相邻卡，拒绝跨项目、隐藏�
   await req("POST", "/board/moves", command)
   const board = await req("GET", "/board?track=global&filter=all")
   assert.deepEqual(board.tasks.map((n: WorkNode) => n.id), [first.id, other.id, hidden.id, moving.id, last.id])
+})
+
+describe("人工直接完成", () => {
+  it("从看板完成已派发主线，同步双轨，保留待回报并只记真实起止", async (t) => {
+    const { req, db } = setup(t)
+    const project = await req("POST", "/projects", { name: "自定义流程" }, 201)
+    await req("PUT", "/projects/" + project.id + "/board-mode", { mode: "custom" })
+    const parent = await req("POST", "/nodes", { projectId: project.id, nodeKind: "requirement", title: "单独完结" }, 201)
+    const task = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "直接完成" }, 201)
+    const other = await req("POST", "/nodes", { nodeKind: "task", title: "列内邻居" }, 201)
+    const cmd = { action: "complete", expectedStageRevision: 1 }
+    await req("POST", "/streams/" + other.streamId + "/stage", cmd)
+    db.prepare(`INSERT INTO t3_thread_links(id,stream_id,dispatch_code,is_stage_writer,sync_state,awaiting_report)
+      VALUES('pending',?,'dispatch',1,'stage_pending',1)`).run(task.streamId)
+    const completed = await req("POST", "/board/moves", {
+      ...drag(task, "global_done"), ...cmd, beforeTaskId: other.id,
+    })
+    assert.deepEqual([completed.status, completed.stage, completed.stageRevision, completed.roundNo],
+      ["completed", "completed", 2, 1])
+    assert.ok(completed.completedAt)
+    assert.equal(completed.archivedAt, null)
+    assert.equal(completed.globalBoardColumnId, "global_done")
+    assert.equal(completed.globalBoardPosition, 0)
+    const local = await req("GET", "/board?track=project&filter=" + project.id)
+    const done = local.columns.find((column: { boundStages: string[] }) => column.boundStages.includes("completed"))
+    assert.equal(completed.boardColumnId, done.id)
+    assert.equal(local.tasks[0].stage, "completed")
+    const details = await req("GET", "/nodes/" + parent.id)
+    assert.equal(details.node.status, "open")
+    assert.equal(details.canComplete, true)
+    const process = await req("GET", "/tasks/" + task.id + "/process")
+    assert.equal(process.history.length, 2)
+    const entry = process.history.at(-1)
+    assert.deepEqual([entry.fromStage, entry.toStage, entry.action, entry.summary],
+      ["clarify", "completed", "entered", "从澄清直接完成"])
+    assert.equal(process.events[0].type, "stage.complete")
+    assert.deepEqual(Object.values(db.prepare("SELECT sync_state,awaiting_report FROM t3_thread_links").get()!), ["stage_pending", 1])
+    const before = snapshot(db)
+    await req("POST", "/streams/" + task.streamId + "/stage", { ...cmd, expectedStageRevision: 2 }, 409)
+    assert.deepEqual(snapshot(db), before)
+  })
+
+  it("详情允许跳过验收，必需批次交付前拒绝，未交付的可选批次不影响主线", async (t) => {
+    const { req, db, make } = setup(t)
+    const task = await make("task", "核对交付")
+    const path = "/streams/" + task.streamId + "/stage"
+    const batchPath = "/tasks/" + task.id + "/batches"
+    const required = (await req("POST", batchPath, { title: "必需" }, 201)).streams[1]
+    await req("POST", batchPath, { title: "可选", required: false }, 201)
+    const cmd = { action: "complete", expectedStageRevision: 1 }
+    const batch = "/streams/" + required.id + "/stage"
+    const before = snapshot(db)
+    await req("POST", batch, cmd, 409)
+    await req("POST", path, cmd, 409)
+    await req("POST", "/board/moves", { ...drag(task, "global_done"), ...cmd }, 409)
+    assert.deepEqual(snapshot(db), before)
+    for (let rev = 1; rev <= 6; rev++) {
+      await req("POST", batch, { action: "advance", expectedStageRevision: rev })
+    }
+    const done = await req("POST", path, cmd)
+    assert.deepEqual([done.stage, done.boardColumnId, done.globalBoardColumnId], ["completed", "global_done", "global_done"])
+  })
+
+  it("缺少完成绑定的模板保留原列，不阻止另一个看板或详情直接完成", async (t) => {
+    const { req, make } = setup(t)
+    const project = await req("POST", "/projects", { name: "自选列" }, 201)
+    await req("PUT", "/projects/" + project.id + "/board-mode", { mode: "custom" })
+    const local = await req("GET", "/board?track=project&filter=" + project.id)
+    const done = local.columns.find((column: { boundStages: string[] }) => column.boundStages.includes("completed"))
+    await req("PATCH", "/board/columns/" + done.id, { boundStages: [] })
+    const task = await make("task", "全局看板完成", project.id)
+    const moved = await req("POST", "/board/moves", { ...drag(task, "global_done"), action: "complete" })
+    assert.equal(moved.status, "completed")
+    assert.equal(moved.globalBoardColumnId, "global_done")
+    assert.equal(moved.boardColumnId, task.boardColumnId)
+
+    await req("PATCH", "/board/columns/global_done", { boundStages: [] })
+    const other = await make("task", "详情完成", project.id)
+    const cmd = { action: "complete", expectedStageRevision: other.stageRevision }
+    await req("POST", "/board/moves", { ...drag(other, "global_done"), ...cmd }, 409)
+    const completed = await req("POST", "/streams/" + other.streamId + "/stage", cmd)
+    assert.equal(completed.status, "completed")
+    assert.equal(completed.globalBoardColumnId, other.globalBoardColumnId)
+    assert.equal(completed.boardColumnId, other.boardColumnId)
+  })
+
+  it("拒绝非人工、过期、冻结、错误列和状态不一致，且不写入任何记录", async (t) => {
+    const { req, db, make } = setup(t)
+    const task = await make("task", "权限")
+    const path = "/streams/" + task.streamId + "/stage"
+    const cmd = { action: "complete" as const, expectedStageRevision: 1 }
+    const moveCmd = { ...drag(task, "global_done"), ...cmd }
+    const before = snapshot(db)
+    for (const actorKind of ["agent", "bridge"] as const) {
+      const caller = context(db, { actorKind, actorId: "local", source: "http" })
+      assert.throws(() => move(caller, moveCmd), { status: 409 })
+      assert.throws(() => transition(caller, task.streamId, cmd), { status: 409 })
+    }
+    await req("POST", path, { ...cmd, actorKind: "human" }, 422)
+    await req("POST", path, { ...cmd, toStage: "testing" }, 409)
+    await req("POST", path, { ...cmd, expectedStageRevision: 2 }, 409)
+    for (const extra of [{ fromColumnId: "global_plan" }, { toColumnId: "global_build" },
+      { toColumnId: "global_inbox" }, { afterTaskId: task.id }, { expectedStageRevision: 42 }])
+      await req("POST", "/board/moves", { ...moveCmd, ...extra }, 409)
+    assert.deepEqual(snapshot(db), before)
+    await req("POST", "/evolution/freeze", { nodeIds: [task.id] })
+    for (const sql of [
+      "SELECT 1",
+      "UPDATE nodes SET status='open' WHERE cryo_override='frozen'",
+    ]) {
+      db.exec(sql)
+      const state = snapshot(db)
+      await req("POST", path, cmd, 409)
+      await req("POST", "/board/moves", moveCmd, 409)
+      assert.deepEqual(snapshot(db), state)
+    }
+  })
 })

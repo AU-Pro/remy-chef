@@ -9,6 +9,7 @@ import { isNodeUploading, mediaVersion, subscribeMedia } from "@/lib/media"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
 import { modKey } from "@/app/use-hotkeys"
+import { CardIconPicker } from "@/components/icon-picker"
 import { EditorSurface } from "./editor-surface"
 import { TaskLaunch } from "./task-launch"
 
@@ -71,6 +72,7 @@ export function BodyEditor({ n }: { n: WorkNode }) {
   return (
     <EditorSurface
       nodeId={n.id}
+      titleIcon={<CardIconPicker node={n} />}
       projectId={n.projectId}
       kind={n.nodeKind}
       value={value}

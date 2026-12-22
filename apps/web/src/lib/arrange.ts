@@ -1,207 +1,122 @@
-import { CARD_ROW_HEIGHT, type Canvas, type Edge, type Frame, type LayoutPatch, type WorkNode } from "@remy/shared"
-import { CARD } from "./geometry"
+import type { Canvas, LayoutPatch } from "@remy/shared"
+import { CARD, type Point } from "./geometry"
 
-type Group = { frame: Frame | null; nodes: WorkNode[]; edges: Edge[] }
-const origin = 80
-const outerStep = CARD.width + 120
-const innerGap = 52
-const innerStep = CARD.width + innerGap
-const padding = 24
-const groupGap = 32
+const grid = 20
+const gap = grid
+const header = 60
+// Use one representation of zero on both sides of the origin, including after JSON round trips.
+const snap = (value: number) => Math.floor(value / grid + 0.5) * grid
+const up = (value: number) => Math.ceil(value / grid) * grid
+type Rect = Point & { width: number; height: number }
+type Bounds = { left: number; top: number; right: number; bottom: number }
+const outside: Bounds = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity }
 
-type Dated = Pick<WorkNode, "createdAt" | "id">
-const byTime = (a: Dated, b: Dated) =>
-  a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
-const column = (n: WorkNode) => (n.nodeKind === "task" ? 2 : n.nodeKind === "requirement" ? 1 : 0)
-const topic = (n: WorkNode) => n.nodeKind === "idea" || n.nodeKind === "proposal"
+// At the nearest free grid point each axis is either the preferred coordinate,
+// a frame limit or an obstacle edge. Scan those columns, merging blocked y ranges
+// in top-to-bottom order. Large cards don't require walking every grid square.
+function nearest(rect: Rect, occupied: Rect[], bounds = outside) {
+  const { left, top, right, bottom } = bounds
+  const width = up(rect.width)
+  const height = up(rect.height)
+  const maxX = right - width
+  const maxY = bottom - height
+  const x0 = Math.max(left, Math.min(snap(rect.x), maxX))
+  const y0 = Math.max(top, Math.min(snap(rect.y), maxY))
+  const xs = new Set([x0])
+  for (const item of occupied) {
+    xs.add(item.x + up(item.width) + gap)
+    xs.add(item.x - width - gap)
+  }
+  let best: Point | undefined
+  let distance = Infinity
+  function consider(x: number, y: number) {
+    if (y < top || y > maxY) return
+    const d = (x - rect.x) ** 2 + (y - rect.y) ** 2
+    if (d < distance) {
+      best = { x, y }
+      distance = d
+    }
+  }
+  for (const x of xs) {
+    if (x < left || x > maxX || (x - rect.x) ** 2 >= distance) continue
+    let start = top
+    for (const item of occupied) {
+      if (x >= item.x + item.width + gap || x + width + gap <= item.x) continue
+      const end = item.y - height - gap
+      if (end >= start) consider(x, Math.min(Math.max(start, y0), end))
+      start = Math.max(start, item.y + up(item.height) + gap)
+    }
+    consider(x, Math.max(start, y0))
+    if (best?.x === x0 && best.y === y0) break
+  }
+  return best
+}
 
-function relationshipBands({ nodes, edges }: Group) {
-  const byId = new Map(nodes.map((n) => [n.id, n]))
-  const requirements = nodes.filter((n) => n.nodeKind === "requirement")
-  const merges = new Map<string, string[]>()
-  const splits = new Map<string, string[]>()
-  const parents = new Map<string, string[]>()
-  const references = new Map<string, string[]>()
-  function add(map: Map<string, string[]>, key: string, id: string) {
-    const list = map.get(key) ?? []
-    list.push(id)
-    map.set(key, list)
-  }
-  for (const edge of edges) {
-    const a = byId.get(edge.sourceNodeId),
-      b = byId.get(edge.targetNodeId)
-    if (!a || !b || a.projectId !== b.projectId) continue
-    if (edge.relation === "merge" && topic(a) && b.nodeKind === "requirement") add(merges, b.id, a.id)
-    if (edge.relation === "derive" && b.nodeKind === "task") add(parents, b.id, a.id)
-    if (edge.relation === "split" && topic(a) && topic(b)) {
-      add(splits, a.id, b.id)
-      add(splits, b.id, a.id)
-    }
-    if (edge.relation === "reference") {
-      if (a.nodeKind === "requirement") add(references, b.id, a.id)
-      if (b.nodeKind === "requirement") add(references, a.id, b.id)
-    }
-  }
-  // A multi-source breadth-first search visits direct merges first. Ties follow requirement order.
-  const owner = new Map<string, string>()
-  const queue: string[] = []
-  for (const r of requirements) {
-    owner.set(r.id, r.id)
-    for (const id of merges.get(r.id) ?? []) {
-      if (owner.has(id)) continue
-      owner.set(id, r.id)
-      queue.push(id)
-    }
-  }
-  for (let i = 0; i < queue.length; i++) {
-    const id = queue[i]
-    for (const next of splits.get(id) ?? []) {
-      if (owner.has(next)) continue
-      owner.set(next, owner.get(id)!)
-      queue.push(next)
-    }
-  }
-  const earliest = (ids: string[]) => ids.map((id) => byId.get(id)!).sort(byTime)[0]?.id
-  const secondary = new Set<string>()
-  for (const n of nodes.filter((n) => n.nodeKind === "task")) {
-    const sources = parents.get(n.id) ?? []
-    const direct = earliest(sources.filter((id) => byId.get(id)?.nodeKind === "requirement"))
-    const inherited = earliest(sources.flatMap((id) => owner.get(id) ?? []))
-    const band = direct ?? inherited ?? earliest(references.get(n.id) ?? [])
-    if (band) owner.set(n.id, band)
-    else {
-      const source = earliest(sources.filter((id) => topic(byId.get(id)!) && !references.has(id)))
-      if (source) {
-        // A weak reference belongs only to its endpoint.
-        secondary.add(source)
-        owner.set(n.id, source)
-      }
-    }
-  }
-  for (const n of nodes) {
-    if (!owner.has(n.id)) {
-      const ref = earliest(references.get(n.id) ?? [])
-      if (ref) owner.set(n.id, ref)
-      else if (secondary.has(n.id)) owner.set(n.id, n.id)
-    }
-  }
-  const bands = new Map<string | undefined, WorkNode[]>()
-  for (const n of nodes) {
-    const band = owner.get(n.id)
-    const members = bands.get(band) ?? []
-    members.push(n)
-    bands.set(band, members)
-  }
-  const ordered: WorkNode[][] = []
-  for (const band of [
-    ...requirements.map((r) => r.id),
-    ...nodes.filter((n) => secondary.has(n.id)).map((n) => n.id),
-    undefined,
-  ]) {
-    const members = bands.get(band)
-    if (members) ordered.push(members)
-  }
-  return ordered
+function byPosition(a: Point & { id: string }, b: Point & { id: string }) {
+  return a.y - b.y || a.x - b.x || a.id.localeCompare(b.id)
 }
 
 export function arrangeCanvas(canvas: Canvas, heights: ReadonlyMap<string, number>): LayoutPatch {
-  const outside: Group = { frame: null, nodes: [], edges: [] }
-  const byFrame = new Map<string, Group>()
-  for (const frame of [...canvas.frames].sort(byTime)) {
-    byFrame.set(frame.id, { frame, nodes: [], edges: [] })
-  }
-  const byNode = new Map<string, Group>()
-  for (const node of [...canvas.nodes].sort(byTime)) {
-    const group = node.canvasFrameId ? byFrame.get(node.canvasFrameId) ?? outside : outside
-    group.nodes.push(node)
-    byNode.set(node.id, group)
-  }
-  for (const edge of canvas.edges) {
-    const group = byNode.get(edge.sourceNodeId)
-    if (group && group === byNode.get(edge.targetNodeId)) group.edges.push(edge)
-  }
+  const frames = new Map(canvas.frames.map((frame) => [frame.id, {
+    id: frame.id, x: snap(frame.x), y: snap(frame.y),
+    width: Math.max(160, snap(frame.width)), height: Math.max(100, snap(frame.height)),
+    expectedLayoutRevision: frame.layoutRevision,
+  }]))
+  const nodes = [...canvas.nodes].sort(byPosition).map((node) => {
+    const measured = heights.get(node.id)
+    return {
+      id: node.id, x: node.x, y: node.y, width: CARD.width,
+      height: measured && Number.isFinite(measured) ? Math.max(CARD.height, measured) : CARD.height,
+      frameId: node.canvasFrameId && frames.has(node.canvasFrameId) ? node.canvasFrameId : null,
+      expectedLayoutRevision: node.layoutRevision,
+    }
+  })
 
-  const patch: LayoutPatch = { space: canvas.space, nodes: [], frames: [] }
-  function place(group: Group, x: number, y: number) {
-    const { frame, nodes, edges } = group
-    const step = frame ? innerStep : outerStep
-    const columns = frame ? [...new Set(nodes.map(column))].sort() : [0, 1, 2]
-    // Without links, use the available width instead of stacking same-kind cards.
-    const gridColumns = frame && !edges.length
-      ? Math.max(1, Math.min(3, Math.floor((frame.width - 2 * padding + innerGap) / innerStep)))
-      : 0
-    const bands = gridColumns ? [nodes] : relationshipBands(group)
-    let width = frame?.width ?? 0
-    let height = frame?.height ?? 0
-    let top = frame ? 56 : 0
-    for (const members of bands) {
-      const nextY = [top, top, top]
-      for (const [index, node] of members.entries()) {
-        const col = gridColumns ? index % gridColumns : columns.indexOf(column(node))
-        const left = (frame ? padding : 0) + col * step
-        patch.nodes.push({
-          id: node.id,
-          x: x + left,
-          y: y + nextY[col],
-          frameId: frame?.id ?? null,
-          expectedLayoutRevision: node.layoutRevision,
-        })
-        const measured = heights.get(node.id) ?? 0
-        const cardHeight = Number.isFinite(measured) && measured > 0 ? measured : CARD.height
-        nextY[col] += cardHeight + (CARD_ROW_HEIGHT - CARD.height)
-        width = Math.max(width, left + CARD.width + padding)
-        height = Math.max(height, nextY[col])
+  for (const frame of frames.values()) {
+    const members = nodes.filter((node) => node.frameId === frame.id)
+    const placed: (Rect & { id: string })[] = []
+    for (const node of members) {
+      const bounds = {
+        left: frame.x + gap, top: frame.y + header,
+        right: frame.x + Math.max(frame.width - gap, gap + up(node.width)),
+        bottom: frame.y + Math.max(frame.height - gap, header + up(node.height)),
       }
-      top = Math.max(...nextY) - padding + 56
+      // Use the original interior first. Only grow to the right or below when full.
+      const point = nearest(node, placed, bounds) ?? nearest(node, placed, {
+        ...bounds, right: Infinity, bottom: Infinity,
+      })!
+      Object.assign(node, point)
+      frame.width = Math.max(frame.width, up(node.x - frame.x + node.width + gap))
+      frame.height = Math.max(frame.height, up(node.y - frame.y + node.height + gap))
+      placed.push(node)
+      placed.sort(byPosition)
     }
-    if (frame) {
-      patch.frames.push({ id: frame.id, x, y, width, height, expectedLayoutRevision: frame.layoutRevision })
-    }
-    return { width, height }
   }
 
-  const core: Group[] = []
-  const evolution: Group[] = []
-  const empty: Group[] = []
-  for (const group of byFrame.values()) {
-    if (!group.nodes.length) empty.push(group)
-    else if (group.edges.some((e) => e.relation !== "reference" && !e.isVisualOnly))
-      evolution.push(group)
-    else core.push(group)
-  }
-
-  function row(groups: Group[], x: number, y: number) {
-    let height = 0
-    for (const group of groups) {
-      const size = place(group, x, y)
-      height = Math.max(height, size.height)
-      x += size.width + groupGap
+  const occupied: (Rect & { id: string })[] = []
+  const loose = nodes.filter((node) => !node.frameId)
+  for (const original of [...canvas.frames].sort(byPosition)) {
+    const item = frames.get(original.id)!
+    // Members are already on the grid. Compare moves from the unsnapped origin.
+    const point = nearest({ ...item, x: original.x, y: original.y }, occupied)!
+    for (const node of nodes) {
+      if (node.frameId !== item.id) continue
+      node.x += point.x - item.x
+      node.y += point.y - item.y
     }
-    return y + height + groupGap
+    Object.assign(item, point)
+    occupied.push(item)
+    occupied.sort(byPosition)
+  }
+  for (const node of loose) {
+    Object.assign(node, nearest(node, occupied)!)
+    occupied.push(node)
+    occupied.sort(byPosition)
   }
 
-  if (!core.length && !evolution.length) {
-    place(outside, origin, origin)
-    let y = origin
-    for (const group of empty) y = row([group], origin + 3 * outerStep, y)
-    return patch
+  return {
+    space: canvas.space,
+    frames: [...frames.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    nodes: nodes.map(({ width, height, ...node }) => node).sort((a, b) => a.id.localeCompare(b.id)),
   }
-
-  let x = origin
-  let y = origin
-  if (core.length) {
-    // Keep ordinary frames together. One evolution group flanks them on the left.
-    const left = evolution.shift()
-    if (left) {
-      const size = place(left, origin, origin)
-      x += size.width + groupGap
-      y += size.height + groupGap
-    }
-    y = Math.max(y, row(core, x, origin))
-  }
-  const remaining = [...evolution, ...empty]
-  for (let i = 0; i < remaining.length; i += 2)
-    y = row(remaining.slice(i, i + 2), x, y)
-  if (outside.nodes.length) place(outside, origin, y)
-  return patch
 }

@@ -5,7 +5,7 @@ import type { DB } from "../db"
 const fields = {
   nodes: [
     "id", "project_id", "node_kind", "created_at", "body_revision", "target_version",
-    "x", "y", "canvas_frame_id", "layout_revision", "card_color", "importance", "urgency",
+    "x", "y", "canvas_frame_id", "layout_revision", "mark_color", "icon", "icon_color", "importance", "urgency",
     "status", "cryo_override", "last_progress_at", "archived_at",
     "board_column_id", "board_position", "global_board_column_id", "global_board_position",
   ],

@@ -159,7 +159,7 @@ export function DockRail({ mobile = false, dismiss }: { mobile?: boolean; dismis
           false,
           notices ? <Badge variant="info-light">{notices}</Badge> : null,
         )}
-        <div inert={collapsed} className="dock-context dock-label flex flex-col gap-3">
+        <div inert={collapsed || wb.boardDragging} className="dock-context dock-label flex flex-col gap-3">
           <ProjectMenu />
           {wb.view === "canvas" ? <FrameNavigator key={wb.space} dismiss={dismiss} /> : <RequirementFocusList dismiss={dismiss} />}
         </div>

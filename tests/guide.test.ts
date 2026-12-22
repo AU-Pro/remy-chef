@@ -291,6 +291,14 @@ it("操作指南可独立访问、刷新定位，支持窄屏目录和保留工�
   for (const id of ids) {
     await nav.locator('a[href="#' + id + '"]').click()
     await checkChapter(page, id)
+    if (id === "board") {
+      const guide = await page.locator("#board").innerText()
+      assert.match(guide, /项目行的 1\/6[\s\S]*已完成 1 个/)
+      assert.match(guide, /1\/2 是规划，2\/2 是方案评审/)
+      assert.match(guide, /执行日志的 2\/8/)
+      assert.match(guide, /派发下一个/)
+      await screenshot(page, "guide-board")
+    }
   }
   await screenshot(page, "guide-principles")
   await page.goto("/guide#t3")

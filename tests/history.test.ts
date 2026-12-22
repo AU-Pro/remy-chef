@@ -952,3 +952,27 @@ it("引用禁止自连、重复、跨空间和无效方向，新旧请求均能�
   assert.deepEqual([read()[0].source_side, read()[0].target_side], ["right", "left"])
   await unchangedConflict(db, client, "redo")
 })
+
+it("非 Task 的卡片图标、HEX 色和双轴属性均能分别撤销重做", async (t) => {
+  const { db, app, make } = setup(t)
+  const client = tab(app)
+  const card = await make("idea", "调色")
+  const path = "/nodes/" + card.id
+  const read = () => {
+    const n = node(db, card.id)
+    return [n.icon, n.iconColor, n.cardColor, n.importance, n.urgency]
+  }
+  const original = read()
+  await client.edit("PATCH", path, { icon: "star", iconColor: "blue", cardColor: "#0022ff" })
+  const colored = read()
+  await client.edit("PATCH", path, { importance: 2, urgency: 3 })
+  const rated = read()
+  assert.deepEqual(rated, ["star", "blue", "#0022ff", 2, 3])
+  await client.undo()
+  assert.deepEqual(read(), colored)
+  await client.undo()
+  assert.deepEqual(read(), original)
+  await client.redo()
+  await client.redo()
+  assert.deepEqual(read(), rated)
+})
