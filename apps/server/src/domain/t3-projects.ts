@@ -15,7 +15,7 @@ const projectList = z.object({
   })),
 })
 
-function runtimeOrigin() {
+export function runtimeOrigin() {
   let url
   try {
     url = new URL(JSON.parse(userdata("server-runtime.json")).origin)

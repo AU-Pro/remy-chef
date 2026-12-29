@@ -1,4 +1,6 @@
 import { useId, useState, type Dispatch, type SetStateAction } from "react"
+import type { CanvasImage } from "@remy/shared"
+import { ReferenceImages } from "@/features/inspector/reference-images"
 import { ChevronDown } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -12,6 +14,7 @@ export type PreviewItem = {
   title: string
   bodyMd: string
   include: boolean
+  images?: CanvasImage[]
 }
 
 export function ConvertPreview({
@@ -20,16 +23,20 @@ export function ConvertPreview({
   setItems,
   error,
   parentTitle,
+  imageSpace,
+  busy,
 }: {
   label: string
   items: PreviewItem[]
   setItems: Dispatch<SetStateAction<PreviewItem[]>>
   error: string
   parentTitle?: string
+  imageSpace?: string
+  busy: boolean
 }) {
   const short = useMediaQuery("(max-height: 680px)")
   const [expanded, setExpanded] = useState<boolean>()
-  const open = expanded ?? !short
+  const open = expanded ?? (!!imageSpace || !short)
   const id = useId()
   const update = (index: number, change: Partial<PreviewItem>) =>
     setItems((old) => old.map((item, i) => (i === index ? { ...item, ...change } : item)))
@@ -68,7 +75,7 @@ export function ConvertPreview({
                 aria-label={"包含 " + item.title}
                 onCheckedChange={(include) => update(i, { include })}
               />
-              <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <Input
                   aria-label={`第 ${i + 1} 条标题`}
                   value={item.title}
@@ -77,6 +84,10 @@ export function ConvertPreview({
                 />
                 {item.bodyMd && (
                   <p className="truncate text-xs text-muted-foreground">{summary(item.bodyMd)}</p>
+                )}
+                {imageSpace && item.include && (
+                  <ReferenceImages disabled={busy} space={imageSpace} images={item.images ?? []} body={item.bodyMd}
+                    change={(images) => update(i, { images })} />
                 )}
               </div>
             </div>

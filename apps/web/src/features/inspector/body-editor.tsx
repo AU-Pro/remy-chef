@@ -76,6 +76,13 @@ export function BodyEditor({ n }: { n: WorkNode }) {
       projectId={n.projectId}
       kind={n.nodeKind}
       value={value}
+      references={n.nodeKind === "requirement" ? {
+        images: d.value.images !== d.base.images || d.revision !== n.bodyRevision ? d.value.images ?? [] : n.images ?? [],
+        change: (images) => {
+          drafts.edit(n, { images }, d)
+          scheduleDraftFlush(n.id)
+        },
+      } : undefined}
       edit={edit}
       save={save}
       composing={!!composition}

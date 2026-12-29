@@ -1,13 +1,14 @@
-import type { WorkNode } from "@remy/shared"
+import type { CanvasImage, WorkNode } from "@remy/shared"
 import { toast } from "sonner"
 import { ApiFailure, write } from "./api"
 import { currentScope } from "./history"
 export type Body = { title: string; bodyMd: string }
+type DraftValue = Body & { images?: CanvasImage[] }
 type Draft = {
   snapshot: WorkNode
   projectId: string | null
-  value: Body
-  base: Body
+  value: DraftValue
+  base: DraftValue
   revision: number
   conflict: boolean
   failed: boolean
@@ -15,7 +16,7 @@ type Draft = {
   pending?: Promise<void>
   closed?: boolean
 }
-type Save = (id: string, body: Body, revision: number, scope: string) => Promise<WorkNode>
+type Save = (id: string, body: Body & { imageIds?: string[] }, revision: number, scope: string) => Promise<WorkNode>
 export class Drafts {
   entries = new Map<string, Draft>()
   constructor(
@@ -34,7 +35,7 @@ export class Drafts {
     return this.fresh(n)
   }
   private fresh(n: WorkNode): Draft {
-    const value = { title: n.title, bodyMd: n.bodyMd }
+    const value = { title: n.title, bodyMd: n.bodyMd, images: n.images }
     return {
       snapshot: n, projectId: n.projectId, value, base: value, revision: n.bodyRevision,
       conflict: false, failed: false, scope: currentScope,
@@ -70,7 +71,7 @@ export class Drafts {
         throw Error("卡片编辑尚未保存，项目尚未删除。请重试或返回卡片检查标题和正文。")
     }
   }
-  edit(n: WorkNode, change: Partial<Body>, source?: Draft) {
+  edit(n: WorkNode, change: Partial<DraftValue>, source?: Draft) {
     const d = this.receive(n, source)
     d.scope = currentScope
     d.failed = false
@@ -91,7 +92,11 @@ export class Drafts {
       ) {
         const value = d.value
         try {
-          const n = await this.save(id, value, d.revision, d.scope)
+          // Only a selection edit owns the image order. A text-only retry must
+          // preserve the server's current associations, even after a conflict.
+          const { images, ...text } = value
+          const body = images === d.base.images ? text : { ...text, imageIds: images?.map((image) => image.id) }
+          const n = await this.save(id, body, d.revision, d.scope)
           d.revision = n.bodyRevision
           d.base = value
         } catch (e) {

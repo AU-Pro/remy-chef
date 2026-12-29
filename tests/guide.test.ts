@@ -297,9 +297,13 @@ it("操作指南可独立访问、刷新定位，支持窄屏目录和保留工�
       assert.match(guide, /1\/2 是规划，2\/2 是方案评审/)
       assert.match(guide, /执行日志的 2\/8/)
       assert.match(guide, /派发下一个/)
+      assert.match(guide, /新增挡板[\s\S]*Tab[\s\S]*上方那张卡/)
       await screenshot(page, "guide-board")
     }
   }
+  assert.match(await page.locator("#editor").innerText(), /图号只看当前需求的关联顺序[\s\S]*正文不会自动改写/)
+  assert.match(await page.locator("#t3").innerText(), /授权本机 T3[\s\S]*Supervised[\s\S]*8 张[\s\S]*120,000/)
+  assert.match(await page.locator("#recovery").innerText(), /数据库 v10[\s\S]*迁移 010/)
   await screenshot(page, "guide-principles")
   await page.goto("/guide#t3")
   await page.reload()

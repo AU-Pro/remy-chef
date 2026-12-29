@@ -11,13 +11,15 @@ function oldDatabase(path: string, version: number) {
   const db = new DatabaseSync(path)
   for (let i = 1; i <= version; i++)
     db.exec(readFileSync(new URL(`../apps/server/src/db/00${i}.sql`, import.meta.url), "utf8"))
+  // Before v10 the migration runner, not 009.sql, wrote this version.
+  if (version === 9) db.exec("PRAGMA user_version=9")
   return db
 }
 
 describe("2 · 迁移、索引、参数绑定与事务", () => {
   it("STRICT、CHECK、部分唯一索引与先派发后绑定", async (t) => {
     const { db, make, req } = setup(t)
-    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 9)
+    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 10)
     for (const table of db
       .prepare("PRAGMA table_list")
       .all()
@@ -115,7 +117,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     assert.deepEqual(snapshot(b), s)
     b.close()
   })
-  for (const version of [0, 1, 2, 3, 4, 5, 6, 7, 8]) it(`真实 v${version} 文件升级到 v9，可重复打开`, (t) => {
+  for (const version of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) it(`真实 v${version} 文件升级到 v10，可重复打开`, (t) => {
     const dir = temp(), path = join(dir, "old.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
     const old = oldDatabase(path, version)
@@ -150,7 +152,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     old.close()
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path)
-      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 9)
+      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 10)
       assert.equal(db.prepare("PRAGMA foreign_keys").get()!.foreign_keys, 1)
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
       const table = db.prepare("PRAGMA table_list('nodes')").get()!
@@ -235,6 +237,38 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
       db.close()
     }
   })
+  it("v9 直接升级到 010，保留非连续 rowid、优先级、配色和已有引用", (t) => {
+    const dir = temp(), path = join(dir, "version9.sqlite")
+    t.after(() => rmSync(dir, { recursive: true }))
+    const old = oldDatabase(path, 9)
+    old.exec(`INSERT INTO nodes(rowid,id,node_kind,title,body_md,x,y,importance,urgency,card_wash)
+        VALUES(11,'a','idea','议题','甲',3,4,1,2,'fade'),(37,'b','proposal','提案','乙',5,6,6,5,'deeper');
+      INSERT INTO node_edges(id,source_node_id,target_node_id,relation,is_visual_only)
+        VALUES('ref','a','b','reference',1)`)
+    const select = "SELECT rowid,* FROM nodes ORDER BY rowid"
+    const before = old.prepare(select).all()
+    old.close()
+    const db = openDatabase(path)
+    assert.deepEqual(db.prepare(select).all(), before)
+    assert.equal(db.prepare("SELECT target_node_id FROM node_edges WHERE id='ref'").get()!.target_node_id, "b")
+    for (const table of ["canvas_images", "node_images", "board_dividers"])
+      assert.deepEqual(db.prepare("SELECT * FROM " + table).all(), [])
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+    db.close()
+  })
+  it("010 建表中途失败会撤销整次升级并保留 v9 原库", (t) => {
+    const dir = temp(), path = join(dir, "rollback.sqlite")
+    t.after(() => rmSync(dir, { recursive: true }))
+    const old = oldDatabase(path, 9)
+    old.exec("CREATE TABLE board_dividers(id TEXT PRIMARY KEY)")
+    const original = snapshot(old)
+    old.close()
+    assert.throws(() => openDatabase(path), /board_dividers already exists/)
+    const after = new DatabaseSync(path)
+    assert.equal(after.prepare("PRAGMA user_version").get()!.user_version, 9)
+    assert.deepEqual(snapshot(after), original)
+    after.close()
+  })
   for (const [fault, inject, error] of [
     ["损坏的旧坐标", "PRAGMA ignore_check_constraints=ON; UPDATE nodes SET urgency=4", /NOT NULL/],
     ["缺失的泳道触发器", "DROP TRIGGER validate_bindings_1", /泳道触发器/],
@@ -301,7 +335,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     const after = new DatabaseSync(path)
     assert.equal(after.prepare("PRAGMA user_version").get()!.user_version, 0)
     assert.deepEqual(Object.keys(snapshot(after)), ["md_drafts"])
-    after.exec("PRAGMA user_version=10")
+    after.exec("PRAGMA user_version=11")
     after.close()
     assert.throws(() => openDatabase(path), /不支持此数据库版本/)
   })

@@ -1,4 +1,4 @@
-import { ChevronDown, Frame as FrameIcon, Hand, MousePointer2 } from "lucide-react"
+import { ChevronDown, Frame as FrameIcon, Hand, ImagePlus, MousePointer2 } from "lucide-react"
 import { ScratchpadIcon } from "@/components/scenes/rubber-hose-icons"
 import { kindNames, type NodeKind } from "@remy/shared"
 import { Button } from "@/components/ui/button"
@@ -25,11 +25,13 @@ export function CreationBar({
   hand,
   setHand,
   create,
+  addImages,
   scratchpad,
 }: {
   hand: boolean
   setHand: (v: boolean) => void
   create: (kind: NodeKind | "frame") => void
+  addImages: () => void
   scratchpad: () => void
 }) {
   return (
@@ -86,6 +88,10 @@ export function CreationBar({
               })}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={addImages}>
+              <ImagePlus aria-hidden />
+              图片
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => create("frame")}>
               <FrameIcon />
               矩形框

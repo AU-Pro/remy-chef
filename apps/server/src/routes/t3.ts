@@ -1,12 +1,12 @@
 import type { Context as Http, Hono } from "hono"
-import { z } from "zod"
-import { batchCreate, streamDispatch, streamSend, threadMessageLimit } from "@remy/shared"
+import { batchCreate, streamDispatch, streamSend, streamSync, threadMessageLimit } from "@remy/shared"
 import { withTransaction, type DB } from "../db"
 import { context, invalid } from "../domain/model"
 import { createBatch, readStreamEngine, readStreamMessages, taskExecution } from "../domain/t3"
 import { T3Error } from "../domain/t3-cli"
 import { previewHandoff } from "../domain/t3-handoff"
 import { operateT3 } from "../domain/t3-bridge"
+import { authorizeImages, completeImageAuthorization, imageGrant } from "../domain/t3-oauth"
 
 export { startT3Sync } from "../domain/t3-bridge"
 
@@ -21,6 +21,38 @@ async function body(h: Http) {
 
 export function registerT3(app: Hono<{ Bindings: { incoming?: { url?: string } } }>, db: DB) {
   const c = context(db)
+  const callback = "/api/t3/attachments/callback"
+  // createApp restricts Host to the loopback interface and checks POST origins.
+  const redirectUri = (h: Http) => "http://" + h.req.header("host") + callback
+  app.get("/api/t3/attachments/status", (h) => {
+    h.header("Cache-Control", "no-store")
+    try {
+      imageGrant(db)
+      return h.json({ authorized: true })
+    } catch (error) {
+      if (!(error instanceof T3Error)) throw error
+      return h.json({ authorized: false, reason: error.message })
+    }
+  })
+  app.post("/api/t3/attachments/authorize", async (h) => {
+    h.header("Cache-Control", "no-store")
+    h.header("Referrer-Policy", "no-referrer")
+    try {
+      return h.redirect(await authorizeImages(db, redirectUri(h)), 303)
+    } catch (error) {
+      return h.text(error instanceof T3Error ? error.message : "无法连接 T3，请重试", 422)
+    }
+  })
+  app.get(callback, async (h) => {
+    h.header("Cache-Control", "no-store")
+    h.header("Referrer-Policy", "no-referrer")
+    try {
+      await completeImageAuthorization(db, redirectUri(h), new URL(h.req.url).searchParams)
+      return h.text("已授权 Remy 发送图片。请关闭此页，返回派发窗口核对。")
+    } catch (error) {
+      return h.text(error instanceof T3Error ? error.message : "未能完成授权，请返回 Remy 重试", 422)
+    }
+  })
   app.get("/api/tasks/:id/streams/:streamId/engine", async (h) => {
     h.header("Cache-Control", "no-store")
     if (new URL(h.req.url).searchParams.size) return invalid("引擎核对不接受额外参数")
@@ -64,8 +96,10 @@ export function registerT3(app: Hono<{ Bindings: { incoming?: { url?: string } }
     return h.json(taskExecution(db, id))
   })
   app.post("/api/streams/:id/sync", async (h) => {
-    z.strictObject({}).parse(await body(h))
-    const id = await operateT3(c, h.req.param("id"), { type: "sync" })
+    const input = streamSync.parse(await body(h))
+    const id = await operateT3(c, h.req.param("id"), {
+      type: "sync", confirmedRequestId: "clientRequestId" in input ? input.clientRequestId : undefined,
+    })
     return h.json(taskExecution(db, id))
   })
 }

@@ -16,6 +16,23 @@ import { runStatus, t3Status } from "./t3-status"
 
 export type Binding = Omit<T3Link, "status" | "pullRequests"> & { awaitingReport: number }
 
+export type ImageAttempt = {
+  clientRequestId: string
+  threadId: string | null
+  stageRevision: number
+  previousRunId: string | null
+  attachments: { name: string; mimeType: string; sizeBytes: number }[]
+}
+
+// A submitted write survives a Remy restart. Status polling alone cannot clear it.
+export function pendingImageAttempt(db: DB, link: Binding): ImageAttempt | null {
+  const row = db.prepare(`
+    SELECT type,payload_json FROM activity_events WHERE stream_id=? AND thread_link_id=?
+      AND type IN ('t3.image_pending','t3.image_rejected','t3.send','t3.bound')
+    ORDER BY rowid DESC LIMIT 1`).get(link.streamId, link.id)
+  return row?.type === "t3.image_pending" ? JSON.parse(String(row.payload_json)) : null
+}
+
 export function binding(db: DB, streamId: string) {
   const row = rows<Omit<Binding, "dispatchEngine"> & { dispatchEngineJson: string | null }>(
     db,
@@ -130,7 +147,7 @@ function appendRelatedContext(
   }
   // Even references outside the display limit affect what was reviewed.
   const sources = { upstream: upstream.map((item) => [item.id, item.bodyRevision]), siblings, references }
-  return { sources, media: [...media.values()] }
+  return { sources, media: [...media.values()], requirement }
 }
 
 export function previewHandoff(db: DB, taskId: string, streamId?: string): HandoffPreview {
@@ -173,7 +190,12 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
   )
   let mode: HandoffPreview["mode"] = "blocked"
   let issue: string | null = null
-  if (task.status === "snoozed") {
+  const pending = link ? pendingImageAttempt(db, link) : null
+  const pendingRequestId = pending?.clientRequestId ?? null
+  if (pendingRequestId) {
+    mode = "sync"
+    issue = `图片派发结果未知。核对标记为 ${pendingRequestId}。重新核对只查收件记录，不会再次发送。`
+  } else if (task.status === "snoozed") {
     issue = "Task 已冻结。请先手动解冻，再核对并确认发送。"
     if (task.cryoOverride === "frozen") mode = "thaw"
   } else if (task.status !== "open" || stream.handoffReadyAt || stream.stage === "completed") {
@@ -238,7 +260,11 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
       content: batches.map((b) => `${b.title} · ${b.required ? "必需" : "可选"} · ${b.handoffReadyAt ? "已交付" : stageNames[b.stage]}`).join("\n"),
     })
   }
-  const { sources, media } = appendRelatedContext(db, task, sections, redact)
+  const { sources, media, requirement } = appendRelatedContext(db, task, sections, redact)
+  const source = requirement ? node(db, requirement.id) : task
+  const images = (source.images ?? []).map((image) => ({
+    ...image, available: image.projectId === task.projectId && !!resolveMedia(db, image.url),
+  }))
   const { id, kind, title, roundNo, stage, stageRevision } = stream
   const projectDefaultEngine = p?.defaultT3Engine ?? null
   const preview: Omit<HandoffPreview, "version"> = {
@@ -263,13 +289,19 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
     } : null,
     sections,
     media,
+    imageSource: { id: source.id, kind: requirement ? "requirement" : "task" },
+    images,
+    pendingRequestId,
+    pendingImageCount: pending?.threadId && pending.threadId === link?.t3ThreadId ? pending.attachments.length : null,
   }
   // Last sync timestamps and random stage report event IDs must not invalidate
   // the review. Consume it before the CLI call, even if delivery cannot be confirmed.
   const lastEvent = db.prepare(`
     SELECT id FROM activity_events WHERE stream_id=? AND type=? ORDER BY rowid DESC LIMIT 1`)
+  // Moving a picture on the canvas doesn't change its attachment or number.
+  const reviewed = { ...preview, images: images.map(({ id, url, available, archivedAt }) => [id, url, available, archivedAt]) }
   const version = createHash("sha256").update(JSON.stringify([
-    preview, task.projectId, task.bodyRevision, sources, batches, link?.id,
+    reviewed, task.projectId, task.bodyRevision, sources, batches, link?.id,
     link?.dispatchProject, link?.environmentId, link?.t3ThreadId,
     lastEvent.get(id, "t3.send_attempt")?.id, lastEvent.get(id, "t3.send")?.id, lastEvent.get(id, "t3.retry")?.id,
     directory, root, p?.t3ProjectId, p?.t3EnvironmentId,

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { MediaUrl } from "./media"
 import { T3Engine } from "./t3"
 export * from "./cryo"
 export * from "./t3"
@@ -84,6 +85,10 @@ export function mergePosition(sources: CardPosition[], nodes: CardPosition[]) {
   return { x, y: availableCardY(sources[0].y + 80, occupied) }
 }
 
+export function mergedBody(sources: Pick<WorkNode, "title" | "bodyMd">[]) {
+  return sources.map((source) => "## " + source.title + "\n\n" + source.bodyMd).join("\n\n")
+}
+
 export const Priority = z.enum(["S", "P0", "P1", "P2", "P3"])
 export type Priority = z.infer<typeof Priority>
 
@@ -115,6 +120,7 @@ export type TaskAttention = z.infer<typeof TaskAttention>
 const size = { width: z.number().positive(), height: z.number().positive() }
 const distinct = <T>(values: T[]) => new Set(values).size === values.length
 const ids = z.array(id).min(1).refine(distinct, "请选择不同的记录")
+const imageIds = z.array(id).refine(distinct, "参考图不能重复").optional()
 const boundStages = z.array(Stage).refine(distinct, "阶段重复")
 const priority = z.number().int().min(0).max(6)
 const obj = z.strictObject
@@ -204,10 +210,19 @@ const nodeLayout = obj({
   frameId: id.nullable(),
   expectedLayoutRevision: Revision,
 })
+export const canvasImageCreate = obj({ projectId: id.nullable(), url: MediaUrl, ...point })
+export const CanvasImage = obj({
+  id,
+  ...canvasImageCreate.shape,
+  layoutRevision: Revision,
+  archivedAt: z.string().nullable(),
+})
+export type CanvasImage = z.infer<typeof CanvasImage>
 export const LayoutPatch = obj({
   space: CanvasSpace,
   frames: z.array(frameLayout).refine((v) => distinct(v.map((o) => o.id))),
   nodes: z.array(nodeLayout).refine((v) => distinct(v.map((o) => o.id))),
+  images: z.array(nodeLayout.omit({ frameId: true })).refine((v) => distinct(v.map((o) => o.id))).optional(),
 })
 export type LayoutPatch = z.infer<typeof LayoutPatch>
 export const CanvasDelete = obj({
@@ -215,11 +230,13 @@ export const CanvasDelete = obj({
   nodeIds: z.array(id).refine(distinct),
   edgeIds: z.array(id).refine(distinct),
   frameIds: z.array(id).refine(distinct).default([]),
-}).refine(({ nodeIds, edgeIds, frameIds }) =>
-  nodeIds.length + edgeIds.length + frameIds.length > 0, "请先选择卡片、连线或矩形框")
+  imageIds,
+}).refine(({ nodeIds, edgeIds, frameIds, imageIds }) =>
+  nodeIds.length + edgeIds.length + frameIds.length + (imageIds?.length ?? 0) > 0,
+  "请先选择卡片、连线、矩形框或图片")
 export type CanvasDelete = z.infer<typeof CanvasDelete>
 export const conversionTargets: Record<NodeKind, readonly NodeKind[]> = {
-  idea: [],
+  idea: ["requirement"],
   proposal: ["requirement"],
   requirement: ["proposal", "task"],
   task: ["requirement"],
@@ -230,10 +247,11 @@ export const nodeConvert = obj({
   fromKind: NodeKind,
   toKind: NodeKind,
   expectedBodyRevision: Revision,
+  imageIds,
 })
 export type NodeConvert = z.infer<typeof nodeConvert>
 export const content = obj({ title, bodyMd: z.string().optional() })
-export const nodeCreate = obj({
+const nodeFields = {
   ...content.shape,
   nodeKind: NodeKind,
   projectId: id.nullable().default(null),
@@ -244,9 +262,14 @@ export const nodeCreate = obj({
   ...CardScheme.partial().shape,
   ...obj(iconFields).partial().shape,
   targetVersion: optionalText,
-})
+}
+export const nodeCreate = obj({ ...nodeFields, imageIds }).refine(
+  (v) => !v.imageIds?.length || v.nodeKind === "requirement",
+  "仅新建需求时可选择参考图",
+)
 export const nodePatch = obj({
   ...content.shape,
+  imageIds,
   importance: priority,
   urgency: priority,
   ...CardScheme.partial().shape,
@@ -257,13 +280,14 @@ export const nodePatch = obj({
   .partial()
   .refine(
     (v) =>
-      (v.title === undefined && v.bodyMd === undefined) ||
+      (v.title === undefined && v.bodyMd === undefined && v.imageIds === undefined) ||
       v.expectedBodyRevision !== undefined,
-    "编辑正文或标题需要版本号",
+    "编辑正文、标题或参考图需要版本号",
   )
 export const merge = obj({
   sourceIds: z.array(id).min(2).refine(distinct),
   title,
+  imageIds,
 })
 export const split = obj({
   sourceId: id,
@@ -312,6 +336,9 @@ export const BoardMove = obj({
   action: StageCommand.shape.action.optional(),
 })
 export type BoardMove = z.infer<typeof BoardMove>
+export const boardDividerCreate = obj({ projectId: id.nullable(), columnId: id, afterTaskId: id })
+export const BoardDivider = obj({ id, ...boardDividerCreate.shape })
+export type BoardDivider = z.infer<typeof BoardDivider>
 const scope = {
   scope: z.enum(["project", "global"]),
   projectId: id.nullable().optional(),
@@ -402,7 +429,8 @@ export const Frame = obj({
 export type Frame = z.infer<typeof Frame>
 export const WorkNode = obj({
   ...common,
-  ...nodeCreate.shape,
+  ...nodeFields,
+  images: z.array(CanvasImage).optional(),
   ...CardScheme.shape,
   ...iconFields,
   bodyMd: z.string(),
@@ -476,7 +504,7 @@ export const MdDraft = obj({
   links: z.array(DraftLink),
 })
 export type MdDraft = z.infer<typeof MdDraft>
-const convertItem = obj({ title, bodyMd: z.string().default("") })
+const convertItem = obj({ title, bodyMd: z.string().default(""), imageIds })
 export const draftConvert = obj({
   expectedRevision: Revision,
   projectId: id.nullable(),
@@ -484,12 +512,21 @@ export const draftConvert = obj({
   mode: z.enum(["single", "batch", "tree"]),
   title: title.optional(),
   items: z.array(convertItem).min(1).max(50),
+  imageIds,
   parentRequirementId: id.optional(),
   wrapInFrame: z.boolean().default(false),
   after: z
     .enum(["mark_converted", "archive", "keep"])
     .default("mark_converted"),
 })
+  .refine(
+    (v) => v.mode === "batch" ? v.imageIds === undefined : v.items.every((item) => item.imageIds === undefined),
+    "批量转换时请为每条需求单独选图，其他模式请为整篇选图",
+  )
+  .refine(
+    (v) => v.nodeKind === "requirement" || (!v.imageIds?.length && !v.items.some((item) => item.imageIds?.length)),
+    "仅转换为需求时可选择参考图",
+  )
   .refine(
     (v) => v.mode !== "single" || v.items.length === 1,
     "整篇转换只生成 1 个节点",
@@ -538,6 +575,7 @@ export const Edge = obj({
 export type Edge = z.infer<typeof Edge>
 export const Canvas = obj({
   space: CanvasSpace,
+  images: z.array(CanvasImage).optional(),
   nodes: z.array(WorkNode),
   frames: z.array(Frame),
   edges: z.array(Edge),
@@ -554,6 +592,7 @@ export const BoardTask = WorkNode.extend({
 export type BoardTask = z.infer<typeof BoardTask>
 export const Board = obj({
   columns: z.array(Column),
+  dividers: z.array(BoardDivider).optional(),
   tasks: z.array(BoardTask),
   stalledThresholdDays: z.number().int().positive(),
   lineage: z.record(id, TaskLineage),

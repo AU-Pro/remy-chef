@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query"
 import { cn } from "cn"
 import { toast } from "sonner"
 import {
-  DEFAULT_T3_ENGINE, extractMediaImages, type HandoffSection,
+  DEFAULT_T3_ENGINE, extractMediaImages, T3_IMAGE_LIMIT, type HandoffSection, type Process,
   WORKFLOW_MODE_DIRECTIVES,
   normalizeT3Engine,
   streamDispatch,
@@ -16,6 +16,8 @@ import {
 import { EngineEditor, readLastEngine, writeLastEngine } from "@/components/t3/engine-editor"
 import { Failure, Field, Loading } from "@/components/common"
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert"
+import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame"
+import { ImagePreview, ImageView } from "@/features/canvas/canvas-image"
 import { TriangleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -25,22 +27,25 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { MarkdownPreview } from "@/components/markdown"
 import { api, ApiFailure, refresh, write } from "@/lib/api"
 import { flushVersion } from "./target-version"
-import { drafts } from "@/lib/drafts"
+import { drafts, whenCompositionEnds } from "@/lib/drafts"
 import { hasNodeUploadErrors, isNodeUploading, mediaVersion, subscribeMedia, waitForNodeUploads } from "@/lib/media"
 import { OpenThread, ThreadStatus } from "./execution"
 import { SendT3Icon, kindIcons } from "@/components/scenes/rubber-hose-icons"
 
-async function saveTask(taskId: string) {
-  await waitForNodeUploads(taskId)
-  if (hasNodeUploadErrors(taskId)) throw Error("有图片上传失败，请重试或关闭后再派发。")
-  await drafts.flush(taskId)
-  await flushVersion(taskId)
-  const edit = drafts.entries.get(taskId)
-  if (edit && edit.value !== edit.base) throw Error("请先保存 Task 标题和正文，再派发。")
+async function saveCard(id: string, requirement = false) {
+  await whenCompositionEnds(id)
+  await waitForNodeUploads(id)
+  if (hasNodeUploadErrors(id)) throw Error("有图片上传失败，请重试或关闭后再派发。")
+  await drafts.flush(id)
+  await flushVersion(id)
+  const edit = drafts.entries.get(id)
+  if (edit && edit.value !== edit.base)
+    throw Error(requirement ? "请先保存上游需求和参考图，再派发。" : "请先保存 Task 标题和正文，再派发。")
 }
 
 const sourceNames = { task: "任务", requirement: "上游需求", origin: "上游来源" } as const
@@ -77,6 +82,34 @@ function HandoffImages({ preview }: { preview: HandoffPreview }) {
   )
 }
 
+function ReferencePreview({ preview }: { preview: HandoffPreview }) {
+  const [index, setIndex] = useState<number>()
+  const { images, imageSource } = preview
+  if (!images.length) return null
+  return (
+    <Frame spacing="sm" className="min-w-0 shrink-0">
+      <FrameHeader>
+        <FrameTitle>{sourceNames[imageSource.kind]}参考图</FrameTitle>
+        <FrameDescription>图号对应附件顺序，正文插图单独交接。</FrameDescription>
+      </FrameHeader>
+      <FramePanel>
+        <ol className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {images.map((image, i) => (
+            <li key={image.id} className="flex min-w-0 flex-col gap-1">
+              <div className="aspect-[3/2]">
+                {image.available && <ImageView image={image} label={`图 ${i + 1}`} enlarge={() => setIndex(i)} />}
+              </div>
+              <span className="text-sm font-medium tabular-nums">图 {i + 1}{!image.available && " 缺失"}</span>
+              {image.archivedAt && <span className="text-xs text-muted-foreground">已从画布移除</span>}
+            </li>
+          ))}
+        </ol>
+      </FramePanel>
+      {index !== undefined && <ImagePreview image={images[index]} label={`图 ${index + 1}`} close={() => setIndex(undefined)} />}
+    </Frame>
+  )
+}
+
 // The old 11:9 split shared only the width left after the gap.
 const handoffColumns = "md:grid md:[--handoff-gap:1rem] md:gap-(--handoff-gap) md:grid-cols-[minmax(0,1fr)_calc((100%_-_var(--handoff-gap))*0.45_-_20px)]"
 const handoffPane = "flex min-h-0 min-w-0 flex-col p-1 md:overflow-y-auto md:overscroll-contain md:[scrollbar-gutter:stable]"
@@ -89,6 +122,7 @@ const HandoffDetails = memo(function HandoffDetails({ preview }: { preview: Hand
         "gap-4 max-md:mt-4 max-md:border-t max-md:pt-4 md:border-l md:pl-4",
         "[&_.markdown>:last-child]:mb-0 [&_.markdown_table]:block [&_.markdown_table]:overflow-x-auto",
       )}>
+      <ReferencePreview preview={preview} />
       <h3 className="font-semibold tracking-tight">核对卡片详情、项目说明与上游内容</h3>
       <dl className="flex min-w-0 flex-col gap-3 divide-y">
         {preview.sections.map(({ nodeKind, heading, content, format }) => {
@@ -154,7 +188,9 @@ export function LaunchDialog({
     enabled: false,
     gcTime: 0,
     queryFn: async () => {
-      await saveTask(taskId)
+      await saveCard(taskId)
+      const { node, parent } = await api<Process>(`/tasks/${taskId}/process`)
+      if (parent && !parent.archivedAt && parent.projectId === node.projectId) await saveCard(parent.id, true)
       return api<HandoffPreview>(path)
     },
   })
@@ -173,6 +209,17 @@ export function LaunchDialog({
   const config = preview?.configuration
   const handoff = query.error || query.isFetching || editing ? undefined : preview
   const dispatch = mode === "dispatch" || mode === "retry"
+  const sendsImages = !!preview?.images.length && (dispatch || mode === "send")
+  const imageIssue = !sendsImages ? null : preview.images.length > T3_IMAGE_LIMIT
+    ? "T3 每次最多接收 8 张参考图，请减少关联图片后重试。"
+    : preview.images.some((image) => !image.available) ? "有参考图无法读取，请恢复原图或调整关联。" : null
+  const authorization = useQuery({
+    queryKey: ["/t3/attachments/status"],
+    queryFn: () => api<{ authorized: boolean; reason?: string }>("/t3/attachments/status"),
+    enabled: sendsImages && !imageIssue,
+    gcTime: 0,
+    refetchOnWindowFocus: "always",
+  })
   const gap = mode === "send" && link?.syncState === "stage_pending"
   let initialMessage = ""
   if (gap) initialMessage = "请核对本轮实际进度，补报已完成的阶段、摘要和交付证据。"
@@ -193,7 +240,7 @@ export function LaunchDialog({
   }, [reviewing, query.isFetching])
 
   const action = useMutation({
-    mutationFn: async (command: "submit" | "sync" | "thaw" | ProjectInput | { registerProject: string }) => {
+    mutationFn: async (command: "submit" | "sync" | "confirmReceipt" | "thaw" | ProjectInput | { registerProject: string }) => {
       if (!preview) return
       const url = "/streams/" + preview.stream.id
       if (typeof command === "object" && "name" in command) {
@@ -201,10 +248,13 @@ export function LaunchDialog({
       } else if (command === "thaw") {
         // Move the row before the dialog restores focus to the new group or search.
         await write("/evolution/unfreeze", "POST", { nodeIds: [taskId] }, historyScope)
-      } else if (command === "sync") {
-        await api(url + "/sync", "POST", {})
+      } else if (command === "sync" || command === "confirmReceipt") {
+        await api(url + "/sync", "POST", command === "sync" ? {} : {
+          confirmImageReceipt: true, clientRequestId: preview.pendingRequestId,
+        })
       } else {
-        await saveTask(taskId)
+        await saveCard(taskId)
+        if (preview.imageSource.kind === "requirement") await saveCard(preview.imageSource.id, true)
         const expectedVersion = preview.version
         if (mode === "send") {
           return api<TaskExecution>(url + "/send", "POST", { message: note.trim(), expectedVersion })
@@ -223,11 +273,18 @@ export function LaunchDialog({
         return api<TaskExecution>(url + "/dispatch", "POST", input.data)
       }
     },
-    onError: (error) => {
+    onError: async (error) => {
       if (error instanceof ApiFailure && error.code === "t3_project_unregistered") setReviewing(true)
+      else if (error instanceof ApiFailure && error.code === "t3_delivery_unknown") await refetch()
+      else if (sendsImages) void authorization.refetch()
     },
     onSuccess: async (execution, command) => {
       if (command !== "thaw") setChanged(true)
+      if (command === "confirmReceipt") {
+        toast.success("已记录图片送达")
+        setOpen(false)
+        return
+      }
       if (!execution) {
         setEditing(false)
         setReviewing(true)
@@ -239,6 +296,11 @@ export function LaunchDialog({
       if (!result?.t3ThreadId || result.lastError ||
           (result.syncState !== "synced" && result.syncState !== "stage_pending")) {
         toast.warning(result?.lastError ?? "会话状态未确认，请先同步核对。")
+        if (sendsImages) {
+          setReviewing(true)
+          await Promise.all([refetch(), authorization.refetch()])
+          return
+        }
       } else if (mode === "send") {
         toast.success("已续发到 T3")
       } else {
@@ -313,8 +375,44 @@ export function LaunchDialog({
               <section className={cn(handoffPane, "gap-3")} aria-label="执行设置">
                 {preview.issue && (
                   <Alert variant="info" role="status">
-                    <AlertDescription>{preview.issue}</AlertDescription>
+                    <AlertDescription>
+                      {preview.issue}
+                      {preview.pendingImageCount && (
+                        <>
+                          <p>若 T3 只返回文字，请在原会话找到带此标记的用户消息，核对 {preview.pendingImageCount} 张图及顺序。确认只记录收图，不会验收或推进看板阶段。</p>
+                          <Button type="button" size="sm" variant="outline" disabled={busy || reviewing}
+                            onClick={() => action.mutate("confirmReceipt")}>
+                            我已核对，确认收到 {preview.pendingImageCount} 张图
+                          </Button>
+                        </>
+                      )}
+                    </AlertDescription>
                   </Alert>
+                )}
+                {imageIssue ? (
+                  <Alert variant="warning" role="status">
+                    <AlertDescription>
+                      {imageIssue}
+                      <Button type="button" size="sm" variant="outline" onClick={reload}>重新核对</Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : sendsImages && (
+                  authorization.isFetching ? <Skeleton role="status" aria-label="正在检查图片授权" className="h-12 w-full" />
+                    : authorization.error ? <Failure error={authorization.error} retry={() => authorization.refetch()} />
+                    : !authorization.data?.authorized ? (
+                      <Alert variant="info" role="status">
+                        <AlertTitle>授权发送参考图</AlertTitle>
+                        <AlertDescription className="flex flex-col gap-2">
+                          <p>{authorization.data?.reason} 在 T3 新页面选择 Supervised，完成后返回这里。</p>
+                          <p>在 T3 的 Settings → Sharing &amp; access 或 Use T3 Code in another app (MCP) 获取 Sign-in code，只在 T3 页面填写。</p>
+                          <form action="/api/t3/attachments/authorize" method="post" target="_blank" rel="noopener"
+                            className="flex flex-wrap gap-2">
+                            <Button type="submit" size="sm" variant="outline">授权本机 T3</Button>
+                            <Button type="button" size="sm" variant="outline" onClick={() => void authorization.refetch()}>检查授权</Button>
+                          </form>
+                        </AlertDescription>
+                      </Alert>
+                    ) : <p role="status" className="text-xs text-muted-foreground">已授权本机 T3，按图号发送 {preview.images.length} 张参考图。</p>
                 )}
                 {preview.targetChanged && (
                   <Alert variant="info" role="status">
@@ -435,7 +533,7 @@ export function LaunchDialog({
             )}
           {handoff && <HandoffDetails preview={handoff} />}
         </div>
-        {action.error && (
+        {action.error && (!preview?.pendingRequestId || action.variables === "confirmReceipt") && (
           <div className="max-h-[20dvh] shrink-0 overflow-y-auto overscroll-contain wrap-anywhere">
             <Alert variant={registration ? "info" : "destructive"} role="status">
               <AlertDescription>
@@ -458,7 +556,7 @@ export function LaunchDialog({
             {!query.error && preview && (
               editing ? (
                 <Button type="submit" form="t3-project-settings" size="sm" disabled={busy || !projectValid}>保存并核对</Button>
-              ) : conflict && !registration ? (
+              ) : conflict && !registration && !preview.pendingRequestId ? (
                 <Button type="button" size="sm" disabled={busy} onClick={reload}>刷新预览</Button>
               ) : (
                 <>
@@ -478,7 +576,7 @@ export function LaunchDialog({
                   )}
                   {(mode === "sync" || mode === "retry") && (
                     <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => action.mutate("sync")}>
-                      同步核对
+                      {preview.pendingRequestId ? "重新核对" : "同步核对"}
                     </Button>
                   )}
                   {(dispatch || mode === "send") && (
@@ -487,7 +585,8 @@ export function LaunchDialog({
                       size="sm"
                       className="remy-key-btn max-w-full"
                       title={submitLabel}
-                      disabled={busy || reviewing || (mode === "send" && !note.trim()) || (dispatch && !engineValid)}
+                      disabled={busy || reviewing || (mode === "send" && !note.trim()) || (dispatch && !engineValid) ||
+                        (sendsImages && (!!imageIssue || !authorization.data?.authorized || !!authorization.error))}
                       onClick={(event) => {
                         // A double click can arrive before the mutation publishes its pending state.
                         if (event.detail > 1) return

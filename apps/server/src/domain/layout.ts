@@ -1,22 +1,26 @@
 import { isAbsolute } from "node:path"
 import { normalizeT3Engine } from "@remy/shared"
 import type {
+  CanvasImage,
   LayoutPatch,
+  canvasImageCreate,
   frameCreate,
   framePatch,
   projectCreate,
   projectPatch,
 } from "@remy/shared"
 import type { z } from "zod"
-import { now, patch, run } from "../db"
+import { now, patch, rows, run } from "../db"
+import { resolveMedia } from "./media"
 import { compact } from "./placement"
 import {
   canvas,
   conflict,
   frame,
+  inActiveProject,
   invalid,
   missing,
-  node,
+  Problem,
   project,
   stale,
   type Context,
@@ -119,20 +123,37 @@ export function deleteFrame(c: Context, id: string) {
   run(c.db, "DELETE FROM canvas_frames WHERE id=?", id)
   return { id }
 }
+export function createCanvasImage(c: Context, v: z.infer<typeof canvasImageCreate>): CanvasImage {
+  if (v.projectId) project(c.db, v.projectId)
+  if (!resolveMedia(c.db, v.url))
+    throw new Problem(409, "media_unavailable", "图片不存在或已损坏，请重新上传")
+  const id = c.newId("image")
+  run(c.db, "INSERT INTO canvas_images(id,project_id,media_id,x,y) VALUES(?,?,?,?,?)",
+    id, v.projectId, v.url.slice("/api/media/".length), v.x, v.y)
+  return { id, ...v, layoutRevision: 1, archivedAt: null }
+}
+
 export function layout(c: Context, v: LayoutPatch) {
   const pid = v.space === "none" ? null : project(c.db, v.space).id
   // Compare the full batch before writing so the conflict snapshot contains only committed positions.
-  for (const item of [...v.frames, ...v.nodes]) {
-    const obj = "width" in item ? frame(c.db, item.id) : node(c.db, item.id)
-    if (obj.projectId !== pid) conflict("布局对象不在当前空间")
-    if (item.expectedLayoutRevision !== obj.layoutRevision)
+  const images = v.images ?? []
+  for (const [table, items] of [
+    ["canvas_frames", v.frames], ["nodes", v.nodes], ["canvas_images", images],
+  ] as const) {
+    const ids = new Set(items.map((item) => item.id))
+    if (table === "canvas_frames") {
+      for (const n of v.nodes) if (n.frameId) ids.add(n.frameId)
+    }
+    if (!ids.size) continue
+    const objects = rows<Pick<CanvasImage, "id" | "projectId" | "layoutRevision">>(c.db,
+      `SELECT id,project_id,layout_revision FROM ${table} o
+       WHERE id IN (SELECT value FROM json_each(?)) AND ${inActiveProject("o")}
+       ${table === "canvas_frames" ? "" : "AND archived_at IS NULL"}`, JSON.stringify([...ids]))
+    if (objects.length !== ids.size) missing("布局对象不存在或已归档")
+    if (objects.some((obj) => obj.projectId !== pid)) conflict("布局对象不在当前空间")
+    const revisions = new Map(objects.map((obj) => [obj.id, obj.layoutRevision]))
+    if (items.some((item) => item.expectedLayoutRevision !== revisions.get(item.id)))
       stale(canvas(c.db, v.space))
-    if (
-      "frameId" in item &&
-      item.frameId &&
-      frame(c.db, item.frameId).projectId !== pid
-    )
-      conflict("矩形框不在当前空间")
   }
   for (const f of v.frames)
     patch(c.db, "canvas_frames", f.id, {
@@ -149,6 +170,13 @@ export function layout(c: Context, v: LayoutPatch) {
       y: n.y,
       canvas_frame_id: n.frameId,
       layout_revision: n.expectedLayoutRevision + 1,
+      updated_at: now(),
+    })
+  for (const image of images)
+    patch(c.db, "canvas_images", image.id, {
+      x: image.x,
+      y: image.y,
+      layout_revision: image.expectedLayoutRevision + 1,
       updated_at: now(),
     })
   return canvas(c.db, v.space)

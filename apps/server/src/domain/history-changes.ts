@@ -13,6 +13,11 @@ const fields = {
     "id", "project_id", "title", "x", "y", "width", "height", "style_variant",
     "z_index", "sort_key", "layout_revision", "created_at",
   ],
+  canvas_images: [
+    "id", "project_id", "media_id", "x", "y", "layout_revision", "archived_at", "created_at",
+  ],
+  node_images: ["id", "node_id", "image_id", "position"],
+  board_dividers: ["id", "project_id", "column_id", "after_task_id"],
   board_columns: [
     "id", "scope", "project_id", "name", "subtitle", "column_type", "color_token",
     "bound_stages_json", "position", "updated_by", "created_at",
@@ -68,7 +73,8 @@ function install(db: DB) {
       db.exec(`CREATE TEMP TRIGGER remy_${table}_${operation} AFTER ${operation} ON main.${table}
         ${when} BEGIN SELECT remy_capture('${table}','${operation}',${values.join(",")}); END`)
     if (table !== "task_work_streams") trigger("INSERT", next)
-    if (table !== "node_edges") trigger("UPDATE", [...old, ...next], "WHEN " + changed)
+    if (!["node_edges", "node_images", "board_dividers"].includes(table))
+      trigger("UPDATE", [...old, ...next], "WHEN " + changed)
     if (table !== "nodes" && table !== "task_work_streams") trigger("DELETE", old)
   }
 
@@ -102,7 +108,10 @@ function install(db: DB) {
           }
         }
         if (!before && !after) continue
-        changes.push(change)
+        // SQLite captures cascaded divider deletions before the deleted column.
+        // Undo must insert the column first.
+        if (change.table === "board_columns" && !after) changes.unshift(change)
+        else changes.push(change)
       }
       return { result, changes, revisions }
     } finally {

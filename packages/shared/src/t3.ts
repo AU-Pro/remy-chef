@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { MediaUrl } from "./media"
-import type { NodeKind, Project } from "./index"
+import type { CanvasImage, NodeKind, Project } from "./index"
 
 export const T3WorkflowMode = z.enum(["inherit", "multi_agent"])
 
@@ -99,7 +99,7 @@ export type EngineSource = "dispatch" | "project" | "default"
 
 // GET /api/tasks/:id/t3/preview?streamId=… returns HandoffPreview (defaults to main).
 // All UI dispatches and sends require the reviewed snapshot's expectedVersion.
-// v0.7 direct callers can omit it, without content-change or replay protection.
+// Legacy text-only callers can omit it, without content-change or replay protection.
 // They must still sync an uncertain thread before sending another message.
 // The following five endpoints return TaskExecution. Match links to streams by streamId.
 // GET  /api/tasks/:id/t3
@@ -109,7 +109,8 @@ export type EngineSource = "dispatch" | "project" | "default"
 //   Only retry:true after failure can relaunch if no thread matches. An omitted
 //   baseRef keeps the saved starting point. A match always keeps the original one.
 // POST /api/streams/:id/send     { message: string, expectedVersion?: string }
-// POST /api/streams/:id/sync     {}                   (read-only T3 refresh)
+// POST /api/streams/:id/sync     {} or { confirmImageReceipt: true, clientRequestId }
+// Only a human may confirm a pending follow-up. Both forms are read-only in T3.
 // A sync/dispatch issue is reflected in link.syncState, status (Chinese), lastError.
 // POST /api/streams/:id/stage uses the existing StageCommand and returns WorkNode.
 // Advance a batch from testing to human_accept to mark it ready for integration.
@@ -154,6 +155,10 @@ export const streamDispatch = z.strictObject({
   .refine((input) => !input.registerProject || (!!input.expectedVersion && !input.retry),
     "注册项目需要确认当前派发预览和目录")
 export const streamSend = z.strictObject({ message: text, expectedVersion: text.optional() })
+export const streamSync = z.union([
+  z.strictObject({}),
+  z.strictObject({ confirmImageReceipt: z.literal(true), clientRequestId: z.uuid() }),
+])
 
 const stage = reportable.or(z.literal("completed"))
 const nullable = z.string().nullable()
@@ -240,6 +245,10 @@ export const HandoffMedia = z.strictObject({
 })
 export type HandoffMedia = z.infer<typeof HandoffMedia>
 
+export const T3_IMAGE_LIMIT = 8
+export const T3_IMAGE_MESSAGE_LIMIT = 120_000
+export type HandoffImage = CanvasImage & { available: boolean }
+
 export type HandoffSection = { heading: string; content: string; nodeKind?: NodeKind; format?: "markdown" }
 
 export type HandoffPreview = {
@@ -257,4 +266,8 @@ export type HandoffPreview = {
   link: Pick<T3Link, "syncState" | "status" | "pendingRequestCount" | "lastError" | "deepLink" | "dispatchBaseRef" | "dispatchWorktree" | "dispatchBranch" | "dispatchEngine"> | null
   sections: HandoffSection[]
   media: HandoffMedia[]
+  imageSource: { id: string; kind: "task" | "requirement" }
+  images: HandoffImage[]
+  pendingRequestId: string | null
+  pendingImageCount: number | null
 }

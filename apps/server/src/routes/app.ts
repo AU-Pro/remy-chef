@@ -45,6 +45,7 @@ import {
   updateNode,
 } from "../domain/nodes"
 import {
+  createCanvasImage,
   createFrame,
   deleteFrame,
   layout,
@@ -55,8 +56,10 @@ import {
 import {
   changeMode,
   createColumn,
+  createDivider,
   move,
   removeColumn,
+  removeDivider,
   reorder,
   updateColumn,
 } from "../domain/board"
@@ -275,6 +278,9 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   app.get("/api/canvas", (h) =>
     h.json(canvas(db, S.CanvasSpace.parse(h.req.query("space")))),
   )
+  write("post", "/canvas/images", S.canvasImageCreate, (v) => createCanvasImage(c, v), {
+    created: true, history: "添加图片",
+  })
   write("post", "/frames", S.frameCreate, (v) => createFrame(c, v), { created: true, history: "新建矩形框" })
   write("patch", "/frames/:id", S.framePatch, (v, id) => updateFrame(c, id, v), { history: "编辑矩形框" })
   write(
@@ -293,7 +299,7 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   write("post", "/nodes/:id/convert", S.nodeConvert, (v, id) => convertNode(c, id, v))
   write("patch", "/nodes/:id", S.nodePatch, (v, id) => updateNode(c, id, v), {
     history: (v) => {
-      if (v.title !== undefined || v.bodyMd !== undefined || v.targetVersion !== undefined) return
+      if (v.title !== undefined || v.bodyMd !== undefined || v.imageIds !== undefined || v.targetVersion !== undefined) return
       const onlyScheme = (v.cardColor !== undefined || v.cardWash !== undefined)
         && v.icon === undefined && v.iconColor === undefined && v.importance === undefined && v.urgency === undefined
       return { label: onlyScheme ? "调整卡片配色" : "调整任务" }
@@ -351,6 +357,12 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   app.get("/api/board", (h) =>
     h.json(board(db, S.BoardView.parse(h.req.query()))),
   )
+  write("post", "/board/dividers", S.boardDividerCreate, (v) => createDivider(c, v), {
+    created: true, history: "添加挡板",
+  })
+  write("delete", "/board/dividers/:id", empty, (_, id) => removeDivider(c, id), {
+    optional: true, history: "移除挡板",
+  })
   write("post", "/board/moves", S.BoardMove, (v) => move(c, v), {
     history: (v) => !v.action || v.action === "advance" ? { label: "移动卡片", taskId: v.taskId } : undefined,
   })

@@ -25,9 +25,10 @@ export function withTransaction<T>(
   }
 }
 
+const latestVersion = 10
 function databaseVersion(db: DB) {
   const version = db.prepare("PRAGMA user_version").get()!.user_version
-  if (typeof version !== "number" || version < 0 || version > 9)
+  if (typeof version !== "number" || version < 0 || version > latestVersion)
     throw new Error("不支持此数据库版本")
   return version
 }
@@ -41,10 +42,17 @@ function setForeignKeys(db: DB, enabled: boolean) {
 function migrate(db: DB) {
   // Another connection may have upgraded the file before BEGIN IMMEDIATE.
   const version = databaseVersion(db)
-  if (version === 9) return
+  if (version === latestVersion) return
   for (let next = version + 1; next <= 8; next++)
     db.exec(readFileSync(new URL(`./00${next}.sql`, import.meta.url), "utf8"))
 
+  if (version < 9) migratePriorities(db)
+  db.exec(readFileSync(new URL("./010.sql", import.meta.url), "utf8"))
+  if (db.prepare("PRAGMA foreign_key_check").all().length)
+    throw new Error("迁移后外键检查失败")
+}
+
+function migratePriorities(db: DB) {
   const counts = () => db.prepare(`
     SELECT (SELECT COUNT(*) FROM nodes) AS nodes,
            (SELECT COUNT(node_id) FROM activity_events) AS linked_events
@@ -62,9 +70,6 @@ function migrate(db: DB) {
       AND name IN ('validate_bindings_0','validate_bindings_1'))
   `).get()!
   if (schema.objects !== 6) throw new Error("迁移后缺少节点索引或泳道触发器")
-  if (db.prepare("PRAGMA foreign_key_check").all().length)
-    throw new Error("迁移后外键检查失败")
-  db.exec("PRAGMA user_version=9")
 }
 
 export function openDatabase(path = databasePath()) {
@@ -75,7 +80,7 @@ export function openDatabase(path = databasePath()) {
     db.exec("PRAGMA busy_timeout=5000")
     setForeignKeys(db, true)
     if (path !== ":memory:") db.exec("PRAGMA journal_mode=WAL")
-    if (databaseVersion(db) < 9) {
+    if (databaseVersion(db) < latestVersion) {
       // DROP TABLE would otherwise clear activity_events.node_id via ON DELETE SET NULL.
       try {
         setForeignKeys(db, false)

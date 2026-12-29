@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import { it } from "node:test"
 import { createBackup } from "../apps/server/src/backup"
 import { createApp } from "../apps/server/src/routes/app"
-import { MEDIA_MAX_BYTES } from "../packages/shared/src"
+import { Board, Canvas, Detail, MEDIA_MAX_BYTES } from "../packages/shared/src"
 import { brokenMediaHeaders, fileSetup, png } from "./support"
 
 it("自定义数据库连同已发布图片整目录恢复，忽略未完成的上传和无关文件", async (t) => {
@@ -17,6 +17,16 @@ it("自定义数据库连同已发布图片整目录恢复，忽略未完成的�
   const { url } = await (await upload(png)).json()
   const bodyMd = "![](" + url + ")"
   const node = await req("POST", "/nodes", { nodeKind: "note", title: "备份", bodyMd }, 201)
+  const { url: referenceUrl } = await (await upload(png)).json()
+  const image = await req("POST", "/canvas/images", { projectId: null, x: 1, y: 2, url: referenceUrl }, 201)
+  const requirement = await req("POST", "/nodes", {
+    nodeKind: "requirement", title: "带图需求", imageIds: [image.id],
+  }, 201)
+  await req("POST", "/canvas/delete", { space: "none", nodeIds: [], edgeIds: [], imageIds: [image.id] })
+  const task = await req("POST", "/nodes", { nodeKind: "task", title: "挡板锚点" }, 201)
+  const divider = await req("POST", "/board/dividers", {
+    projectId: null, columnId: task.boardColumnId, afterTaskId: task.id,
+  }, 201)
   const outDir = join(dir, "backup")
   const pending = createBackup({ database: db, mediaDir, outDir })
   writeFileSync(join(mediaDir, ".tmp-" + randomUUID()), png)
@@ -26,16 +36,27 @@ it("自定义数据库连同已发布图片整目录恢复，忽略未完成的�
   assert.equal(basename(path), "remy.sqlite")
   assert.match(basename(dirname(path)), /^remy-/)
   assert.deepEqual(readdirSync(outDir), [basename(dirname(path))])
-  assert.deepEqual(readdirSync(join(dirname(path), "media")), [url.slice(-36) + ".png"])
+  assert.deepEqual(readdirSync(join(dirname(path), "media")).sort(),
+    [url.slice(-36) + ".png", referenceUrl.slice(-36) + ".png"].sort())
   const restored = join(dir, "restore")
   cpSync(dirname(path), restored, { recursive: true })
   const copy = new DatabaseSync(join(restored, "remy.sqlite"))
   try {
-    assert.equal(copy.prepare("PRAGMA user_version").get()?.user_version, 9)
+    assert.equal(copy.prepare("PRAGMA user_version").get()?.user_version, 10)
+    assert.deepEqual(copy.prepare("PRAGMA foreign_key_check").all(), [])
     assert.equal(copy.prepare("SELECT body_md FROM nodes WHERE id=?").get(node.id)?.body_md, bodyMd)
-    const response = await createApp(copy).request(url, { headers: { host: "127.0.0.1" } })
-    assert.equal(response.status, 200)
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), png)
+    const app = createApp(copy)
+    const get = (path: string) => app.request(path, { headers: { host: "127.0.0.1" } })
+    const detail = Detail.parse(await (await get("/api/nodes/" + requirement.id)).json())
+    assert.equal(detail.node.images![0].url, referenceUrl)
+    assert.ok(detail.node.images![0].archivedAt)
+    assert.deepEqual(Canvas.parse(await (await get("/api/canvas?space=none")).json()).images, [])
+    assert.deepEqual(Board.parse(await (await get("/api/board?track=global&filter=all")).json()).dividers, [divider])
+    for (const path of [url, referenceUrl]) {
+      const response = await get(path)
+      assert.equal(response.status, 200)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), png)
+    }
   } finally {
     copy.close()
   }

@@ -155,6 +155,7 @@ export function convertDraft(
       projectId: v.projectId,
       title: v.title ?? draft.title,
       bodyMd: draft.bodyMd,
+      imageIds: v.imageIds,
       x: baseX,
       y: baseY,
     })
@@ -164,7 +165,7 @@ export function convertDraft(
   for (const [i, item] of v.items.entries()) {
     const content =
       v.mode === "single"
-        ? { title: v.title ?? item.title, bodyMd: item.bodyMd || draft.bodyMd }
+        ? { title: v.title ?? item.title, bodyMd: item.bodyMd || draft.bodyMd, imageIds: v.imageIds }
         : item
     created.push(
       parentId

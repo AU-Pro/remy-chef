@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import type { BoardMove, WorkNode } from "../packages/shared/src"
+import { Board, BoardDivider, type BoardMove, type WorkNode } from "../packages/shared/src"
 import { transition } from "../apps/server/src/domain/stages"
 import { move } from "../apps/server/src/domain/board"
 import { context } from "../apps/server/src/domain/model"
@@ -15,6 +15,79 @@ function drag(task: WorkNode, toColumnId: string): BoardMove {
     expectedStageRevision: task.stageRevision!,
   }
 }
+
+describe("手动泳道挡板", () => {
+  it("按项目行和实际列隔离，继承模板两边共用，自定义列独立，项目恢复后原样显示", async (t) => {
+    const { req, make, db } = setup(t)
+    const { id: projectId } = await req("POST", "/projects", { name: "自定义" }, 201)
+    const task = await make("task", "锚点", projectId)
+    await make("task", "下方", projectId)
+    const loose = await make("task", "无项目")
+    const global = "/board?track=global&filter="
+    const local = "/board?track=project&filter=" + projectId
+    const read = async (path: string) => Board.parse(await req("GET", path))
+    const input = { projectId, columnId: task.globalBoardColumnId, afterTaskId: task.id }
+    const before = await read(local)
+    const shared = BoardDivider.parse(await req("POST", "/board/dividers", input, 201))
+    const unassigned = await req("POST", "/board/dividers", {
+      ...input, projectId: null, afterTaskId: loose.id,
+    }, 201)
+    assert.deepEqual(await read(local), { ...before, dividers: [shared] })
+    assert.deepEqual((await read(global + projectId)).dividers, [shared])
+    assert.deepEqual((await read(global + "none")).dividers, [unassigned])
+    assert.equal((await read(global + "all")).dividers!.length, 2)
+    const snapshotBefore = snapshot(db)
+    for (const invalid of [{}, { projectId: null }, { columnId: "global_done" }, { afterTaskId: loose.id }])
+      await req("POST", "/board/dividers", { ...input, ...invalid }, 409)
+    await req("POST", "/board/dividers", { ...input, projectId: null, afterTaskId: loose.id }, 409)
+    assert.deepEqual(snapshot(db), snapshotBefore)
+    const mode = "/projects/" + projectId + "/board-mode"
+    await req("PUT", mode, { mode: "custom" })
+    const customBoard = await read(local)
+    assert.deepEqual(customBoard.dividers, [])
+    const custom = await req("POST", "/board/dividers", {
+      ...input, columnId: customBoard.tasks.find((n) => n.id === task.id)!.boardColumnId,
+    }, 201)
+    assert.deepEqual((await read(local)).dividers, [custom])
+    assert.deepEqual((await read(global + projectId)).dividers, [shared])
+    await req("DELETE", "/projects/" + projectId)
+    assert.deepEqual((await read(global + "all")).dividers, [unassigned])
+    await req("DELETE", "/board/dividers/" + shared.id, {}, 404)
+    await req("POST", "/projects/" + projectId + "/restore")
+    assert.deepEqual((await read(local)).dividers, [custom])
+    assert.deepEqual((await read(global + projectId)).dividers, [shared])
+    await req("PUT", mode, { mode: "global" })
+    assert.deepEqual((await read(local)).dividers, [shared])
+    await req("DELETE", "/board/dividers/" + custom.id, {}, 404)
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+  })
+
+  it("挡板跟随上方任务，排到末尾、移出原列和筛选不会转移或删除记录", async (t) => {
+    const { req, make } = setup(t)
+    const first = await make("task", "甲")
+    const second = await make("task", "乙")
+    const requirement = await make("requirement", "不相干的需求")
+    const columnId = first.globalBoardColumnId
+    const input = { projectId: null, columnId, afterTaskId: first.id }
+    await req("POST", "/board/dividers", { ...input, afterTaskId: requirement.id }, 409)
+    const divider = await req("POST", "/board/dividers", input, 201)
+    const path = "/board?track=global&filter=none"
+    const read = async () => Board.parse(await req("GET", path))
+    await req("POST", "/board/moves", { ...drag(first, columnId), afterTaskId: second.id })
+    assert.deepEqual((await read()).tasks.map((task) => task.id), [second.id, first.id])
+    assert.deepEqual((await read()).dividers, [divider])
+    const column = await req("POST", "/board/columns", { name: "暂存", scope: "global" }, 201)
+    const moved = await req("POST", "/board/moves", drag(first, column.id))
+    assert.deepEqual((await read()).dividers, [divider])
+    assert.deepEqual((await req("GET", path + "&requirementId=" + requirement.id)).tasks, [])
+    await req("POST", "/board/moves", { ...drag(moved, columnId), beforeTaskId: second.id })
+    const restored = await read()
+    assert.deepEqual(restored.dividers, [divider])
+    assert.deepEqual(restored.tasks.map((n) => [n.id, n.stageRevision]), [[first.id, 1], [second.id, 1]])
+    await req("DELETE", "/board/dividers/" + divider.id, {})
+    assert.deepEqual((await read()).dividers, [])
+  })
+})
 
 describe("人工拖动调整主线", () => {
   it("方案中可直接拖到执行中和待验收，每次只记录一次真实的阶段变化", async (t) => {

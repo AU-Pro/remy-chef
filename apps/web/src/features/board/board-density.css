@@ -100,3 +100,30 @@ section[data-project-key]:has(> [data-project-drop="after"])::after {
   top: auto;
   bottom: -7px;
 }
+
+/* Stay inside the existing gap and measure from the lane edge, not the card or scrollbar. */
+.board-divider {
+  inset-inline-start: calc(20px - var(--frame-px));
+  width: calc(var(--board-col-w) - 40px);
+  height: var(--board-card-gap);
+}
+
+[data-lane-scroll] .board-divider {
+  /* The project lane's default Frame also has a 1px border. */
+  inset-inline-start: calc(20px - var(--frame-px) - 1px);
+}
+
+.board-divider > span {
+  height: 4px;
+}
+
+.board-divider:not([data-divider-id]) > span {
+  visibility: hidden;
+}
+
+.board-divider:not([data-divider-id]):is(:hover, :focus-visible) > span {
+  visibility: visible;
+  background: transparent;
+  border-top: 2px dashed var(--foreground);
+  height: 2px;
+}

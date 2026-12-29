@@ -10,6 +10,7 @@ import {
   missing,
   node,
   nodes,
+  Problem,
   project,
   recordEdge,
   stale,
@@ -17,6 +18,7 @@ import {
 } from "./model"
 import { compact, custom, matching, nextPosition } from "./placement"
 import { deleteFrame } from "./layout"
+import { resolveMedia } from "./media"
 import { writeHistory } from "./stages"
 import { cryoNode } from "./cryo"
 
@@ -39,6 +41,35 @@ function createMainStream(c: Context, id: string) {
     id,
   )
   writeHistory(c, node(c.db, id), null, "entered", null)
+}
+
+function saveImages(
+  c: Context,
+  card: Pick<S.WorkNode, "id" | "projectId" | "images">,
+  imageIds: string[] | undefined,
+) {
+  if (!imageIds) return false
+  const existing = card.images ?? []
+  if (imageIds.length === existing.length && imageIds.every((id, i) => id === existing[i].id))
+    return false
+
+  // Removed images may stay on this card, but cannot form new references.
+  const retained = new Set(existing.map((image) => image.id))
+  const added = imageIds.filter((id) => !retained.has(id))
+  if (added.length) {
+    const images = rows<{ mediaId: string }>(c.db,
+      `SELECT media_id FROM canvas_images WHERE project_id IS ? AND archived_at IS NULL
+       AND id IN (SELECT value FROM json_each(?))`, card.projectId, JSON.stringify(added))
+    if (images.length !== added.length) conflict("参考图已移除或不在当前空间")
+    for (const image of images)
+      if (!resolveMedia(c.db, S.mediaUrl(image.mediaId)))
+        throw new Problem(409, "media_unavailable", "参考图不存在或已损坏，请重新上传")
+  }
+
+  if (existing.length) run(c.db, "DELETE FROM node_images WHERE node_id=?", card.id)
+  const link = c.db.prepare("INSERT INTO node_images(id,node_id,image_id,position) VALUES(?,?,?,?)")
+  imageIds.forEach((id, position) => link.run(c.newId("node_image"), card.id, id, position))
+  return true
 }
 
 export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
@@ -85,6 +116,7 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     placement?.global_board_column_id ?? null,
     placement?.global_board_position ?? null,
   )
+  saveImages(c, { id, projectId }, input.imageIds)
   if (task) createMainStream(c, id)
   else event(c, "node.created", id)
   return node(c.db, id)
@@ -111,10 +143,10 @@ export function convertNode(c: Context, id: string, input: S.NodeConvert) {
   if (current.bodyRevision !== expectedBodyRevision) stale(current)
   if (current.status !== "open") conflict("只有开放的卡片可以转换类型")
   if (!S.conversionTargets[fromKind].includes(toKind))
-    invalid("只能在提案与需求、需求与 Task 之间逐级转换")
+    invalid("议题可转为需求，提案与需求、需求与 Task 可相互转换")
 
   // Archived endpoints still participate in lineage. Only the source of a
-  // derivation can switch between proposal and requirement without unlinking.
+  // derivation can become a requirement or proposal without unlinking.
   const links = rows<Pick<S.Edge, "relation" | "sourceNodeId"> & { archived: number }>(db,
     `SELECT e.relation,e.source_node_id,other.archived_at IS NOT NULL AS archived
       FROM node_edges e JOIN nodes other ON other.id=CASE WHEN e.source_node_id=? THEN e.target_node_id ELSE e.source_node_id END
@@ -128,6 +160,8 @@ export function convertNode(c: Context, id: string, input: S.NodeConvert) {
     conflict(`请先解除${name}关系，再转为${S.kindNames[toKind]}。`)
   }
   if (fromKind === "task") checkTaskRetraction(db, current)
+  if (input.imageIds?.length && toKind !== "requirement") invalid("仅转为需求时可选择参考图")
+  const imagesChanged = saveImages(c, current, input.imageIds)
   const clock = now()
   const placement = toKind === "task" ? initialPlacement(db, current.projectId) : {
     board_column_id: null, board_position: null,
@@ -135,6 +169,7 @@ export function convertNode(c: Context, id: string, input: S.NodeConvert) {
   }
   patch(db, "nodes", id, {
     node_kind: toKind, ...placement, last_progress_at: clock, updated_at: clock,
+    body_revision: imagesChanged ? current.bodyRevision + 1 : undefined,
   })
   if (fromKind === "task") {
     patch(db, "task_work_streams", current.streamId!, { cancelled_at: clock, updated_at: clock })
@@ -153,9 +188,11 @@ export function updateNode(
   id: string,
   v: z.infer<typeof S.nodePatch>,
 ) {
-  const current = node(c.db, id),
-    editing = v.title !== undefined || v.bodyMd !== undefined
+  const current = node(c.db, id)
   if (v.expectedBodyRevision !== undefined && current.bodyRevision !== v.expectedBodyRevision) stale(current)
+  if (v.imageIds?.length && current.nodeKind !== "requirement") invalid("请在需求中选择参考图")
+  const imagesChanged = saveImages(c, current, v.imageIds)
+  const editing = v.title !== undefined || v.bodyMd !== undefined || imagesChanged
   patch(c.db, "nodes", id, {
     title: v.title,
     body_md: v.bodyMd,
@@ -178,6 +215,7 @@ export function duplicate(c: Context, id: string) {
   const n = node(c.db, id)
   return createNode(c, {
     ...n,
+    imageIds: n.images?.filter((image) => !image.archivedAt).map((image) => image.id),
     title: n.title + "（副本）",
     x: n.x + 48,
     y: n.y + 48,
@@ -196,7 +234,7 @@ export function archive(c: Context, id: string) {
   archiveNodes(c, [node(c.db, id)])
   return { id }
 }
-export function deleteSelection(c: Context, { space, nodeIds, edgeIds, frameIds }: S.CanvasDelete) {
+export function deleteSelection(c: Context, { space, nodeIds, edgeIds, frameIds, imageIds }: S.CanvasDelete) {
   const pid = space === "none" ? null : project(c.db, space).id
   const targets = rows<Pick<S.WorkNode, "id" | "nodeKind">>(c.db,
     `SELECT id,node_kind FROM nodes WHERE project_id IS ? AND archived_at IS NULL
@@ -212,6 +250,13 @@ export function deleteSelection(c: Context, { space, nodeIds, edgeIds, frameIds 
   const frames = c.db.prepare(`SELECT id FROM canvas_frames WHERE project_id IS ?
     AND id IN (SELECT value FROM json_each(?))`).all(pid, JSON.stringify(frameIds))
   if (frames.length !== frameIds.length) conflict("所选矩形框不存在或已离开当前空间")
+  if (imageIds?.length) {
+    const clock = now()
+    const result = run(c.db, `UPDATE canvas_images SET archived_at=?,updated_at=?,layout_revision=layout_revision+1
+      WHERE project_id IS ? AND archived_at IS NULL AND id IN (SELECT value FROM json_each(?))`,
+      clock, clock, pid, JSON.stringify(imageIds))
+    if (result.changes !== imageIds.length) conflict("所选图片已移除或已离开当前空间")
+  }
   archiveNodes(c, targets)
   // Archiving an endpoint already hides the edge. Keep that relationship intact.
   const archived = new Set(nodeIds)
@@ -224,7 +269,7 @@ export function deleteSelection(c: Context, { space, nodeIds, edgeIds, frameIds 
       now(), edge.sourceNodeId)
   }
   for (const id of frameIds) deleteFrame(c, id)
-  return { nodeIds, edgeIds: removed.map((e) => e.id), frameIds }
+  return { nodeIds, edgeIds: removed.map((e) => e.id), frameIds, imageIds }
 }
 function source(db: DB, id: string) {
   const n = node(db, id)
@@ -253,9 +298,8 @@ export function merge(c: Context, v: z.infer<typeof S.merge>) {
     projectId: first.projectId,
     nodeKind: "requirement",
     title: v.title,
-    bodyMd: sources
-      .map((n) => "## " + n.title + "\n\n" + n.bodyMd)
-      .join("\n\n"),
+    imageIds: v.imageIds,
+    bodyMd: S.mergedBody(sources),
     ...S.mergePosition(sources, positions),
   })
   for (const n of sources) {
@@ -330,12 +374,17 @@ function children(db: DB, id: string) {
 }
 function sources(db: DB, id: string) {
   // Undo reinserts an edge. Its original event keeps the merge selection order.
-  return rows<{ sourceNodeId: string }>(
+  const links = rows<{ sourceNodeId: string }>(
     db,
     `SELECT e.source_node_id FROM node_edges e LEFT JOIN activity_events a ON a.id=e.activity_event_id
       WHERE e.target_node_id=? AND e.relation='merge' AND e.is_visual_only=0 ORDER BY a.rowid,e.rowid`,
     id,
-  ).flatMap((e) => allNodes(db, "n.id=?", e.sourceNodeId))
+  )
+  if (!links.length) return []
+  const cards = allNodes(db, "n.id IN (SELECT value FROM json_each(?))",
+    JSON.stringify(links.map((e) => e.sourceNodeId)))
+  const byId = new Map(cards.map((card) => [card.id, card]))
+  return links.flatMap((e) => byId.get(e.sourceNodeId) ?? [])
 }
 export function detail(db: DB, id: string): S.Detail {
   return nodeDetail(db, node(db, id))

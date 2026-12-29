@@ -6,7 +6,7 @@
   flex-basis: 90dvh;
 }
 
-.editor-dialog .node-writing:not([data-mode="split"]) :is(.editor-title, .editor-panes, .editor-meta, [data-slot="alert"]) {
+.editor-dialog .node-writing:not([data-mode="split"]) :is(.editor-title, .reference-images, .editor-panes, .editor-meta, [data-slot="alert"]) {
   width: 100%;
   max-width: clamp(54rem, 74vw, 72rem);
   margin-inline: auto;

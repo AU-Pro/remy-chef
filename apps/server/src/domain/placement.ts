@@ -1,5 +1,5 @@
 import { getCryoThresholds } from "./cryo"
-import type { Board, BoardTask, BoardView, Column, Stage, WorkNode } from "@remy/shared"
+import type { Board, BoardDivider, BoardTask, BoardView, Column, Stage, WorkNode } from "@remy/shared"
 import { rows, type DB } from "../db"
 import { columns, inActiveProject, invalid, node, nodeRef, nodes, project } from "./model"
 
@@ -88,11 +88,13 @@ export function board(db: DB, view: BoardView): Board {
       lineage[parent.taskId] = { requirement: null, origin: ref, sourceCount: 1 }
     }
   }
+  const template = view.track === "project" && custom(db, pid) ? pid : null
   return {
-    columns: columns(
-      db,
-      view.track === "project" && custom(db, pid) ? pid : null,
-    ),
+    columns: columns(db, template),
+    dividers: rows<BoardDivider>(db,
+      `SELECT d.* FROM board_dividers d JOIN board_columns c ON c.id=d.column_id
+       WHERE c.project_id IS ? AND (?='all' OR d.project_id IS ?) AND ${inActiveProject("d")}
+       ORDER BY d.id`, template, view.filter, pid),
     // Every task is created with a main stream. nodes() adds its projected stage and attention.
     tasks: all as BoardTask[],
     stalledThresholdDays: getCryoThresholds(db).chilled,

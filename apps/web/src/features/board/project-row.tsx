@@ -11,12 +11,12 @@ import {
   KanbanBoard,
   KanbanColumn,
   KanbanColumnContent,
-  KanbanItem,
   KanbanOverlay,
 } from "@/components/reui/kanban"
 import { ProjectIdentity, projectColorOf } from "@/components/project-identity"
 import { ProjectHeader } from "./project-sort"
 import { TaskCard } from "./task-card"
+import { LaneItems } from "./lane-items"
 import { useBoardCommit } from "./use-board-commit"
 import type { BoardDensity } from "./use-board-density"
 import { groupTasks, type BoardGroups, type ProjectRow as Row, type QuickFilter } from "./board-matrix"
@@ -212,28 +212,20 @@ export function ProjectRow({
                     role="group"
                     aria-label={(row.project?.name ?? "无项目") + " · " + column.name}
                   >
-                    {ids.map((taskId) => {
-                      const task = tasksById.get(taskId)
-                      if (!task) return null
-                      const lineage = data.lineage[task.id]
-                      const dimmed = !!dimFor && lineage?.requirement?.id !== dimFor
-                      return (
-                        <KanbanItem value={task.id} key={task.id} data-dimmed={dimmed || undefined} tabIndex={undefined}>
-                          <TaskCard
-                            n={task}
-                            column={column}
-                            density={density}
-                            dimmed={dimmed}
-                            lineage={lineage}
-                            isDragging={dragging}
-                            highlight={highlight}
-                            open={open}
-                            focusRequirement={focusRequirement}
-                            hoverRequirement={hoverRequirement}
-                          />
-                        </KanbanItem>
-                      )
-                    })}
+                    <LaneItems
+                      ids={ids}
+                      tasksById={tasksById}
+                      data={data}
+                      column={column}
+                      density={density}
+                      dimFor={dimFor}
+                      historyScope={historyScope}
+                      isDragging={dragging}
+                      highlight={highlight}
+                      open={open}
+                      focusRequirement={focusRequirement}
+                      hoverRequirement={hoverRequirement}
+                    />
                   </KanbanColumnContent>
                 </KanbanColumn>
               )

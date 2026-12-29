@@ -9,7 +9,6 @@ import {
   stageNames,
   stages,
   type Board,
-  type BoardTask,
   type BoardView,
   type Column,
   type WorkNode,
@@ -21,7 +20,6 @@ import { Alert, AlertAction, AlertTitle } from "@/components/reui/alert"
 import {
   Kanban,
   KanbanBoard,
-  KanbanItem,
   KanbanOverlay,
 } from "@/components/reui/kanban"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -34,6 +32,7 @@ import { BoardToolbar } from "./board-toolbar"
 import { BoardLane } from "./board-lane"
 import { boardColors, colorLabels } from "./board-colors"
 import { TaskCard } from "./task-card"
+import { LaneItems } from "./lane-items"
 import { useBoardCommit, type Columns } from "./use-board-commit"
 import { BoardColumnHeader } from "./board-column-header"
 import { ProjectSort } from "./project-sort"
@@ -185,7 +184,7 @@ export function KitchenBoard({ mini }: { mini?: Mini }) {
           col.activeCount +
           " 条活动 Task、" +
           col.archivedCount +
-          " 条归档 Task 引用这列。",
+          " 条归档 Task 引用这列。删除后，这列的挡板也会移除。",
         confirm: true,
         submit: "迁移并删除",
         fields: [{ key: "replacementColumnId", label: "承接列", options }],
@@ -565,35 +564,21 @@ function LaneBoard({
                 remove={remove}
                 add={add}
               >
-                {tasks.map((taskId) => {
-                  const n = tasksById.get(taskId)
-                  if (!n) return null
-                  const lineage = data.lineage[n.id]
-                  const dimmed =
-                    !!dimFor && lineage?.requirement?.id !== dimFor
-                  return (
-                    <KanbanItem
-                      value={n.id}
-                      key={n.id}
-                      data-dimmed={dimmed || undefined}
-                      tabIndex={undefined}
-                    >
-                      <TaskCard
-                        n={n}
-                        column={c}
-                        density={density}
-                        mini={mini}
-                        dimmed={dimmed}
-                        lineage={lineage}
-                        isDragging={!!drag}
-                        highlight={highlight}
-                        open={wb.openInspector}
-                        focusRequirement={focusRequirement}
-                        hoverRequirement={mini ? () => {} : setHoverReq}
-                      />
-                    </KanbanItem>
-                  )
-                })}
+                <LaneItems
+                  ids={tasks}
+                  tasksById={tasksById}
+                  data={data}
+                  column={c}
+                  density={density}
+                  mini={mini}
+                  dimFor={dimFor}
+                  historyScope={historyScope}
+                  isDragging={!!drag}
+                  highlight={highlight}
+                  open={wb.openInspector}
+                  focusRequirement={focusRequirement}
+                  hoverRequirement={mini ? () => {} : setHoverReq}
+                />
               </BoardLane>
             )
           })}

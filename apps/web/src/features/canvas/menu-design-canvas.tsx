@@ -29,6 +29,7 @@ import {
   kindNames,
   mergePosition,
   type Canvas,
+  type CanvasImage,
   type Edge,
   type LayoutPatch,
   type NodeKind,
@@ -54,6 +55,10 @@ import {
   type TileNode,
 } from "./flow-node-card"
 import { CanvasFrameNode, type FrameNode } from "./canvas-frame-node"
+import { Frame, FramePanel } from "@/components/reui/frame"
+import { CanvasImageNode, ImagePreview, imageSize, type ImageNode } from "./canvas-image"
+import { CanvasImagePlacement, useCanvasImageInput, useCanvasPaste } from "./image-upload"
+import { RequirementDialog, type RequirementAction } from "./requirement-dialog"
 import { CreationBar } from "./creation-bar"
 import { MergePreview, canMerge } from "./merge-preview"
 import { SelectionBar, type EvolutionOp } from "./selection-bar"
@@ -64,8 +69,8 @@ import { KitchenEdge, edgeFlows, isExecuting } from "./kitchen-edge"
 import { useCanvasGestures } from "./use-canvas-gestures"
 import { exitBrush, usePaintState } from "@/app/use-card-paint"
 
-type Item = TileNode | FrameNode
-const nodeTypes = { tile: FlowNodeCard, frame: CanvasFrameNode }
+type Item = TileNode | FrameNode | ImageNode
+const nodeTypes = { tile: FlowNodeCard, frame: CanvasFrameNode, image: CanvasImageNode }
 const layoutWrites = new Map<string, Promise<Canvas>>()
 const edgeTypes = { kitchen: KitchenEdge }
 const defaultZoom = 0.9
@@ -75,7 +80,7 @@ type SurfaceProps = { inspector: NodeLink | null; drawerOpen: boolean; onCrowded
 export function MenuDesignCanvas(props: SurfaceProps) {
   const { space, view } = useWorkbench()
   const q = useCanvas(space, { enabled: view === "canvas" })
-  return q.error ? (
+  return q.error && !q.data ? (
     <div className="grid h-full place-items-center p-6">
       <div className="w-full max-w-md">
         <Failure error={q.error} retry={q.refetch} />
@@ -88,6 +93,11 @@ export function MenuDesignCanvas(props: SurfaceProps) {
   ) : (
     <ReactFlowProvider>
       <Surface data={q.data} {...props} />
+      {q.error && (
+        <div className="absolute top-(--header-h) left-(--inset-l) z-10">
+          <Failure error={q.error} retry={q.refetch} />
+        </div>
+      )}
     </ReactFlowProvider>
   )
 }
@@ -110,7 +120,7 @@ function edgeStyle(e: Edge): Partial<FlowEdge> {
 
 const topicKinds: NodeKind[] = ["idea", "proposal"]
 export function resolveFocus(f: CanvasFocus, data: Canvas, mounted: ReadonlySet<string>) {
-  const available = new Set([...data.frames, ...data.nodes].map((item) => item.id))
+  const available = new Set([...data.frames, ...data.nodes, ...(data.images ?? [])].map((item) => item.id))
   const ids = f.ids ?? data.nodes
     .filter((n) =>
       f.kind === "topic"
@@ -154,6 +164,8 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       setPlopping(new Set())
     }
   }, [fxEnabled])
+  const [previewImage, setPreviewImage] = useState<CanvasImage | null>(null)
+  const [requirement, setRequirement] = useState<RequirementAction | null>(null)
   const [hand, setHand] = useState(false)
   const marquee = useRef(false)
   const [items, setItems] = useState<Item[]>([])
@@ -178,10 +190,11 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
   const tiles = items.filter((item): item is TileNode => item.type === "tile")
   const selected = data.nodes.filter((n) => selection.has(n.id))
   const selectedFrames = data.frames.filter((f) => selection.has(f.id))
-  const onlyFrame = !selected.length && selectedFrames.length === 1 ? selectedFrames[0] : null
+  const selectedImages = (data.images ?? []).filter((image) => selection.has(image.id))
+  const onlyFrame = !selectedImages.length && !selected.length && selectedFrames.length === 1 ? selectedFrames[0] : null
   useLayoutEffect(() => {
     if (wb.view === "canvas") {
-      publishCanvasSelection([...data.nodes, ...data.frames].filter((n) => selection.has(n.id)).map((n) => n.id))
+      publishCanvasSelection(selection)
     }
   }, [selection, data, wb.view])
   useLayoutEffect(() => () => { publishCanvasSelection([]) }, [space, wb.view])
@@ -232,13 +245,14 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       await client.cancelQueries({ queryKey: key, exact: true })
       const nodes = patch.nodes.map(rebase)
       const frames = patch.frames.map(rebase)
+      const images = patch.images?.map(rebase)
       const before = client.getQueryData(key)
       const applySnapshot = beginLayoutSave(space)
       const needsSnapshot = () =>
         (ticket !== undefined && generation.current !== ticket) || client.getQueryData(key) !== before
       let saved: Canvas
       try {
-        saved = await api<Canvas>("/canvas/layout", "PATCH", { space, nodes, frames }, {
+        saved = await api<Canvas>("/canvas/layout", "PATCH", { space, nodes, frames, images }, {
           scope: space,
           onHistory: (state) => {
             if (ticket === generation.current) arrangeId.current = state.undo?.id
@@ -256,7 +270,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
         }
         throw error
       }
-      for (const item of [...nodes, ...frames]) {
+      for (const item of [...nodes, ...frames, ...(images ?? [])]) {
         const own = ownRevisions.current.get(item.id)
         const from = own?.to === item.expectedLayoutRevision ? own.from : item.expectedLayoutRevision
         ownRevisions.current.set(item.id, { from, to: item.expectedLayoutRevision + 1 })
@@ -336,6 +350,17 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
             selected: previous.get(f.id)?.selected,
           }
         }),
+        ...(data.images ?? []).map((image): ImageNode => ({
+          id: image.id,
+          type: "image",
+          position: gesturePositions.current.get(image.id) ?? { x: image.x, y: image.y },
+          style: { width: imageSize.width },
+          zIndex: top,
+          ariaLabel: "画布图片",
+          connectable: false,
+          data: { image },
+          selected: previous.get(image.id)?.selected,
+        })),
         ...data.nodes.map(
           (n): TileNode => ({
             id: n.id,
@@ -449,6 +474,36 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
     }
   })
 
+  function imagePosition(index: number) {
+    const viewport = flow.getViewport()
+    const left = (side.left + 24 - viewport.x) / viewport.zoom
+    const top = (wb.headerHeight + 24 - viewport.y) / viewport.zoom
+    const availableWidth = (width - side.left - side.right - 48) / viewport.zoom
+    const availableHeight = (height - wb.headerHeight - 160) / viewport.zoom
+    const columns = Math.max(1, Math.floor(availableWidth / (imageSize.width + 20)))
+    const rows = Math.max(1, Math.floor(availableHeight / (imageSize.height + 20)))
+    // Fill free spots in the visible area, then stagger additional images.
+    const occupied = flow.getNodes().filter((item) => item.type !== "frame")
+    const slots = Array.from({ length: columns * rows }, (_, i) => ({
+      x: left + (i % columns) * (imageSize.width + 20),
+      y: top + Math.floor(i / columns) * (imageSize.height + 20),
+    }))
+    const free = slots.filter(({ x, y }) => !occupied.some((item) =>
+      x < item.position.x + (item.measured?.width ?? CARD.width) &&
+      x + imageSize.width > item.position.x &&
+      y < item.position.y + (item.measured?.height ?? CARD.height) &&
+      y + imageSize.height > item.position.y,
+    ))
+    if (free[index]) return free[index]
+    const offset = (data.images?.length ?? 0) + index
+    const slot = slots[offset % slots.length]
+    const shift = 20 * (1 + Math.floor(offset / slots.length) % 4)
+    return { x: slot.x + shift, y: slot.y + shift }
+  }
+  const upload = useCanvasImageInput(space, imagePosition)
+  useCanvasPaste(wb.view === "canvas" && wb.historyScope === space &&
+    !wb.inspect && !wb.scratchpad.open && !painting && !dragging && !connecting, upload.add)
+
   const center = () => {
     const r = surface.current!.getBoundingClientRect()
     const point = flow.screenToFlowPosition({
@@ -457,7 +512,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
     })
     // Use the whole tile, including its actions. Reserve a full row for the new, unmeasured card.
     const column = flow.getNodes()
-      .filter((item) => item.type === "tile" && Math.abs(item.position.x - point.x) < CARD.width)
+      .filter((item) => item.type !== "frame" && Math.abs(item.position.x - point.x) < CARD.width)
       .sort((a, b) => a.position.y - b.position.y)
     for (const item of column) {
       if (point.y + CARD_ROW_HEIGHT <= item.position.y) break
@@ -469,6 +524,10 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
 
   const create = (kind: NodeKind | "frame", position = center()) =>
     act(async () => {
+      if (kind === "requirement") {
+        setRequirement({ position })
+        return
+      }
       const isFrame = kind === "frame",
         v = await ask({
           title: isFrame ? "新建矩形框" : "新建" + kindNames[kind],
@@ -503,17 +562,12 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
         await write("/evolution/" + op, "POST", { nodeIds: ids })
         return
       }
+      if (op === "merge") {
+        setRequirement({ sources: targets })
+        return
+      }
       const v = await ask({
-        title:
-          op === "merge"
-            ? "合并为需求"
-            : op === "split"
-              ? "拆分为提案"
-              : "快捷创建 Task",
-        description: op === "merge"
-          ? `将「${targets.map((item) => item.title).join("」、「")}」汇总成新需求，并保留全部来源。`
-          : undefined,
-        submit: op === "merge" ? "确认合并" : undefined,
+        title: op === "split" ? "拆分为提案" : "快捷创建 Task",
         fields:
           op === "split"
             ? [
@@ -545,7 +599,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       } else {
         const node = await write<WorkNode>(
           "/evolution/" + op, "POST",
-          op === "merge" ? { title: v.title, sourceIds: ids } : { title: v.title, sourceId: ids[0] },
+          { title: v.title, sourceId: ids[0] },
         )
         wb.nodesCreated([node])
         wb.openInspector(node)
@@ -554,6 +608,10 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
 
   const archive = () =>
     act(async () => {
+      if (selectedImages.length) {
+        await removeSelection([], [], [])
+        return
+      }
       const f = onlyFrame
       const n = selected.length === 1 && !selectedFrames.length ? selected[0] : null
       if (f) {
@@ -578,27 +636,42 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       }
     })
 
+  async function removeSelection(nodeIds: string[], edgeIds: string[], frameIds: string[]) {
+    if (busy.current) return
+    const imageIds = selectedImages.map((image) => image.id)
+    if (imageIds.length) {
+      const mixed = nodeIds.length || edgeIds.length || frameIds.length
+      if (!await ask({
+        title: mixed ? "删除所选内容？" : "从画布移除图片？",
+        description: (mixed ? "所选卡片、连线和矩形框也将一并移除。" : "") +
+          `将移除 ${imageIds.length} 张图片。已引用这些图片的需求仍可预览和派发。`,
+        confirm: true,
+        submit: mixed ? "确认删除" : "确认移除",
+      })) return
+    }
+    cancelFocus()
+    invalidateUndo()
+    busy.current = true
+    try {
+      await gestures.flush()
+      for (const id of nodeIds) cancelNodeUploads(id)
+      await write("/canvas/delete", "POST", {
+        space, nodeIds, edgeIds, frameIds, imageIds: imageIds.length ? imageIds : undefined,
+      }, space)
+      setEdgeSelection(new Set())
+    } finally {
+      busy.current = false
+    }
+  }
+
   useCanvasDelete(surface, () => {
     if (wb.view !== "canvas" || wb.historyScope !== space || wb.inspect || wb.scratchpad.open || busy.current)
       return false
     const nodeIds = selected.map((n) => n.id)
     const edgeIds = data.edges.filter((e) => edgeSelection.has(e.id)).map((e) => e.id)
     const frameIds = selectedFrames.map((f) => f.id)
-    if (!nodeIds.length && !edgeIds.length && !frameIds.length) return false
-    cancelFocus()
-    invalidateUndo()
-    busy.current = true
-    async function remove() {
-      try {
-        await gestures.flush()
-        for (const id of nodeIds) cancelNodeUploads(id)
-        await write("/canvas/delete", "POST", { space, nodeIds, edgeIds, frameIds }, space)
-        setEdgeSelection(new Set())
-      } finally {
-        busy.current = false
-      }
-    }
-    void act(() => trackWrite(space, remove()))
+    if (!nodeIds.length && !edgeIds.length && !frameIds.length && !selectedImages.length) return false
+    void act(() => trackWrite(space, removeSelection(nodeIds, edgeIds, frameIds)))
     return true
   })
 
@@ -667,6 +740,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           const target = nodes.get(item.id)
           return target ? { ...item, position: { x: target.x, y: target.y } } : item
         }
+        if (item.type === "image") return item
         const target = frames.get(item.id)
         if (!target) return item
         const position = { x: target.x, y: target.y }
@@ -724,10 +798,10 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
       ),
     [data.edges, edgeSelection, executing],
   )
-  const hasSelection = selected.length > 0 || selectedFrames.length > 0
+  const hasSelection = selected.length > 0 || selectedFrames.length > 0 || selectedImages.length > 0
   const bar = reveal(reduced, { y: 8 })
 
-  return (
+  const canvas = (
     <CanvasActionsContext.Provider value={actions}>
       <section
         ref={surface}
@@ -793,7 +867,8 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           }}
           onNodeDoubleClick={(event, item) => {
             if (painting) return
-            if (item.type === "tile") wb.openInspector(item.data.n)
+            if (item.type === "image") setPreviewImage(item.data.image)
+            else if (item.type === "tile") wb.openInspector(item.data.n)
             else if (event.target instanceof Element && event.target.closest(".frame-handle")) {
               selectOnly([item.id])
               setTitleRequest((previous) => ({ id: item.id, seq: (previous?.seq ?? 0) + 1 }))
@@ -863,7 +938,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
             <CanvasInspector key={inspector.id} target={inspector} selection={hasSelection}
               paneWidth={width} insets={coveredInsets(wb, narrow, width, false)} onCrowded={onCrowded} />
           )}
-          {canMerge(selected) && (
+          {!selectedImages.length && canMerge(selected) && (
             <MergePreview sources={tiles.filter((item) => item.selected)} nodes={tiles} />
           )}
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
@@ -886,7 +961,17 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           <LayoutGrid />一键整理
         </Button>
         <CanvasEffects bursts={bursts} finish={(id) => setBursts((old) => old.filter((b) => b.id !== id))} />
-        {!data.nodes.length && !data.frames.length && (
+        {upload.field}
+        {upload.status && (
+          <div className="pointer-events-none absolute top-(--header-h) right-(--inset-r) bottom-36 z-10 flex max-w-[min(24rem,85vw)] flex-col">
+            <Frame spacing="sm" className="pointer-events-auto min-h-0 bg-float">
+              <FramePanel className="min-h-0 overflow-auto">{upload.status}</FramePanel>
+            </Frame>
+          </div>
+        )}
+        {previewImage && <ImagePreview image={previewImage} label="画布图片" close={() => setPreviewImage(null)} />}
+        {requirement && <RequirementDialog action={requirement} space={space} close={() => setRequirement(null)} />}
+        {!data.nodes.length && !data.frames.length && !data.images?.length && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center">
             <div className="pointer-events-auto">
               <Blank
@@ -910,6 +995,8 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
                 <SelectionBar
                   nodes={selected}
                   frames={selectedFrames}
+                  images={selectedImages}
+                  previewImage={setPreviewImage}
                   space={space}
                   members={onlyFrame ? data.nodes.filter((n) => n.canvasFrameId === onlyFrame.id) : []}
                   focusTitle={titleRequest && titleRequest.id === onlyFrame?.id ? titleRequest.seq : 0}
@@ -921,6 +1008,8 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
                   duplicate={(n) =>
                     void act(async () => {
                       wb.nodesCreated([await write<WorkNode>("/nodes/" + n.id + "/duplicate", "POST", {})])
+                      if (n.images?.some((image) => image.archivedAt))
+                        toast.warning("已跳过从画布移除的图片，请核对副本中的图号。")
                     })
                   }
                   kitchen={kitchen}
@@ -934,10 +1023,12 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
             hand={hand}
             setHand={setHand}
             create={(k) => void create(k)}
+            addImages={upload.open}
             scratchpad={() => wb.toggleScratchpad(true)}
           />
         </div>
       </section>
     </CanvasActionsContext.Provider>
   )
+  return <CanvasImagePlacement value={imagePosition}>{canvas}</CanvasImagePlacement>
 }

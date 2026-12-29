@@ -53,7 +53,7 @@ function fingerprint(db: DB, effects: Effects) {
     // Creation/deletion concerns the entire object. Ordinary edits only
     // depend on the changed fields, so e.g. autosave and layout can coexist.
     const guard = new Set(!before || !after ? Object.keys(row) : ["id", ...keys])
-    if (table === "nodes" || table === "canvas_frames" || table === "board_columns") {
+    if (table === "nodes" || table === "canvas_frames" || table === "canvas_images" || table === "board_columns") {
       guard.add("project_id")
       guard.add("created_at")
     }
@@ -81,6 +81,19 @@ function fingerprint(db: DB, effects: Effects) {
     }
     if (table === "canvas_frames" && (!before || !after || touchesLayout(change)))
       include("SELECT id,archived_at,x,y FROM nodes WHERE canvas_frame_id=? ORDER BY id", id)
+    if (table === "canvas_images") {
+      guard.add("archived_at")
+      guard.add("media_id")
+      if (!before || keys.includes("archived_at"))
+        include("SELECT node_id FROM node_images WHERE image_id=? ORDER BY node_id", id)
+    }
+    if (table === "node_images")
+      include("SELECT id,project_id,media_id,archived_at FROM canvas_images WHERE id=?", row.image_id)
+    if (table === "board_dividers") {
+      include("SELECT id,project_id,node_kind,archived_at FROM nodes WHERE id=?", row.after_task_id)
+      include("SELECT id,project_id FROM board_columns WHERE id=?", row.column_id)
+      include("SELECT id FROM board_dividers WHERE column_id=? AND after_task_id=?", row.column_id, row.after_task_id)
+    }
     if (table === "task_work_streams") workflows.add(row.task_node_id)
     if (table === "node_edges") {
       include(`SELECT id,project_id,archived_at,node_kind${row.is_visual_only ? "" : ",status"}
@@ -90,7 +103,10 @@ function fingerprint(db: DB, effects: Effects) {
     }
     if (table === "board_columns" && (!before || !after || keys.includes("position"))) {
       templates.add(row.project_id)
-      if (!before || !after) lanes.add(id)
+      if (!before || !after) {
+        lanes.add(id)
+        include("SELECT id,project_id,after_task_id FROM board_dividers WHERE column_id=? ORDER BY id", id)
+      }
     }
     // Revisions are checked separately and never written backwards.
     guard.delete("layout_revision")
@@ -112,6 +128,8 @@ function fingerprint(db: DB, effects: Effects) {
         WHERE archived_at IS NULL AND ${track}_column_id IN (SELECT value FROM json_each(?)) ORDER BY id`, ids)
   }
   if (relations.size) {
+    include(`SELECT id,after_task_id,column_id FROM board_dividers
+      WHERE after_task_id IN (SELECT value FROM json_each(?)) ORDER BY id`, JSON.stringify([...relations]))
     // An archived child cannot reappear under a requirement completed since.
     include(`WITH touched AS (SELECT value FROM json_each(?))
       SELECT e.id,e.source_node_id,e.target_node_id,
@@ -156,6 +174,7 @@ function projectArchives(db: DB, step: Effects) {
 
 function revisionKey(change: Change) {
   if (change.table === "task_work_streams") return "stage_revision"
+  if (change.table === "canvas_images") return "layout_revision"
   if (touchesLayout(change) || (change.table === "canvas_frames" && (!change.before || !change.after)))
     return "layout_revision"
 }
@@ -210,7 +229,7 @@ function apply(c: Context, step: Step, direction: Direction, redo: Step[]) {
       revisions.set(`${table}:${id}:${to[revision]}`, Number((from ?? to)[revision]) + 1)
     if (from || !to || table === "nodes") continue
     const row = { ...to }
-    if (table === "canvas_frames") row.layout_revision = Number(to.layout_revision) + 1
+    if (revision === "layout_revision") row.layout_revision = Number(to.layout_revision) + 1
     const columns = Object.keys(row)
     run(db, `INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
       ...Object.values(row))

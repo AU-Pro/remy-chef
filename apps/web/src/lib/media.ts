@@ -79,7 +79,7 @@ function fallbackMessage(code?: string) {
   return "图片上传失败"
 }
 
-async function uploadFile(file: File, signal: AbortSignal) {
+export async function uploadFile(file: File, signal?: AbortSignal) {
   const res = await fetch("/api/media", {
     method: "POST",
     headers: { "Content-Type": file.type || "application/octet-stream" },

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { promisify } from "node:util"
 import { isAbsolute, join } from "node:path"
@@ -16,7 +16,7 @@ import { conflict, invalid } from "./model"
 export class T3Error extends Error {}
 export class T3EnvironmentError extends T3Error {}
 
-const timeoutMs = () => Number(process.env.REMY_T3_TIMEOUT_MS || 30000)
+export const timeoutMs = () => Number(process.env.REMY_T3_TIMEOUT_MS || 30000)
 
 function diagnostic(stderr: string) {
   // Never retain the process error, argv or stderr, even in activity events.
@@ -162,6 +162,25 @@ export async function checkBranch(branch: string) {
   }
 }
 
+export async function checkWorktreeBase(root: string, folders: { path: string }[], baseRef: string) {
+  // A Git project uses its own base. A folder-only project can span repositories
+  // with different branches, so the ref must exist in at least one tracked checkout.
+  const directories = existsSync(join(root, ".git")) ? [root] : folders.map(({ path }) => path)
+  for (const cwd of directories) {
+    if (!isAbsolute(cwd)) continue
+    try {
+      // Pin .git so Git cannot discover an unrelated checkout above the target.
+      await promisify(execFile)("git", ["rev-parse", "--verify", "--quiet", "--end-of-options", baseRef + "^{commit}"], {
+        cwd, env: { ...process.env, GIT_DIR: ".git", GIT_NO_LAZY_FETCH: "1" }, timeout: timeoutMs(),
+      })
+      return
+    } catch {
+      // Other tracked repositories may have the requested branch.
+    }
+  }
+  throw new T3Error("无法在本机 T3 项目中确认工作树起点，请核对分支、标签或提交号")
+}
+
 export async function findThread(project: string, code: string, environment: string | null) {
   const threads = await projectThreads(project)
   for (const thread of threads) {
@@ -218,6 +237,11 @@ export async function sendThread(id: string, input: string) {
 }
 
 const transcript = ThreadMessages.extend({
+  messages: z.array(ThreadMessages.shape.messages.element.extend({
+    attachments: z.array(z.object({
+      name: z.string(), mimeType: z.string(), sizeBytes: z.number(),
+    })).optional(),
+  })),
   thread: reference.extend({ projectId: z.string().min(1) }),
   error: z.null(),
 })
@@ -227,7 +251,8 @@ export async function showThreadMessages(
   environment: string,
   project: string | null,
   limit: ThreadMessageLimit,
-  signal: AbortSignal,
+  signal?: AbortSignal,
+  receipt?: { marker: string; attachments: { name: string; mimeType: string; sizeBytes: number }[]; confirmed: boolean },
 ): Promise<ThreadMessages> {
   if (!identifier.safeParse(id).success || !identifier.safeParse(environment).success)
     throw new T3Error("无法核对 T3 绑定")
@@ -242,7 +267,19 @@ export async function showThreadMessages(
   const fromLink = linkedEnvironment(thread)
   if ((thread.environmentId ?? fromLink) !== environment || (thread.link && fromLink !== environment))
     throw new T3Error("无法核对 T3 环境")
-  return { messages: messages.slice(-Number(limit)) }
+  if (receipt) {
+    const matches = messages.filter(({ role, text }) => role === "user" && text.split(/\r?\n/).includes(receipt.marker))
+    if (matches.length !== 1) throw new T3Error("无法定位本次续发的用户消息")
+    const files = matches[0].attachments
+    // T3 0.1.17 returns text only. A human can fill that gap, never override a mismatch.
+    if (!files) {
+      if (!receipt.confirmed) throw new T3Error("请到原会话核对本次续发的图片")
+    } else if (files.length !== receipt.attachments.length || files.some((file, i) => {
+      const expected = receipt.attachments[i]
+      return file.name !== expected.name || file.mimeType !== expected.mimeType || file.sizeBytes !== expected.sizeBytes
+    })) throw new T3Error("本次续发的附件不匹配")
+  }
+  return { messages: messages.slice(-Number(limit)).map(({ role, text }) => ({ role, text })) }
 }
 
 const identity = reference.partial()
@@ -383,6 +420,7 @@ export function handoff(db: DB, preview: HandoffPreview, message?: string) {
     "遇到版本冲突时先读取最新执行线，再更新轮次和版本：",
     command("nodes show", { nodeId: taskId }),
     ...reports,
+    preview.images.length && `参考图按附件顺序编号。图 1 对应第 1 个附件，依次类推，共 ${preview.images.length} 张。正文插图不参与编号。`,
     attachedImages(db, preview),
   ]
     .filter(Boolean)

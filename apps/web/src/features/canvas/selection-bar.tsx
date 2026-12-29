@@ -1,5 +1,5 @@
-import { ArrowUpRight, Copy, Focus, GitMerge, PenLine, Snowflake, Split, Trash2, Workflow } from "lucide-react"
-import type { Frame as FrameData, WorkNode } from "@remy/shared"
+import { ArrowUpRight, Copy, Expand, Focus, GitMerge, PenLine, Snowflake, Split, Trash2, Workflow } from "lucide-react"
+import type { CanvasImage, Frame as FrameData, WorkNode } from "@remy/shared"
 import { useIsMutating, useMutation } from "@tanstack/react-query"
 import { client } from "@/lib/api"
 import { Button } from "@/components/ui/button"
@@ -33,11 +33,13 @@ function useSelectionAction(key: string[], run: () => Promise<unknown>) {
 }
 
 export function SelectionBar({
-  space, nodes, frames, members, focusTitle, titleFocused, edit, focus, duplicate, kitchen, evolve, archive,
+  space, nodes, frames, images = [], previewImage, members, focusTitle, titleFocused, edit, focus, duplicate, kitchen, evolve, archive,
 }: {
   space: string
   nodes: WorkNode[]
   frames: FrameData[]
+  images?: CanvasImage[]
+  previewImage?: (image: CanvasImage) => void
   members: WorkNode[]
   titleFocused: () => void
   focusTitle: number
@@ -48,11 +50,11 @@ export function SelectionBar({
   evolve: (op: EvolutionOp, targets: WorkNode[]) => Promise<unknown>
   archive: () => Promise<unknown>
 }) {
-  const one = nodes.length === 1 ? nodes[0] : null
-  const onlyFrame = frames.length === 1 && !nodes.length ? frames[0] : null
+  const one = !images.length && nodes.length === 1 ? nodes[0] : null
+  const onlyFrame = !images.length && frames.length === 1 && !nodes.length ? frames[0] : null
   const targets = onlyFrame ? members : nodes
-  const freeze = freezeAction(targets)
-  const destructive = onlyFrame ?? (frames.length === 0 ? one : null)
+  const freeze = images.length ? null : freezeAction(targets)
+  const destructive = images[0] ?? onlyFrame ?? (frames.length === 0 ? one : null)
   const archiveAction = useSelectionAction(["archive", space, destructive?.id ?? ""], archive)
   const freezeSelection = useSelectionAction(
     [freeze ?? "", space, ...targets.map((node) => node.id).sort()],
@@ -62,9 +64,18 @@ export function SelectionBar({
     <Frame spacing="xs" className="selection-tray pointer-events-auto bg-float" role="group" aria-label="画布选择操作">
       <FramePanel className="flex items-center gap-1">
         <span className="px-1.5 text-xs text-muted-foreground tabular-nums">
-          {onlyFrame ? "矩形框" : nodes.length ? `已选 ${nodes.length} 张卡片` : `已选 ${frames.length} 个框`}
-          {nodes.length > 0 && frames.length > 0 && `、${frames.length} 个框`}
+          {onlyFrame ? "矩形框" : "已选 " + [
+            nodes.length && `${nodes.length} 张卡片`,
+            frames.length && `${frames.length} 个框`,
+            images.length && `${images.length} 张图片`,
+          ].filter(Boolean).join("、")}
         </span>
+        {images.length === 1 && <>
+          <Divider />
+          <Button type="button" size="sm" variant="ghost" onClick={() => previewImage?.(images[0])}>
+            <Expand aria-hidden />预览图片
+          </Button>
+        </>}
         {onlyFrame && <>
           <Divider />
           <FrameInlineEditor key={space + "/" + onlyFrame.id} space={space} frame={onlyFrame} focusTitle={focusTitle} titleFocused={titleFocused} />
@@ -85,7 +96,7 @@ export function SelectionBar({
             <Button type="button" size="sm" variant="ghost" onClick={() => evolve("quick-task", nodes)}><Workflow />快捷 Task</Button>
           </>}
         </>}
-        {canMerge(nodes) && <>
+        {!images.length && canMerge(nodes) && <>
           <Divider />
           <Button type="button" size="sm" onClick={() => evolve("merge", nodes)}><GitMerge />合并为需求</Button>
         </>}
@@ -97,7 +108,7 @@ export function SelectionBar({
         </>}
         {destructive && <>
           <Divider />
-          <Button type="button" size="sm" variant="destructive-ghost" {...archiveAction}><Trash2 />{onlyFrame ? "删除框" : "归档"}</Button>
+          <Button type="button" size="sm" variant="destructive-ghost" {...archiveAction}><Trash2 />{images.length ? "移除图片" : onlyFrame ? "删除框" : "归档"}</Button>
         </>}
       </FramePanel>
     </Frame>

@@ -4,6 +4,7 @@ import { now, patch, run } from "../db"
 import {
   columns,
   conflict,
+  inActiveProject,
   invalid,
   missing,
   node,
@@ -13,6 +14,25 @@ import {
 } from "./model"
 import { board, compact, place } from "./placement"
 import { transition, type TransitionAction } from "./stages"
+
+export function createDivider(c: Context, v: z.infer<typeof S.boardDividerCreate>): S.BoardDivider {
+  const task = node(c.db, v.afterTaskId)
+  if (task.nodeKind !== "task" || task.projectId !== v.projectId ||
+      (v.columnId !== task.globalBoardColumnId && v.columnId !== task.boardColumnId))
+    conflict("Task 已离开当前项目行或泳道")
+  const id = c.newId("divider")
+  const added = run(c.db,
+    `INSERT INTO board_dividers(id,project_id,column_id,after_task_id) VALUES(?,?,?,?)
+     ON CONFLICT(column_id,after_task_id) DO NOTHING`, id, v.projectId, v.columnId, v.afterTaskId)
+  if (!added.changes) conflict("该位置已有挡板")
+  return { id, ...v }
+}
+
+export function removeDivider(c: Context, id: string) {
+  if (!run(c.db, `DELETE FROM board_dividers WHERE id=? AND ${inActiveProject("board_dividers")}`, id).changes)
+    missing("挡板不存在")
+  return { id }
+}
 
 function scope(
   c: Context,

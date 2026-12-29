@@ -4,6 +4,7 @@ import { taskSignals } from "./task-signals"
 import type {
   ActorContext,
   Canvas,
+  CanvasImage,
   CardScheme,
   ColorToken,
   Column,
@@ -145,6 +146,24 @@ export function storedCardScheme(markColor: string | null, cardWash: string | nu
   }
 }
 
+const imageFields = `i.id,i.project_id,'/api/media/' || i.media_id AS url,i.x,i.y,i.layout_revision,i.archived_at`
+
+function imagesForNodes(db: DB, cards: { id: string }[]) {
+  const images = new Map<string, CanvasImage[]>()
+  if (!cards.length) return images
+  // Existing references outlive removal from the canvas.
+  const links = rows<CanvasImage & { nodeId: string }>(db,
+    `SELECT r.node_id,${imageFields} FROM node_images r JOIN canvas_images i ON i.id=r.image_id
+     WHERE r.node_id IN (SELECT value FROM json_each(?)) ORDER BY r.node_id,r.position`,
+    JSON.stringify(cards.map((card) => card.id)))
+  for (const { nodeId, ...image } of links) {
+    const group = images.get(nodeId) ?? []
+    group.push(image)
+    images.set(nodeId, group)
+  }
+  return images
+}
+
 export function allNodes(db: DB, where: string, ...params: Value[]) {
   type Card = Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status" | keyof CardScheme>
     & StoredCardScheme & { cardColor: ColorToken | null }
@@ -161,10 +180,12 @@ export function allNodes(db: DB, where: string, ...params: Value[]) {
     ...params,
   )
   const signals = taskSignals(db, cards)
+  const images = imagesForNodes(db, cards)
   return cards.map(({ cardColor: _legacyColor, markColor, cardWash, ...card }): WorkNode => {
     const signal = signals.get(card.id)
     return {
       ...card,
+      images: images.get(card.id) ?? [],
       ...storedCardScheme(markColor, cardWash),
       attention: signal?.attention ?? null,
       t3Status: signal?.status ?? null,
@@ -247,6 +268,9 @@ export function canvas(db: DB, space: string): Canvas {
   return {
     space,
     nodes: items,
+    images: rows<CanvasImage>(db,
+      `SELECT ${imageFields} FROM canvas_images i WHERE i.project_id IS ? AND i.archived_at IS NULL
+       ORDER BY i.created_at,i.id`, pid),
     frames: rows<Frame>(
       db,
       "SELECT * FROM canvas_frames WHERE project_id IS ? ORDER BY z_index,sort_key",

@@ -7,6 +7,7 @@ import {
   detectStrategy,
   kindNames,
   splitDraft,
+  type CanvasImage,
   type ConvertResult,
   type MdDraft,
   type SplitStrategy,
@@ -26,6 +27,7 @@ import {
 import { Field, OptionSelect, type Option } from "@/components/common"
 import { useWorkbench } from "@/app/workbench-state"
 import { kindIcons, kindTones } from "@/components/node-meta"
+import { ReferenceImages } from "@/features/inspector/reference-images"
 import { WorkspacePicker } from "@/features/dock/workspace-picker"
 import { useCanvas } from "@/lib/use-canvas"
 import { useScratchpad } from "./use-scratchpad"
@@ -38,7 +40,7 @@ const descriptions = {
   task: "跟进具体的执行工作",
 }
 type Kind = keyof typeof descriptions
-type Shape = "single" | "split"
+type Shape = "single" | "split" | "batch"
 const strategyLabels: Record<SplitStrategy, string> = {
   headings: "按二级标题",
   checklist: "按清单",
@@ -141,6 +143,7 @@ function ConvertForm({
   const [strategy, setStrategy] = useState<SplitStrategy>(detected ?? "headings")
   const [items, setItems] = useState(() => preview(source, shape, strategy))
   const [projectId, setProjectId] = useState(draft.projectId ?? wb.space)
+  const [images, setImages] = useState<CanvasImage[]>([])
   const [parentId, setParentId] = useState("")
   const [wrap, setWrap] = useState(false)
   const [locate, setLocate] = useState(true)
@@ -163,6 +166,7 @@ function ConvertForm({
     [source.bodyMd],
   )
   function split(nextShape: Shape, nextStrategy: SplitStrategy) {
+    setImages([])
     setShape(nextShape)
     setStrategy(nextStrategy)
     setItems(preview(source, nextShape, nextStrategy))
@@ -179,6 +183,7 @@ function ConvertForm({
       .map((n): Option => [n.id, n.title]),
   ]
   const tree = kind === "requirement" && shape === "split"
+  const batch = kind === "requirement" && shape === "batch"
   const included = items.filter((i) => i.include)
   const result = tree
     ? `1 个需求和 ${included.length} 个子 Task`
@@ -214,7 +219,7 @@ function ConvertForm({
         const entry = oldPool.find((e) => !e.used && pairKey(e.old.source, e.old.sourceBody) === k)
         if (entry) {
           entry.used = true
-          matched[idx] = { ...item, title: entry.old.title, include: entry.old.include }
+          matched[idx] = { ...item, title: entry.old.title, include: entry.old.include, images: entry.old.images }
         }
       }
     })
@@ -239,7 +244,7 @@ function ConvertForm({
         const entry = oldPool.find((e) => !e.used && e.old.source === item.source)
         if (entry) {
           entry.used = true
-          return { ...item, title: entry.old.title, include: entry.old.include }
+          return { ...item, title: entry.old.title, include: entry.old.include, images: entry.old.images }
         }
       }
       if (oldCount > 0 && (oldCount > 1 || freshCount > 1)) ambiguous = true
@@ -292,7 +297,12 @@ function ConvertForm({
         nodeKind: kind,
         mode: tree ? "tree" : shape === "single" ? "single" : "batch",
         title: tree ? source.title : shape === "single" ? included[0].title.trim() : undefined,
-        items: included.map(({ title, bodyMd }) => ({ title: title.trim(), bodyMd })),
+        imageIds: kind === "requirement" && !batch && images.length ? images.map((image) => image.id) : undefined,
+        items: included.map((item) => ({
+          title: item.title.trim(),
+          bodyMd: item.bodyMd,
+          imageIds: batch ? item.images?.map((image) => image.id) : undefined,
+        })),
         parentRequirementId: kind === "task" && parentId ? parentId : undefined,
         wrapInFrame: wrap,
         after: "mark_converted",
@@ -392,6 +402,7 @@ function ConvertForm({
                       aria-label={kindNames[k]}
                       checked={kind === k}
                       onChange={() => {
+                        if (shape === "batch") setShape("split")
                         setKind(k)
                         if (k !== "task") setParentId("")
                       }}
@@ -428,15 +439,16 @@ function ConvertForm({
           </fieldset>
           <fieldset className="shrink-0">
             <legend className="mb-1 text-sm font-semibold">2 拆分方式</legend>
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+            <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
               <Segmented
                 label="转换方式"
                 value={shape}
                 change={(v) => split(v, strategy)}
-                options={[
+                options={kind === "requirement" ? [
                   ["single", "整篇转换"],
-                  ["split", kind === "requirement" ? "需求 + 子 Task" : "按结构拆分"],
-                ]}
+                  ["split", "需求 + 子 Task"],
+                  ["batch", "多条需求"],
+                ] : [["single", "整篇转换"], ["split", "按结构拆分"]]}
               />
               <OptionSelect
                 label="拆分策略"
@@ -456,6 +468,9 @@ function ConvertForm({
                   projects={wb.projects}
                   value={projectId}
                   onValueChange={(v) => {
+                    if (v === projectId) return
+                    setImages([])
+                    setItems((old) => old.map((item) => ({ ...item, images: undefined })))
                     setProjectId(v)
                     setParentId("")
                   }}
@@ -474,7 +489,15 @@ function ConvertForm({
               </Field>
             </div>
           </fieldset>
+          {kind === "requirement" && !batch && (
+            <div className="flex min-w-0 shrink-0 flex-col gap-1">
+              {tree && <span className="text-xs text-muted-foreground">参考图仅关联父需求</span>}
+              <ReferenceImages space={projectId} images={images} change={setImages} body={source.bodyMd} disabled={busy} />
+            </div>
+          )}
           <ConvertPreview
+            imageSpace={batch ? projectId : undefined}
+            busy={busy}
             label={result}
             items={items}
             setItems={setItems}

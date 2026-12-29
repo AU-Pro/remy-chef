@@ -1,6 +1,6 @@
 import { memo, useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Columns2, Eye, ImagePlus, Maximize2, PenLine, X } from "lucide-react"
-import { kindNames, type NodeKind } from "@remy/shared"
+import { kindNames, type CanvasImage, type NodeKind } from "@remy/shared"
 import { modKey } from "@/app/use-hotkeys"
 import { useOptionalWorkbench, type NodeLink } from "@/app/workbench-state"
 import { MarkdownPreview } from "@/components/markdown"
@@ -14,6 +14,7 @@ import type { Body } from "@/lib/drafts"
 import {
   bindEditorBridge, cancelUpload, clearInsertedImageHint, consumeCaret, dismissUpload, insertedImageHint, retryUpload, useNodeUploads,
 } from "@/lib/media"
+import { ImageMentions, ReferenceImages } from "./reference-images"
 import { useEditorImages } from "./use-editor-images"
 
 function UploadStatus({ nodeId }: { nodeId: string }) {
@@ -96,6 +97,7 @@ type EditorProps = {
   projectId: string | null
   kind: NodeKind
   value: Body
+  references?: { images: CanvasImage[]; change: (images: CanvasImage[]) => void }
   edit: (field: keyof Body, text: string, composing: boolean) => void
   composing: boolean
   save: () => void
@@ -144,7 +146,7 @@ function restore(el: HTMLInputElement | HTMLTextAreaElement, position?: Position
 
 const Preview = memo(MarkdownPreview)
 
-export function EditorSurface({ nodeId, titleIcon, projectId, kind, value, edit, composing, save, status, conflict, sync }: EditorProps) {
+export function EditorSurface({ nodeId, titleIcon, projectId, kind, value, references, edit, composing, save, status, conflict, sync }: EditorProps) {
   const target = useOptionalWorkbench()?.inspect
   const [reading] = useState<Reading>(() => (target && focused.get(target)) ?? { mode: "write" })
   const [mode, setMode] = useState(reading.mode)
@@ -238,6 +240,21 @@ export function EditorSurface({ nodeId, titleIcon, projectId, kind, value, edit,
       focusTarget()?.focus({ preventScroll: true })
     }
   }, [expanded, mode, reading, focusTarget])
+
+  function insertReference(label: string) {
+    const field = body.current
+    if (!field || composing) return
+    const { selectionStart: start, selectionEnd: end } = field
+    const next = value.bodyMd.slice(0, start) + label + value.bodyMd.slice(end)
+    const caret = start + label.length
+    field.focus({ preventScroll: true })
+    if (next === value.bodyMd) {
+      field.setSelectionRange(caret, caret)
+      return
+    }
+    pendingCaret.current = { start: caret, end: caret }
+    edit("bodyMd", next, false)
+  }
 
   function chooseMode(next: EditorMode) {
     remember()
@@ -344,6 +361,8 @@ export function EditorSurface({ nodeId, titleIcon, projectId, kind, value, edit,
           </div>
         </>
       )}
+      {references && <ReferenceImages {...references} space={projectId ?? "none"} body={value.bodyMd}
+        disabled={composing} insert={mode !== "preview" ? insertReference : undefined} />}
       <input {...images.inputProps} />
       <div
         className={"editor-panes grid min-h-0 min-w-0 flex-1 auto-rows-fr grid-cols-1 gap-3 transition-colors" + (images.dragOver ? " bg-accent" : "")}
@@ -363,6 +382,7 @@ export function EditorSurface({ nodeId, titleIcon, projectId, kind, value, edit,
           <div ref={preview} tabIndex={0} role="region" aria-label="Markdown 预览"
             className="editor-preview min-h-0 min-w-0 overflow-auto overscroll-contain px-3 py-2 text-sm focus-visible:outline-ring"
             onPaste={images.onPaste}>
+            {references && <ImageMentions text={previewText} images={references.images} />}
             {previewText ? <Preview text={previewText} /> : (
               <Button type="button" variant="ghost" size="sm" onClick={() => {
                 reading.field = "bodyMd"

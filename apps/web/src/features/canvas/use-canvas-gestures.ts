@@ -16,20 +16,24 @@ type Moving = { id: string; position: Point }
 export function createGestureOverlay() {
   const nodes = new Map<string, { x: number; y: number; canvasFrameId: string | null }>()
   const frames = new Map<string, FrameGeometry>()
+  const images = new Map<string, Point>()
   const clear = () => {
     nodes.clear()
     frames.clear()
+    images.clear()
   }
   return {
     frames,
     record(patch: Omit<LayoutPatch, "space">) {
       for (const n of patch.nodes) nodes.set(n.id, { x: n.x, y: n.y, canvasFrameId: n.frameId })
+      for (const image of patch.images ?? []) images.set(image.id, { x: image.x, y: image.y })
       for (const f of patch.frames) frames.set(f.id, { x: f.x, y: f.y, width: f.width, height: f.height })
     },
     apply(data: Canvas): Canvas {
-      if (!nodes.size && !frames.size) return data
+      if (!nodes.size && !frames.size && !images.size) return data
       return {
         ...data,
+        images: data.images?.map((image) => ({ ...image, ...images.get(image.id) })),
         nodes: data.nodes.map((n) => {
           const p = nodes.get(n.id)
           return p ? { ...n, x: p.x, y: p.y, canvasFrameId: p.canvasFrameId } : n
@@ -116,7 +120,13 @@ export function useCanvasGestures<T extends Node>({
     const deltas = new Map<string, Point>(),
       explicit = new Map<string, Point>()
     const frames: LayoutPatch["frames"] = []
+    const images: NonNullable<LayoutPatch["images"]> = []
     for (const item of moving) {
+      const image = base.images?.find((v) => v.id === item.id)
+      if (image) {
+        images.push({ id: image.id, ...item.position, expectedLayoutRevision: image.layoutRevision })
+        continue
+      }
       const f = base.frames.find((v) => v.id === item.id)
       if (f) {
         deltas.set(f.id, { x: item.position.x - f.x, y: item.position.y - f.y })
@@ -131,6 +141,7 @@ export function useCanvasGestures<T extends Node>({
     }
     return {
       base,
+      images,
       frames,
       positions: movedMembers(base.nodes, deltas, explicit),
       deltas,
@@ -140,6 +151,7 @@ export function useCanvasGestures<T extends Node>({
   const movementPatch = ({
     base,
     positions,
+    images,
     frames,
     deltas,
   }: ReturnType<typeof gesture>) => {
@@ -159,11 +171,12 @@ export function useCanvasGestures<T extends Node>({
             })
       return { id, ...p, frameId, expectedLayoutRevision: n.layoutRevision }
     })
-    return { frames, nodes }
+    return { frames, nodes, images: images.length ? images : undefined }
   }
 
   const preview = (movement: ReturnType<typeof gesture>) => {
     const positions = new Map(movement.positions)
+    for (const image of movement.images) positions.set(image.id, { x: image.x, y: image.y })
     for (const frame of movement.frames) positions.set(frame.id, { x: frame.x, y: frame.y })
     gesturePositions.current = positions
     setItems((old) =>

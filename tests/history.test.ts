@@ -4,7 +4,7 @@ import { it } from "node:test"
 import { cryoNode } from "../apps/server/src/domain/cryo"
 import { node } from "../apps/server/src/domain/model"
 import { createApp } from "../apps/server/src/routes/app"
-import { setup, snapshot } from "./support"
+import { fileSetup, png, setup, snapshot } from "./support"
 
 type Entry = { id: string; label: string }
 type State = { undo: Entry | null; redo: Entry | null; sequence: number }
@@ -63,6 +63,113 @@ async function unchangedConflict(
   assert.deepEqual(client.state().redo, redo)
   assert.deepEqual(snapshot(db), before)
 }
+
+it("图片创建、混合布局、合并选图和移除可连续撤销重做，图片版本只增不减", async (t) => {
+  const { db, app, req, upload, make } = fileSetup(t)
+  const page = tab(app)
+  const { url } = await (await upload(png)).json()
+  const x = await make("idea", "甲"), y = await make("proposal", "乙")
+  const image = await page.edit("POST", "/canvas/images", { projectId: null, url, x: 1, y: 2 }, 201)
+  const other = await req("POST", "/canvas/images", { projectId: null, url, x: 20, y: 20 }, 201)
+  const destination = { x: 40, y: 60, expectedLayoutRevision: 1 }
+  await page.edit("PATCH", "/canvas/layout", {
+    space: "none", frames: [], nodes: [{ ...destination, id: x.id, frameId: null }],
+    images: [{ ...destination, id: image.id }],
+  })
+  const merged = await page.edit("POST", "/evolution/merge", {
+    title: "合并", sourceIds: [y.id, x.id], imageIds: [other.id, image.id],
+  }, 201)
+  const remove = { space: "none", edgeIds: [], nodeIds: [], imageIds: [image.id] }
+  await page.edit("POST", "/canvas/delete", remove)
+  const selected = () => node(db, merged.id).images!
+  const canvas = () => req("GET", "/canvas?space=none")
+  let revision = 3
+  for (let i = 0; i < 2; i++) {
+    assert.ok(selected()[1].archivedAt)
+    assert.deepEqual((await canvas()).images, [other])
+    await page.undo()
+    assert.deepEqual(selected(), [other, { ...image, x: 40, y: 60, layoutRevision: ++revision }])
+    await page.undo()
+    assert.equal(node(db, x.id).status, "open")
+    assert.deepEqual(db.prepare("SELECT * FROM node_images").all(), [])
+    await page.undo()
+    assert.equal(node(db, x.id).x, x.x)
+    assert.equal(db.prepare("SELECT layout_revision FROM canvas_images WHERE id=?").get(image.id)!.layout_revision, ++revision)
+    await page.undo()
+    assert.deepEqual((await canvas()).images, [other])
+    await page.redo()
+    await page.redo()
+    revision += 2
+    await page.redo()
+    assert.deepEqual(selected(), [other, { ...image, x: 40, y: 60, layoutRevision: revision }])
+    await page.redo()
+    assert.equal(selected()[1].layoutRevision, ++revision)
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+  }
+})
+
+it("新引用阻止撤销图片创建，移除图片阻止重做带图建卡，自动保存图序不写历史", async (t) => {
+  const { db, app, req, upload } = fileSetup(t)
+  const page = tab(app), second = tab(app)
+  const { url } = await (await upload(png)).json()
+  const image = await page.edit("POST", "/canvas/images", { projectId: null, url, x: 1, y: 2 }, 201)
+  const card = await second.edit("POST", "/nodes", {
+    nodeKind: "requirement", title: "引用", imageIds: [image.id],
+  }, 201)
+  await unchangedConflict(db, page, "undo")
+  await second.undo()
+  assert.deepEqual(db.prepare("SELECT * FROM node_images").all(), [])
+  await page.edit("POST", "/canvas/delete", { space: "none", nodeIds: [], edgeIds: [], imageIds: [image.id] })
+  await unchangedConflict(db, second, "redo")
+  await page.undo()
+  await second.redo()
+  assert.equal(node(db, card.id).images![0].id, image.id)
+  const result = await second.request("PATCH", "/nodes/" + card.id, { imageIds: [], expectedBodyRevision: 1 })
+  assert.equal(result.header, null)
+  await unchangedConflict(db, second, "undo")
+  await page.undo()
+  assert.deepEqual((await req("GET", "/canvas?space=none")).images, [])
+})
+
+it("挡板增删和删列回放恢复原 ID，位置冲突与后来添加的隐藏挡板阻止覆盖", async (t) => {
+  const { db, app, req, make } = setup(t)
+  const page = tab(app, "global"), second = tab(app, "global")
+  const task = await make("task", "锚点")
+  await make("task", "下一项")
+  const input = { projectId: null, columnId: task.boardColumnId, afterTaskId: task.id }
+  const divider = await page.edit("POST", "/board/dividers", input, 201)
+  const read = async () => (await req("GET", "/board?track=global&filter=all")).dividers
+  await page.undo()
+  assert.deepEqual(await read(), [])
+  await page.redo()
+  assert.deepEqual(await read(), [divider])
+  await page.edit("DELETE", "/board/dividers/" + divider.id, {})
+  await second.edit("POST", "/board/dividers", input, 201)
+  await unchangedConflict(db, page, "undo")
+  await second.undo()
+  await page.undo()
+  await page.redo()
+  assert.deepEqual(await read(), [])
+  await page.undo()
+  await page.edit("DELETE", "/board/columns/" + task.boardColumnId, { replacementColumnId: "global_plan" })
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await read(), [])
+    await page.undo()
+    assert.deepEqual(await read(), [divider])
+    assert.equal(node(db, task.id).boardColumnId, task.boardColumnId)
+    await page.redo()
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+  }
+  const other = await req("POST", "/board/columns", { name: "外部", scope: "global" }, 201)
+  const lane = await page.edit("POST", "/board/columns", { name: "临时", scope: "global" }, 201)
+  const move = { taskId: task.id, view: { track: "global", filter: "all" }, expectedStageRevision: 1 }
+  await req("POST", "/board/moves", { ...move, fromColumnId: "global_plan", toColumnId: lane.id })
+  await second.edit("POST", "/board/dividers", { ...input, columnId: lane.id }, 201)
+  await req("POST", "/board/moves", { ...move, fromColumnId: lane.id, toColumnId: other.id })
+  await unchangedConflict(db, page, "undo")
+  await second.undo()
+  await page.undo()
+})
 
 it("标签页、视图、栈顶和本机来源独立校验，无变化与失败不移栈，分支清掉重做", async (t) => {
   const { app, db, make } = setup(t)
