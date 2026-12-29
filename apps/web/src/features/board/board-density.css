@@ -101,11 +101,17 @@ section[data-project-key]:has(> [data-project-drop="after"])::after {
   bottom: -7px;
 }
 
-/* Stay inside the existing gap and measure from the lane edge, not the card or scrollbar. */
+/* The lane already supplies part of the space for a saved divider. */
+[data-slot="kanban-item"]:has(> .board-divider[data-divider-id]) {
+  --board-divider-height: 24px;
+  margin-block-end: calc(var(--board-divider-height) - var(--board-card-gap));
+}
+
+/* Measure from the lane edge, not the card or scrollbar. */
 .board-divider {
   inset-inline-start: calc(20px - var(--frame-px));
   width: calc(var(--board-col-w) - 40px);
-  height: var(--board-card-gap);
+  height: var(--board-divider-height, var(--board-card-gap));
 }
 
 [data-lane-scroll] .board-divider {
@@ -113,8 +119,8 @@ section[data-project-key]:has(> [data-project-drop="after"])::after {
   inset-inline-start: calc(20px - var(--frame-px) - 1px);
 }
 
-.board-divider > span {
-  height: 4px;
+.board-divider[data-divider-id] > span {
+  height: 8px;
 }
 
 .board-divider:not([data-divider-id]) > span {

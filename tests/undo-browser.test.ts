@@ -727,23 +727,37 @@ describe("工作台撤销与重做", () => {
     await checkTask("global_plan", "plan")
   }
 
+  async function checkEmptyGap(button: Locator, expected: number) {
+    const { gap, height } = await button.evaluate((el) => {
+      const item = el.closest("[data-slot=kanban-item]")!
+      const gap = item.nextElementSibling!.getBoundingClientRect().top - item.getBoundingClientRect().bottom
+      return { gap, height: el.getBoundingClientRect().height }
+    })
+    assert.ok(Math.abs(gap - expected) < 0.1, `gap ${gap}, expected ${expected}`)
+    assert.ok(Math.abs(height - gap) < 0.1, `button ${height}, gap ${gap}`)
+  }
+
   async function checkDividerShape(button: Locator, zoom = 1) {
     const layout = await button.evaluate((el) => {
       const lane = el.closest(".board-lane")!.getBoundingClientRect()
       const item = el.closest("[data-slot=kanban-item]")!
-      const next = item.nextElementSibling!.getBoundingClientRect()
+      const card = item.querySelector(".task-card")!.getBoundingClientRect()
+      const next = item.nextElementSibling!.querySelector(".task-card")!.getBoundingClientRect()
       const hit = el.getBoundingClientRect()
       const line = el.querySelector("span")!
       const bar = line.getBoundingClientRect()
       return {
         left: bar.left - lane.left, right: lane.right - bar.right, height: bar.height,
-        gap: next.top - item.getBoundingClientRect().bottom,
-        hitHeight: hit.height, top: hit.top - item.getBoundingClientRect().bottom,
+        above: bar.top - card.bottom, below: next.top - bar.bottom,
+        gap: next.top - card.bottom, hitHeight: hit.height, top: hit.top - card.bottom,
         opacity: getComputedStyle(line).opacity, color: getComputedStyle(line).backgroundColor,
       }
     })
     for (const inset of [layout.left, layout.right]) assert.ok(Math.abs(inset - 20 * zoom) < 1, JSON.stringify(layout))
-    assert.ok(Math.abs(layout.height - 4 * zoom) < 0.1, JSON.stringify(layout))
+    for (const size of [layout.above, layout.height, layout.below]) {
+      assert.ok(Math.abs(size - 8 * zoom) < 0.1, JSON.stringify(layout))
+    }
+    assert.ok(Math.abs(layout.gap - 24 * zoom) < 0.1, JSON.stringify(layout))
     assert.equal(layout.opacity, "0.3")
     assert.ok(Math.abs(layout.top) < 0.1 && Math.abs(layout.gap - layout.hitHeight) < 0.1, JSON.stringify(layout))
     return layout.color
@@ -764,11 +778,10 @@ describe("工作台撤销与重做", () => {
     const item = (id: string) => board.locator(`[data-slot=kanban-item][data-value="${id}"]`)
     const add = (id: string) => item(id).getByRole("button", { name: /^新增挡板/ })
     const remove = (id: string) => item(id).getByRole("button", { name: /^移除挡板/ })
-    const gap = () => item(b.id).evaluate((el) => el.getBoundingClientRect().top - el.previousElementSibling!.getBoundingClientRect().bottom)
     await add(a.id).hover()
     await add(a.id).locator("span").waitFor()
     await page.getByText("新增挡板", { exact: true }).waitFor()
-    const before = await gap()
+    await checkEmptyGap(add(a.id), 8)
     assert.equal(await item(c.id).locator(".board-divider").count(), 0)
     const [added] = await Promise.all([page.waitForResponse("**/api/board/dividers"), add(a.id).click()])
     const session = historySession(added, "all")
@@ -777,7 +790,7 @@ describe("工作台撤销与重做", () => {
     })
     await remove(a.id).waitFor()
     assert.equal(await checkDividerShape(remove(a.id)), "rgb(59, 130, 246)")
-    assert.equal(await gap(), before)
+    await checkEmptyGap(add(b.id), 8)
     await item(c.id).locator("button.task-title").press("Shift+Tab")
     await add(b.id).and(page.locator(":focus-visible")).waitFor()
     await page.keyboard.press("Space")
@@ -787,8 +800,10 @@ describe("工作台撤销与重做", () => {
     assert.equal(removed.request().method(), "DELETE")
     assert.deepEqual(removed.request().postDataJSON(), {})
     await add(b.id).waitFor()
+    await checkEmptyGap(add(b.id), 8)
     await replay(page, "Control+z", "all", session)
     await remove(b.id).waitFor()
+    await checkDividerShape(remove(b.id))
     const urgent = page.getByRole("button", { name: "S/P0/P1" })
     await urgent.click()
     await item(a.id).waitFor({ state: "detached" })
@@ -799,6 +814,7 @@ describe("工作台撤销与重做", () => {
     await remove(b.id).waitFor()
     await replay(page, "Control+Shift+z", "all", session)
     await add(b.id).waitFor()
+    await checkEmptyGap(add(b.id), 8)
     assert.deepEqual((await read()).tasks, initial.tasks)
     assert.equal(await board.locator("[data-slot=kanban-item]").count(), 3)
 
@@ -855,6 +871,7 @@ describe("工作台撤销与重做", () => {
     await page.getByRole("button", { name: "尺寸", exact: true }).click()
     await page.getByRole("button", { name: "紧凑", exact: true }).click()
     assert.equal(await checkDividerShape(remove), "rgb(251, 146, 60)")
+    await checkEmptyGap(page.getByRole("button", { name: /^新增挡板/ }).first(), 4)
     await page.getByRole("button", { name: "宽览", exact: true }).click()
     const zoom = page.getByRole("button", { name: "放大看板" })
     await zoom.click()
@@ -862,10 +879,13 @@ describe("工作台撤销与重做", () => {
     await checkDividerShape(remove, 1.2)
     await remove.click()
     await add.waitFor()
+    await checkEmptyGap(add, 8 * 1.2)
     await replay(page, "Meta+z", project.id, session)
     await remove.waitFor()
+    await checkDividerShape(remove, 1.2)
     await replay(page, "Shift+Meta+z", project.id, session)
     await add.waitFor()
+    await checkEmptyGap(add, 8 * 1.2)
     await req("PATCH", "/projects/" + project.id, { color: "rose" })
     await page.goto("/board")
     await remove.waitFor()
