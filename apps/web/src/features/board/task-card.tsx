@@ -6,6 +6,9 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/compone
 import type { Highlight } from "@/app/workbench-state"
 import { FramePanel } from "@/components/reui/frame"
 import { signalCardStyle, SignalRow } from "@/components/signal-row"
+import { CardPaintTarget } from "@/components/card-paint-target"
+import { useOptionalWorkbench } from "@/app/workbench-state"
+import { usePaintState } from "@/app/use-card-paint"
 import { LineageChip } from "./lineage-chip"
 import { CardActions } from "@/features/inspector/card-actions"
 import { TaskPreview } from "./task-preview"
@@ -44,10 +47,16 @@ export function TaskCard({
   const ref = useRef<HTMLDivElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const wb = useOptionalWorkbench()
+  const painting = !!usePaintState().brush
+  const project = n.projectId ? wb?.projectMap.get(n.projectId) : undefined
   const lit = highlight?.id === n.id
   useEffect(() => {
     if (lit) ref.current?.scrollIntoView({ block: "nearest", inline: "center" })
   }, [lit, highlight?.seq])
+  useEffect(() => {
+    if (painting) setMenuOpen(false)
+  }, [painting])
   const disabled = preview || isDragging
   const compact = density === "compact" || mini
   const expanded = density === "expanded" && !mini
@@ -78,13 +87,15 @@ export function TaskCard({
     <FramePanel
       fit
       ref={ref}
-      style={signalCardStyle(n.cardColor)}
+      style={signalCardStyle(n, project)}
       inert={preview}
       aria-hidden={preview || undefined}
       data-dragging={(!preview && isDragging) || undefined}
       data-completed={n.stage === "completed" || undefined}
       data-dimmed={dimmed || undefined}
       data-stage={n.stage}
+      data-signal-card=""
+      data-card-wash={n.cardWash ?? undefined}
       className={cn(
         "task-card group/task relative isolate flex flex-col",
         compact ? "gap-0" : "gap-1",
@@ -101,7 +112,7 @@ export function TaskCard({
       <SignalRow
         board
         node={n}
-        titleSlot={<TaskPreview anchor={ref} task={n} open={open} disabled={disabled} lineage={lineage} />}
+        titleSlot={<TaskPreview anchor={ref} task={n} open={open} disabled={disabled || painting} lineage={lineage} />}
         meta={meta}
         actions={compact && (
           <Popover open={menuOpen} onOpenChange={setMenuOpen}>
@@ -121,6 +132,7 @@ export function TaskCard({
           </Popover>
         )}
       />
+      <CardPaintTarget node={n} preview={preview} dragging={isDragging} />
       {expanded && (lineage?.requirement || lineage?.origin) && (
         <div className="lineage-chip">
           <LineageChip lineage={lineage} onFocus={focusRequirement} onHover={hoverRequirement} disabled={disabled} />

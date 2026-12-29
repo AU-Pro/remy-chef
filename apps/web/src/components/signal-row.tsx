@@ -1,11 +1,12 @@
-import type { CSSProperties, ReactNode } from "react"
+import type { ReactNode } from "react"
 import { BellRing, CircleAlert, Play } from "lucide-react"
 import {
-  kindNames, priorityOf, type ColorToken,
+  kindNames, priorityOf,
   type TaskAttention, type WorkNode,
 } from "@remy/shared"
 import { Badge } from "@/components/reui/badge"
-import { colorLabels } from "@/features/board/board-colors"
+import { cardColorLabel } from "@/components/card-colors"
+import { PriorityBadge } from "@/components/priority-badge"
 import { cn } from "cn"
 import { CustomGlyph } from "./project-identity"
 
@@ -24,19 +25,23 @@ export type SignalRowProps = {
   actions?: ReactNode
 }
 
-const priorityVariant = {
-  P0: "destructive-light",
-  P1: "warning-light",
-  P2: "info-light",
-} as const
+export const importanceLevels = ["待定", "很低", "低", "中", "高", "很高", "关键"] as const
+export const urgencyLevels = ["待定", "很低", "低", "中", "高", "很高", "紧急"] as const
+export const levels = urgencyLevels
 
 const urgencyTones = [
-  "bg-green-200 dark:bg-green-900",
-  "bg-green-500 dark:bg-green-400",
-  "bg-red-500 dark:bg-red-400",
-  "bg-fuchsia-600 dark:bg-fuchsia-400",
-]
-export const levels = ["未标记", "低", "中", "高"]
+  "bg-(--urgency-0)",
+  "bg-(--urgency-1)",
+  "bg-(--urgency-2)",
+  "bg-(--urgency-3)",
+  "bg-(--urgency-4)",
+  "bg-(--urgency-5)",
+  "bg-(--urgency-6)",
+] as const
+
+export function urgencyToneClass(urgency: number) {
+  return urgencyTones[urgency] ?? urgencyTones[0]
+}
 
 export function attentionOf(attention: TaskAttention | null | undefined) {
   if (!attention) return null
@@ -46,17 +51,7 @@ export function attentionOf(attention: TaskAttention | null | undefined) {
   return null
 }
 
-export function signalCardStyle(color: SignalNode["cardColor"]): CSSProperties | undefined {
-  if (!color) return
-  const custom = color.startsWith("#")
-  const light = custom ? color : `var(--board-tone-${color}-tint)`
-  const dark = custom ? color : `var(--board-tone-${color}-title)`
-  return {
-    "--signal-light": `color-mix(in srgb, ${light} 16%, var(--card))`,
-    "--signal-dark": `color-mix(in srgb, ${dark} 16%, var(--card))`,
-    "--signal-start": "var(--signal-surface)",
-  } as CSSProperties
-}
+export { cardSurfaceStyle as signalCardStyle } from "@/components/card-colors"
 
 export function SignalTitle({ node }: { node: SignalNode }) {
   return (
@@ -70,15 +65,22 @@ export function SignalTitle({ node }: { node: SignalNode }) {
 export function SignalRow({ node, lod = false, board = false, titleSlot, meta, trailing, actions }: SignalRowProps) {
   const priority = priorityOf(node.importance, node.urgency)
   const attention = attentionOf(node.attention)
+  const urgency = Number.isInteger(node.urgency) && node.urgency >= 0 && node.urgency <= 6 ? node.urgency : 0
+  const urgencyLabel = urgencyLevels[urgency]
   return (
     <div className={cn("signal-row flex min-w-0 items-start gap-1", board && priority && actions && "pr-6")}
-      data-lod={lod || undefined} data-card-color={node.cardColor}>
-      <span data-urgency={node.urgency} aria-label={"紧急度 · " + levels[node.urgency]}
-        className={cn("pointer-events-none absolute bottom-1.5 left-2 rounded-full",
-          board ? "w-2" : "w-3", !board && priority && !lod ? "top-5" : "top-1.5", urgencyTones[node.urgency])} />
+      data-lod={lod || undefined} data-card-color={node.cardColor ?? undefined}>
+      <span data-urgency={urgency} aria-label={"紧急度 " + urgency + "，" + urgencyLabel}
+        className={cn(
+          "pointer-events-none absolute bottom-1.5 left-2 rounded-full shadow-[inset_0_0_0_1px_rgb(0_0_0_/_0.07)] dark:shadow-none",
+          board ? "w-2" : "w-3",
+          !board && priority && !lod ? "top-5" : "top-1.5",
+          urgencyToneClass(urgency),
+        )} />
       {node.cardColor && (
-        <span className="sr-only">卡片标记色 · {colorLabels[node.cardColor as ColorToken] ?? node.cardColor}</span>
+        <span className="sr-only">卡片标记色 · {cardColorLabel(node.cardColor)}</span>
       )}
+      {!priority && <span className="sr-only">优先级 待定</span>}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className={cn("flex min-h-6 min-w-0 items-start gap-1", board && priority && !actions && "pr-6")}>
           <span className="sr-only">{kindNames[node.nodeKind]}</span>
@@ -108,7 +110,7 @@ export function SignalRow({ node, lod = false, board = false, titleSlot, meta, t
       {priority && (
         <span className={cn("signal-priority pointer-events-none absolute -top-1 z-20 inline-flex rounded-full bg-card",
           board ? "right-0" : "left-0", lod && "invisible")} aria-hidden={lod || undefined}>
-          <Badge radius="full" variant={priorityVariant[priority]} className="dark:[--info:var(--board-tone-primary-title)]" aria-label={"优先级 " + priority}>{priority}</Badge>
+          <PriorityBadge priority={priority} />
         </span>
       )}
     </div>

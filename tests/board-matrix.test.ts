@@ -50,8 +50,10 @@ describe("看板矩阵纯函数", () => {
   })
 
   it("快捷筛选按 AND 组合，停滞要求任务仍开放", () => {
-    const open = task("a", { attention: attention({ needsMe: true, stalledDays: 8 }), importance: 2, urgency: 2 })
+    const open = task("a", { attention: attention({ needsMe: true, stalledDays: 8 }), importance: 5, urgency: 5 })
     assert.equal(matchesQuick(open, ["needsMe", "urgent"], 7), true)
+    assert.equal(matchesQuick(task("s", { importance: 6, urgency: 6 }), ["urgent"], 7), true)
+    assert.equal(matchesQuick(task("p3", { importance: 2, urgency: 2 }), ["urgent"], 7), false)
     assert.equal(matchesQuick(open, ["stalled"], 7), true)
     assert.equal(matchesQuick({ ...open, status: "completed" }, ["stalled"], 7), false)
     assert.equal(matchesQuick(task("b"), ["running"], 7), false)
@@ -64,7 +66,7 @@ describe("看板矩阵纯函数", () => {
       lineage: {},
       tasks: [
         task("a", { projectId: "p1", attention: attention({ needsMe: true }) }),
-        task("b", { projectId: "p2", importance: 2, urgency: 2, lastProgressAt: "2026-02-01T00:00:00.000Z" }),
+        task("b", { projectId: "p2", importance: 5, urgency: 5, lastProgressAt: "2026-02-01T00:00:00.000Z" }),
         task("c", { projectId: null, projectName: null }),
       ],
     } as Board
@@ -103,12 +105,16 @@ describe("看板矩阵纯函数", () => {
   it("派发下一个只选未派发主线，并按优先级和列位置稳定排序", () => {
     const columns = [column("c1"), column("c2")]
     const next = pickNextTask([
-      task("late", { importance: 2, urgency: 3, globalBoardColumnId: "c2", attention: attention() }),
-      task("early", { importance: 2, urgency: 3, globalBoardColumnId: "c1", attention: attention() }),
+      task("late", { importance: 5, urgency: 5, globalBoardColumnId: "c2", attention: attention() }),
+      task("early", { importance: 5, urgency: 5, globalBoardColumnId: "c1", attention: attention() }),
       task("done", { stage: "completed", status: "completed" }),
       task("sent", { attention: attention({ mainDispatched: true }) }),
     ], columns, "global")
     assert.equal(next?.id, "early")
+    assert.equal(pickNextTask([
+      task("p0", { importance: 5, urgency: 5, attention: attention() }),
+      task("s-rank", { importance: 6, urgency: 6, attention: attention() }),
+    ], columns, "global")?.id, "s-rank")
   })
 
   it("隐藏邻居时按完整列计算前后锚点，空可见列追加到末尾", () => {

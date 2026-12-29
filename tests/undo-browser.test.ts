@@ -351,7 +351,7 @@ describe("工作台撤销与重做", () => {
     }
   })
 
-  it("工具栏和详情属性逐级转换原卡，保存正文和目标版本后使用新版本，回退不再请求旧主线", async (t) => {
+  it("工具栏和详情属性逐级转换原卡，保存正文和演进版本后使用新版本，回退不再请求旧主线", async (t) => {
     const { page, make, readNode } = await workbench(t)
     const card = await make("proposal", "待确认")
     const tile = page.getByTestId("rf__node-" + card.id)
@@ -378,7 +378,7 @@ describe("工作台撤销与重做", () => {
     await tile.dblclick()
     await panel.getByLabel("Markdown 正文").fill("刚输入的验收标准")
     await panel.getByRole("button", { name: "属性" }).click()
-    await properties.getByLabel("目标版本").fill("v6")
+    await properties.getByLabel("演进版本").fill("v6")
     const input = await change(properties, "转为 Task", "task")
     assert.deepEqual(input, { fromKind: "requirement", toKind: "task", space: "none", expectedBodyRevision: 2 })
     await panel.getByRole("button", { name: "执行日志" }).waitFor()
@@ -421,7 +421,7 @@ describe("工作台撤销与重做", () => {
     assert.deepEqual(failures, [])
   })
 
-  it("目标版本写入失败或正文冲突时保留草稿，转换请求不会发出", async (t) => {
+  it("演进版本写入失败或正文冲突时保留草稿，转换请求不会发出", async (t) => {
     const { page, make, req, readNode } = await workbench(t)
     const card = await make("requirement", "有编辑的需求")
     const path = "/nodes/" + card.id
@@ -438,11 +438,11 @@ describe("工作台撤销与重做", () => {
       ? route.fulfill({ status: 503, json: { error: { code: "busy", message: "版本保存失败" } } })
       : route.continue())
     await panel.getByRole("button", { name: "属性" }).click()
-    await properties.getByLabel("目标版本").fill("v7")
+    await properties.getByLabel("演进版本").fill("v7")
     const convert = properties.getByRole("button", { name: "转为 Task" })
     await convert.click()
     await page.getByText("版本保存失败").first().waitFor()
-    assert.equal(await properties.getByLabel("目标版本").inputValue(), "v7")
+    assert.equal(await properties.getByLabel("演进版本").inputValue(), "v7")
     await page.unroute(failVersion)
     await page.keyboard.press("Escape")
     await properties.waitFor({ state: "hidden" })

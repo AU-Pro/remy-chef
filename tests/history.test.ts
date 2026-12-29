@@ -85,7 +85,7 @@ it("标签页、视图、栈顶和本机来源独立校验，无变化与失败�
   assert.equal(node(db, task.id).importance, 1)
   await a.edit("PATCH", path, { importance: 1 })
   assert.deepEqual(a.state().redo, current)
-  await a.request("PATCH", path, { importance: 4 }, 422)
+  await a.request("PATCH", path, { importance: 7 }, 422)
   await a.undo()
   assert.equal(node(db, task.id).importance, 0)
   await a.redo()
@@ -951,6 +951,46 @@ it("引用禁止自连、重复、跨空间和无效方向，新旧请求均能�
   await req("POST", "/edges", input, 201)
   assert.deepEqual([read()[0].source_side, read()[0].target_side], ["right", "left"])
   await unchangedConflict(db, client, "redo")
+})
+
+it("卡色和深浅一起撤销重做，同值不移栈，单字段配色也使用配色标签", async (t) => {
+  const { db, app, make } = setup(t)
+  const client = tab(app)
+  const task = await make("task", "配色历史")
+  const path = "/nodes/" + task.id
+  const read = () => {
+    const item = node(db, task.id)
+    assert.equal(item.bodyRevision, task.bodyRevision)
+    assert.equal(item.lastProgressAt, task.lastProgressAt)
+    return [item.cardColor, item.cardWash]
+  }
+  const scheme = { cardColor: "mocha", cardWash: "deeper" }
+  await client.edit("PATCH", path, scheme)
+  const step = client.state().undo!
+  assert.equal(step.label, "调整卡片配色")
+  await client.edit("PATCH", path, scheme)
+  assert.deepEqual(client.state().undo, step)
+  await client.undo()
+  assert.deepEqual(read(), [null, null])
+  assert.equal(client.state().undo, null)
+  await client.edit("PATCH", path, { cardColor: null, cardWash: null })
+  assert.deepEqual(client.state().redo, step)
+  await client.redo()
+  assert.deepEqual(read(), ["mocha", "deeper"])
+  for (const patch of [{ cardColor: "#123abc" }, { cardWash: "fade" }]) {
+    await client.edit("PATCH", path, patch)
+    assert.equal(client.state().undo?.label, "调整卡片配色")
+    await client.undo()
+    assert.deepEqual(read(), ["mocha", "deeper"])
+  }
+  await client.edit("PATCH", path, { cardWash: null, importance: 6 })
+  assert.equal(client.state().undo?.label, "调整任务")
+  for (const patch of [{ targetVersion: "v2" }, { title: "新标题" }, { bodyMd: "新正文" }]) {
+    const result = await client.request("PATCH", path, {
+      ...patch, cardColor: null, expectedBodyRevision: node(db, task.id).bodyRevision,
+    })
+    assert.equal(result.header, null)
+  }
 })
 
 it("非 Task 的卡片图标、HEX 色和双轴属性均能分别撤销重做", async (t) => {

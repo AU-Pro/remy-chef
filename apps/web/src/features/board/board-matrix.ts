@@ -61,14 +61,14 @@ export function matchesQuick(
     if (filter === "needsMe") return task.attention.needsMe
     if (filter === "urgent") {
       const priority = priorityOf(task.importance, task.urgency)
-      return priority === "P0" || priority === "P1"
+      return priority === "S" || priority === "P0" || priority === "P1"
     }
     if (filter === "running") return task.attention.running
     return task.status === "open" && task.attention.stalledDays >= stalledThresholdDays
   })
 }
 
-const priorityRank: Record<Priority, number> = { P0: 0, P1: 1, P2: 2 }
+const priorityRank: Record<Priority, number> = { S: 0, P0: 1, P1: 2, P2: 3, P3: 4 }
 
 export function pickNextTask(
   tasks: BoardTask[],
@@ -87,8 +87,8 @@ export function pickNextTask(
   return [...candidates].sort((a, b) => {
     const pa = priorityOf(a.importance, a.urgency)
     const pb = priorityOf(b.importance, b.urgency)
-    const ra = pa ? priorityRank[pa] : 3
-    const rb = pb ? priorityRank[pb] : 3
+    const ra = pa ? priorityRank[pa] : 5
+    const rb = pb ? priorityRank[pb] : 5
     if (ra !== rb) return ra - rb
     const ca = columnIndex.get(columnIdOf(a, track)) ?? 99
     const cb = columnIndex.get(columnIdOf(b, track)) ?? 99

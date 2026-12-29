@@ -55,6 +55,8 @@ import {
 import { useBoardDensity } from "./use-board-density"
 import { useTaskLaunch } from "@/features/inspector/task-launch"
 import "./board-density.css"
+import { CardPaintBar } from "@/app/card-paint-bar"
+import { exitBrush, usePaintState } from "@/app/use-card-paint"
 
 const typeLabels = ["待办", "进行", "审核", "完成", "自定义"]
 
@@ -346,6 +348,7 @@ function BoardChrome({
         className="flex h-full min-h-0 flex-col gap-3 pt-(--header-h) pb-4"
       >
         <div inert={dragging} className="@container flex flex-col gap-3 pr-(--inset-r) pl-(--inset-l)">
+          <CardPaintBar inline />
           <BoardToolbar
             data={data}
             canEdit={canEdit}
@@ -402,6 +405,7 @@ function BoardChrome({
           onClick={({ target, currentTarget }) => {
             if (!(target instanceof Element) || !currentTarget.contains(target)) return
             if (target.closest("[data-slot=kanban-item], button, a, [data-dragging=true]")) return
+            exitBrush()
             wb.setBoardFocus(null)
           }}
           data-board-density={density}
@@ -483,6 +487,7 @@ function LaneBoard({
     view.track,
   )
   const tasksById = new Map(data.tasks.map((n) => [n.id, n]))
+  const painting = !!usePaintState().brush
   const [groups, setGroups] = useState<Columns>(grouped)
   const [drag, setDrag] = useState<{ scrollTop: number } | null>(null)
   const { highlight, transfer, boardLocate, setBoardLocate } = wb
@@ -525,6 +530,7 @@ function LaneBoard({
         getItemValue={(id) => id}
         restoreOnCancel
         onDragStart={({ activatorEvent, active }) => {
+          if (painting) return
           commit.capture(String(active.id))
           const source = activatorEvent.target
           const list = source instanceof Element ? source.closest(".board-lane")?.querySelector(".lane") : null

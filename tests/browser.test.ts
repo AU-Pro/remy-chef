@@ -113,24 +113,24 @@ describe("8 · 浏览器工作台交互", () => {
     assert.match(await header.evaluate((el) => getComputedStyle(el).backgroundImage), /linear-gradient/)
     assert.notEqual(await header.locator(".project-label").evaluate((el) => getComputedStyle(el).color),
       await header.evaluate((el) => getComputedStyle(el).color))
-    const surface = await section.locator(".task-card").evaluate((el) => getComputedStyle(el).backgroundColor)
+    const surface = await section.locator(".task-card").evaluate((el) => getComputedStyle(el).getPropertyValue("--signal-end"))
     await page.getByRole("button", { name: "冷藏室", exact: true }).click()
     const cryo = page.getByRole("region", { name: "冷藏室" })
     const row = cryo.getByRole("listitem").filter({ hasText: item.title })
     await row.getByText("🍜", { exact: true }).waitFor()
     assert.equal(await row.locator("[data-project-color]").count(), 0)
-    assert.equal(await row.evaluate((el) => getComputedStyle(el).backgroundColor), surface)
+    assert.equal(await row.evaluate((el) => getComputedStyle(el).getPropertyValue("--signal-end")), surface)
     const actions = row.getByRole("group", { name: "卡片操作 · " + item.title })
     assert.ok((await actions.boundingBox())!.y > (await row.locator(".task-title").boundingBox())!.y)
     await actions.getByRole("button", { name: "定位" }).waitFor()
     await row.locator('[data-card-color="success"]').waitFor()
     await actions.getByRole("button", { name: "卡片属性 · " + item.title }).click()
-    const version = page.getByLabel("目标版本")
+    const version = page.getByLabel("演进版本")
     const savedVersion = page.waitForRequest((r) => r.method() === "PATCH" && r.url().endsWith("/nodes/" + item.id))
     await version.fill("v2")
     await version.press("Tab")
     assert.equal((await savedVersion).headers()["x-remy-scope"], "all")
-    await page.getByRole("radio", { name: "默认", exact: true }).click()
+    await page.getByRole("radio", { name: "跟随项目（默认）", exact: true }).click()
     await row.locator('[data-card-color]').waitFor({ state: "detached" })
     await page.keyboard.press("Escape")
     const saved = (await req("GET", "/nodes/" + item.id)).node
@@ -225,37 +225,40 @@ describe("8 · 浏览器工作台交互", () => {
           floating: badge.top < box.top && badge.bottom > box.top && (board
             ? badge.left >= title.right && badge.right >= box.right - 2
             : badge.left <= rect.left && badge.right <= title.left),
-          overflow: getComputedStyle(el).overflow, color: getComputedStyle(el).backgroundColor,
-          background: getComputedStyle(el).backgroundImage,
+          overflow: getComputedStyle(el).overflow, color: getComputedStyle(el).getPropertyValue("--signal-end"),
+          background: getComputedStyle(el.querySelector(".signal-paint") ?? el).backgroundImage,
         }
       }, board)
       assert.equal(data.width, board ? 8 : 12)
       assert.match(data.background, /linear-gradient/)
-      assert.ok(data.background.includes(data.color), "自选 HEX 从卡片本色起渐变")
       assert.ok(data.height >= 14 && data.radius >= data.width / 2 && data.inset && data.floating, JSON.stringify(data))
       assert.equal(data.overflow, "visible")
       return data.color
     }
     await face.locator("[data-urgency]").waitFor()
     assert.equal(await face.locator("[data-card-color], [data-project-color], .signal-bars").count(), 0)
-    const defaultColor = await face.evaluate((el) => getComputedStyle(el).backgroundColor)
+    const defaultColor = await face.evaluate((el) => getComputedStyle(el.querySelector(".signal-paint") ?? el).backgroundImage)
     await face.getByRole("button", { name: "卡片属性 · " + task.title }).click()
     const grid = page.getByRole("group", { name: "拖动调整重要度和紧急度" })
+    // Wait for the popover to settle before using the pad's screen coordinates.
+    await grid.hover()
     const rect = (await grid.boundingBox())!
     await page.mouse.move(rect.x + 4, rect.y + rect.height - 5)
     await page.mouse.down()
     await page.mouse.move(rect.x + rect.width - 5, rect.y + 5, { steps: 9 })
     assert.deepEqual(writes, [])
     await page.mouse.up()
-    await face.locator('[data-urgency="3"]').waitFor()
-    assert.deepEqual(writes, [{ importance: 3, urgency: 3 }])
-    assert.equal(await face.locator(".signal-priority").innerText(), "P0")
+    await face.locator('[data-urgency="6"]').waitFor()
+    assert.deepEqual(writes, [{ importance: 6, urgency: 6 }])
+    assert.equal(await face.locator(".signal-priority").innerText(), "S")
     assert.equal(await page.locator(".canvas-inspector, .react-flow__node.selected").count(), 0)
     await page.getByLabel("自选卡片颜色").fill("#202030")
     await face.locator('[data-card-color="#202030"]').waitFor()
     const darkestChannel = await face.evaluate((el) => {
+      const paint = el.querySelector(".signal-paint") ?? el
+      const end = getComputedStyle(paint).getPropertyValue("--signal-end") || getComputedStyle(el).getPropertyValue("--signal-end")
       const ctx = document.createElement("canvas").getContext("2d")!
-      ctx.fillStyle = getComputedStyle(el).backgroundColor
+      ctx.fillStyle = end || getComputedStyle(paint).backgroundColor
       ctx.fillRect(0, 0, 1, 1)
       return Math.min(...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3))
     })
@@ -263,8 +266,8 @@ describe("8 · 浏览器工作台交互", () => {
     await page.getByLabel("自选卡片颜色").fill("#ab12cd")
     await face.locator('[data-card-color="#ab12cd"]').waitFor()
     const color = await checkSignals(face)
-    assert.notEqual(color, defaultColor)
-    assert.notEqual(color, "rgb(171, 18, 205)")
+    assert.notEqual(await face.evaluate((el) => getComputedStyle(el.querySelector(".signal-paint") ?? el).backgroundImage), defaultColor)
+    assert.doesNotMatch(String(color), /171,\s*18,\s*205/)
     await page.keyboard.press("Escape")
     await grid.waitFor({ state: "hidden" })
     await face.getByRole("button", { name: "编辑", exact: true }).click()
@@ -282,7 +285,7 @@ describe("8 · 浏览器工作台交互", () => {
     await page.getByRole("button", { name: "标准", exact: true }).click()
     await card.getByRole("button", { name: "卡片属性 · " + task.title }).click()
     await grid.waitFor()
-    await pick(page, "紧急度", "低")
+    await pick(page, "紧急度", "很低")
     await card.locator('[data-urgency="1"]').waitFor()
     assert.equal(await page.locator(".task-card[inert], .inspector-frame").count(), 0)
   })
@@ -294,7 +297,7 @@ describe("8 · 浏览器工作台交互", () => {
     for (const name of names) {
       const p = await req("POST", "/projects", { name }, 201)
       projects.push(p.id)
-      await req("POST", "/nodes", { nodeKind: "task", title: "测试" + name, projectId: p.id, urgency: name === "乙" ? 0 : 3 }, 201)
+      await req("POST", "/nodes", { nodeKind: "task", title: "测试" + name, projectId: p.id, urgency: name === "乙" ? 0 : 5 }, 201)
     }
     const original = (await req("GET", "/projects")).map((p: Project) => p.id)
     await page.goto("/board")
@@ -319,7 +322,7 @@ describe("8 · 浏览器工作台交互", () => {
     assert.equal(await page.getByRole("button", { name: /上移项目|下移项目/ }).count(), 0)
     assert.ok((await header(projects[0]).boundingBox())!.height >= 36)
     assert.deepEqual(await order(), projects)
-    const filter = page.getByText("P0/P1", { exact: true })
+    const filter = page.getByText("S/P0/P1", { exact: true })
     await filter.click()
     assert.deepEqual(await order(), [projects[0], projects[2]])
     await dragProject(projects[2], projects[0])
@@ -591,7 +594,7 @@ describe("8 · 浏览器工作台交互", () => {
       const { page, req, make } = await workbench(t)
       const project = await req("POST", "/projects", { name: "校验拖动" }, 201)
       const task = await req("POST", "/nodes", {
-        nodeKind: "task", title: "待移动", projectId: project.id, urgency: 3,
+        nodeKind: "task", title: "待移动", projectId: project.id, urgency: 5,
       }, 201)
       const advance = async (id: string, steps: number) => {
         for (let revision = 1; revision <= steps; revision++)
@@ -611,7 +614,7 @@ describe("8 · 浏览器工作台交互", () => {
       const target = row.locator(`[data-column-id="${to}"]`)
       const source = row.locator(`[data-column-id="${from}"]`)
       if (confirm) await target.evaluate((el) => el.scrollIntoView({ inline: "end" }))
-      else await page.getByRole("button", { name: "P0/P1" }).click()
+      else await page.getByRole("button", { name: "S/P0/P1" }).click()
       await source.locator("button.task-title").hover()
       assert.equal(await target.locator(".task-card").count(), 0)
       const box = (await target.boundingBox())!
@@ -634,7 +637,7 @@ describe("8 · 浏览器工作台交互", () => {
       if (confirm) await source.getByText(other.title, { exact: true }).waitFor()
       else {
         assert.equal(await target.locator(".task-card").count(), 0)
-        await page.getByRole("button", { name: "P0/P1" }).click()
+        await page.getByRole("button", { name: "S/P0/P1" }).click()
         await target.getByText(other.title, { exact: true }).waitFor()
       }
       assert.deepEqual(writes, [])
@@ -1606,7 +1609,7 @@ describe("8 · 浏览器工作台交互", () => {
     }
   })
 
-  it("六色泳道与卡片在两种主题下显示，快捷改色和详情改色共享保存结果", async (t) => {
+  it("六色泳道与十四色卡片在两种主题下显示，快捷改色和详情改色共享保存结果", async (t) => {
     const { page, req, make } = await workbench(t)
     await req(
       "POST",
@@ -1618,7 +1621,7 @@ describe("8 · 浏览器工作台交互", () => {
     await page.goto("/board")
     const item = page.locator(`[data-slot=kanban-item][data-value="${task.id}"]`)
     const card = item.locator(".task-card")
-    const colors = ["岩雾", "薰衣草", "天青", "琥珀", "薄荷", "玫瑰"]
+    const colors = ["岩雾", "薰衣草", "海蓝", "天青", "松石", "薄荷", "青柠", "柠黄", "琥珀", "蜜橘", "摩卡", "玫瑰", "樱粉", "梅紫"]
     for (const dark of [false, true]) {
       await page.emulateMedia({ colorScheme: dark ? "dark" : "light" })
       await page.waitForFunction(
@@ -1639,11 +1642,12 @@ describe("8 · 浏览器工作台交互", () => {
       const picker = page.locator('[data-slot="popover-content"]')
       const paint = () => card.evaluate((el) => {
         const style = getComputedStyle(el)
+        const end = style.getPropertyValue("--signal-end")
         const ctx = document.createElement("canvas").getContext("2d")!
-        ctx.fillStyle = style.backgroundColor
+        ctx.fillStyle = end || style.backgroundColor
         ctx.fillRect(0, 0, 1, 1)
         return {
-          bg: style.backgroundColor,
+          bg: end || style.backgroundColor,
           gradient: style.backgroundImage,
           rgb: Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)),
         }
@@ -1661,48 +1665,34 @@ describe("8 · 浏览器工作台交互", () => {
           name,
         )
         const { bg, gradient, rgb: [red, green, blue] } = await paint()
-        assert.ok(gradient.includes(bg), name + " 从卡片本色起渐变")
-        if (!dark && name === "薄荷") assert.ok(green > 240 && green > blue && blue > red)
-        if (!dark && name === "天青") assert.ok(blue > 240 && blue > green && green > red)
+        assert.match(gradient, /linear-gradient/)
+        if (!dark && name === "薄荷") assert.ok(green > blue && green > red)
+        if (!dark && name === "天青") assert.ok(blue > green && blue > red)
         surfaces.add(bg)
         await card.getByText("卡片标记色 · " + name, { exact: true }).waitFor({ state: "attached" })
         pills.add(await card.locator("[data-urgency]").evaluate((el) => getComputedStyle(el).backgroundColor))
       }
-      assert.equal(surfaces.size, 6)
+      assert.equal(surfaces.size, 14)
       assert.equal(pills.size, 1)
       await page.keyboard.press("Escape")
       await picker.waitFor({ state: "hidden" })
       await item.getByRole("button", { name: "调色测试", exact: true }).click()
       const inspector = page.getByRole("complementary", { name: "Task 详情" })
       await inspector.getByRole("button", { name: "属性" }).click()
-      const selected = page.getByRole("radio", { name: "玫瑰" })
+      const selected = page.getByRole("radio", { name: "梅紫" })
       assert.equal(await selected.isChecked(), true)
       const response = page.waitForResponse(
         (r) => r.url().endsWith("/nodes/" + task.id) && r.request().method() === "PATCH",
       )
-      await page.getByRole("radio", { name: "默认" }).click()
+      await page.getByRole("radio", { name: "跟随项目（默认）" }).click()
       assert.equal((await (await response).json()).cardColor, null)
       await page.keyboard.press("Escape")
-      await page.getByRole("radio", { name: "默认" }).waitFor({ state: "hidden" })
+      await page.getByRole("radio", { name: "跟随项目（默认）" }).waitFor({ state: "hidden" })
       await page.keyboard.press("Escape")
       await inspector.waitFor({ state: "hidden" })
-      const resetBg = await card.evaluate((el) => {
-        const ctx = document.createElement("canvas").getContext("2d")!
-        ctx.fillStyle = getComputedStyle(el).backgroundColor
-        ctx.fillRect(0, 0, 1, 1)
-        return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3))
-      })
-      const expectedBg = await page.evaluate((dark) => {
-        const probe = document.createElement("div")
-        probe.style.backgroundColor = dark ? "var(--color-card)" : "var(--color-card)"
-        document.body.append(probe)
-        const ctx = document.createElement("canvas").getContext("2d")!
-        ctx.fillStyle = getComputedStyle(probe).backgroundColor
-        ctx.fillRect(0, 0, 1, 1)
-        probe.remove()
-        return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3))
-      }, dark)
-      assert.deepEqual(resetBg, expectedBg)
+      const resetTone = await card.evaluate((el) => getComputedStyle(el).getPropertyValue("--tone").trim())
+      const projectTone = await card.evaluate((el) => getComputedStyle(el).getPropertyValue("--project-tone").trim())
+      assert.equal(resetTone, projectTone)
     }
   })
 
@@ -2682,7 +2672,7 @@ describe("8 · 浏览器工作台交互", () => {
     await page.emulateMedia({ reducedMotion: "reduce" })
     await page.goto("/board")
     const size = page.getByRole("button", { name: "尺寸", exact: true })
-    const quick = page.getByRole("button", { name: "P0/P1", exact: true })
+    const quick = page.getByRole("button", { name: "S/P0/P1", exact: true })
     const group = (name: string) => page.getByRole("group", { name, exact: true })
     const checkGroups = async (choices: string, actions: string) => {
       let end: number | undefined
@@ -3803,7 +3793,7 @@ describe("8 · 浏览器工作台交互", () => {
       await tile.hover()
       await edit.waitFor()
       assert.equal((await face.boundingBox())!.width, 288)
-      assert.equal(await tile.locator(".signal-actions").getByRole("button").count(), card.nodeKind === "task" ? 5 : 2)
+      assert.equal(await tile.locator(".signal-actions").getByRole("button").count(), card.nodeKind === "task" ? 6 : 3)
       assert.equal(await edit.getAttribute("type"), "button")
       assert.ok(await edit.locator('img[src="/cursors/pencil.png"]').isVisible())
       if (card.nodeKind === "task") assert.ok(await face.getByText(/1\/8/).isVisible())
@@ -3883,7 +3873,7 @@ describe("8 · 浏览器工作台交互", () => {
 
   })
 
-  it("详情操作逐层处理 Esc，目标版本失焦与关闭只保存一次，归档关闭卡旁详情", async (t) => {
+  it("详情操作逐层处理 Esc，演进版本失焦与关闭只保存一次，归档关闭卡旁详情", async (t) => {
     const { page, req } = await workbench(t)
     const p = (await req("GET", "/projects"))[0]
     const c: Canvas = await req("GET", "/canvas?space=" + p.id)
@@ -3898,7 +3888,7 @@ describe("8 · 浏览器工作台交互", () => {
     await props.click()
     await page.mouse.move(12, 100)
     await page.locator('.detail-subpanel[data-rail-pinned="true"]').waitFor()
-    assert.equal((await sub.getByLabel("重要度", { exact: true }).boundingBox())!.height, 36)
+    assert.equal((await sub.getByLabel("重要度", { exact: true }).boundingBox())!.height, 32)
     await sub.getByLabel("重要度", { exact: true }).click()
     await page.getByRole("listbox").waitFor()
     await page.keyboard.press("Escape")
@@ -3909,8 +3899,8 @@ describe("8 · 浏览器工作台交互", () => {
       if (r.method() === "PATCH" && r.url().endsWith("/nodes/" + node.id))
         writes.push(r.postDataJSON().targetVersion)
     })
-    await sub.getByLabel("目标版本", { exact: true }).fill("v9")
-    await sub.getByLabel("目标版本", { exact: true }).dispatchEvent("keydown", { key: "Escape", isComposing: true })
+    await sub.getByLabel("演进版本", { exact: true }).fill("v9")
+    await sub.getByLabel("演进版本", { exact: true }).dispatchEvent("keydown", { key: "Escape", isComposing: true })
     assert.ok(await sub.isVisible())
     await page.keyboard.press("Escape")
     await sub.waitFor({ state: "hidden" })
@@ -3981,7 +3971,7 @@ describe("8 · 浏览器工作台交互", () => {
     })
   }
 
-  it("悬停打开属性并聚焦目标版本后直接刷新，即使保活失败也能恢复并保存", async (t) => {
+  it("演进版本保存中不重复发保活请求，直接刷新时保活失败也能恢复并保存", async (t) => {
     const { page, req } = await workbench(t)
     const project = (await req("GET", "/projects"))[0]
     const canvas: Canvas = await req("GET", "/canvas?space=" + project.id)
@@ -3993,6 +3983,7 @@ describe("8 · 浏览器工作台交互", () => {
       window.fetch = (url, init) => {
         if (beforeReload && init?.method === "PATCH" && String(url).endsWith("/nodes/" + id)) {
           if (init.keepalive) sessionStorage.setItem("test.keepalive", String(init.body))
+          else sessionStorage.setItem("test.patch", String(init.body))
           return Promise.reject(new TypeError("刷新前写入断开"))
         }
         return fetch(url, init)
@@ -4002,9 +3993,16 @@ describe("8 · 浏览器工作台交互", () => {
     const card = page.getByTestId("rf__node-" + node.id)
     const props = page.getByRole("toolbar", { name: "详情操作" }).getByRole("button", { name: "属性" })
     const panel = page.locator(".detail-subpanel[data-open]")
-    const input = panel.getByLabel("目标版本")
+    const input = panel.getByLabel("演进版本")
     await card.dblclick()
     await props.hover()
+    await input.fill("v9.7")
+    const duringSave = await input.evaluate((el) => {
+      el.blur()
+      window.dispatchEvent(new PageTransitionEvent("pagehide"))
+      return [sessionStorage.getItem("test.patch"), sessionStorage.getItem("test.keepalive")]
+    })
+    assert.deepEqual(duringSave, [JSON.stringify({ targetVersion: "v9.7" }), null])
     await input.fill("v9.8")
     assert.equal(await panel.getAttribute("data-rail-pinned"), "true")
     assert.ok(await input.evaluate((el) => el === document.activeElement))

@@ -10,7 +10,7 @@ const { renderToStaticMarkup: render } = web("react-dom/server")
 
 const node = (patch: Partial<WorkNode> = {}): WorkNode => ({
   id: "n1", title: "整理周五采购清单", nodeKind: "task", projectId: "p1", projectName: "每周食谱",
-  importance: 2, urgency: 3, cardColor: "info",
+  importance: 5, urgency: 5, cardColor: "info",
   attention: {
     needsMe: true, running: true, abnormal: false, pendingRequestCount: 1,
     stagePending: false, dispatchFailed: false, mainDispatched: true, stalledDays: 2,
@@ -24,7 +24,7 @@ describe("SignalRow", () => {
       const html = render(createElement(SignalRow, { node: node({ nodeKind: kind, attention: null }) }))
       assert.doesNotMatch(html, /lucide/)
       assert.match(html, /data-card-color="info"/)
-      assert.match(html, /data-urgency="3"/)
+      assert.match(html, /data-urgency="5"/)
     }
     const html = render(createElement(SignalRow, {
       node: node({ icon: "rocket", iconColor: "#30cc22" }),
@@ -38,10 +38,11 @@ describe("SignalRow", () => {
     assert.match(html, /需要我/)
     assert.doesNotMatch(html, /T3 运行中/)
     assert.match(html, /aria-label="整理周五采购清单"|title="整理周五采购清单"/)
+    assert.match(html, /紧急度 5，很高/)
   })
 
   it("仅后厨把优先级放在右上角，紧急度用窄条并为注意标记与紧凑操作留空", () => {
-    for (const [importance, urgency, label] of [[3, 2, "P0"], [1, 2, "P1"], [3, 1, "P2"]] as const) {
+    for (const [importance, urgency, label] of [[5, 4, "P0"], [2, 5, "P1"], [5, 2, "P2"], [6, 6, "S"], [2, 2, "P3"]] as const) {
       const task = node({ importance, urgency })
       const normal = render(createElement(SignalRow, { node: task }))
       assert.match(normal, /signal-priority[^"]*left-0/)
@@ -55,8 +56,11 @@ describe("SignalRow", () => {
         assert.ok(board.includes("优先级 " + label))
       }
     }
-    const noBadge = render(createElement(SignalRow, { board: true, node: node({ importance: 0, urgency: 1 }) }))
-    assert.doesNotMatch(noBadge, /signal-priority|pr-6/)
+    const pending = render(createElement(SignalRow, { board: true, node: node({ importance: 0, urgency: 0 }) }))
+    assert.doesNotMatch(pending, /signal-priority|pr-6/)
+    assert.match(pending, /优先级 待定/)
+    const urgent = render(createElement(SignalRow, { board: true, node: node({ importance: 0, urgency: 5 }) }))
+    assert.match(urgent, /P1/)
   })
 
   it("图标白名单的所有选项均渲染为可调色的线条图标", () => {

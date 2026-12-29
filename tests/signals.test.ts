@@ -1,19 +1,83 @@
 import assert from "node:assert/strict"
 import { it } from "node:test"
 import {
-  Board, Canvas, CARD_HEIGHT, CARD_ROW_HEIGHT, CARD_WIDTH, Project, ProjectPreset,
-  ProjectIcon, priorityOf, T3_ENGINE_PRESETS, type CryoSpace,
+  Board, Canvas, CARD_HEIGHT, CARD_ROW_HEIGHT, CARD_WIDTH, CardScheme, CardSwatch, CardWash, ColorToken,
+  Priority, Project, ProjectPreset, ProjectIcon, priorityOf, T3_ENGINE_PRESETS, WorkNode, type CryoSpace,
 } from "../packages/shared/src"
 import { setup } from "./support"
 import { createNode, derive, merge, split } from "../apps/server/src/domain/nodes"
-import { node } from "../apps/server/src/domain/model"
+import { allNodes, node } from "../apps/server/src/domain/model"
+import { listCryoNodes } from "../apps/server/src/domain/cryo"
 
 const boardPath = "/board?track=global&filter=all"
 
-it("重要度和紧急度的 16 种组合映射为一个优先级", () => {
-  for (const importance of [0, 1, 2, 3]) {
-    const priorities = [0, 1, 2, 3].map((urgency) => priorityOf(importance, urgency))
-    assert.deepEqual(priorities, importance < 2 ? [null, null, "P1", "P1"] : ["P2", "P2", "P0", "P0"])
+it("重要度和紧急度的 49 种组合只有双零待定、双六为 S", () => {
+  assert.deepEqual(Priority.options, ["S", "P0", "P1", "P2", "P3"])
+  const axis = [0, 1, 2, 3, 4, 5, 6]
+  assert.deepEqual(axis.map((i) => axis.map((u) => priorityOf(i, u))), [
+    [null, "P3", "P3", "P3", "P1", "P1", "P1"],
+    ["P3", "P3", "P3", "P3", "P1", "P1", "P1"],
+    ["P3", "P3", "P3", "P3", "P1", "P1", "P1"],
+    ["P3", "P3", "P3", "P3", "P1", "P1", "P1"],
+    ["P2", "P2", "P2", "P2", "P0", "P0", "P0"],
+    ["P2", "P2", "P2", "P2", "P0", "P0", "P0"],
+    ["P2", "P2", "P2", "P2", "P0", "P0", "S"],
+  ])
+})
+
+it("迁移后的 16 组旧坐标保持 P0 至 P2，非零低分归 P3，旧满分不自动升 S", () => {
+  const mapped = [0, 2, 4, 5]
+  assert.deepEqual(mapped.map((i) => mapped.map((u) => priorityOf(i, u))), [
+    [null, "P3", "P1", "P1"],
+    ["P3", "P3", "P1", "P1"],
+    ["P2", "P2", "P0", "P0"],
+    ["P2", "P2", "P0", "P0"],
+  ])
+})
+
+it("14 个卡片色按面板顺序排列，兼容原泳道色、HEX 和两种深浅", async (t) => {
+  const { req } = setup(t)
+  assert.deepEqual(CardSwatch.options, [
+    "muted", "primary", "blue", "info", "teal", "success", "lime",
+    "citron", "warning", "tangerine", "mocha", "destructive", "pink", "plum",
+  ])
+  for (const token of ColorToken.options) assert.equal(CardSwatch.parse(token), token)
+  assert.deepEqual(CardWash.options, ["deeper", "fade"])
+  assert.deepEqual(CardScheme.parse({ cardColor: null, cardWash: null }), { cardColor: null, cardWash: null })
+  assert.throws(() => CardScheme.parse({ cardColor: "blue" }))
+  assert.throws(() => CardScheme.parse({ cardColor: "blue", cardWash: null, extra: true }))
+  const card = await req("POST", "/nodes", { nodeKind: "idea", title: "色板" }, 201)
+  const path = "/nodes/" + card.id
+  for (const cardColor of [...CardSwatch.options, "#ab12EF"]) {
+    for (const cardWash of CardWash.options) {
+      const scheme = CardScheme.parse({ cardColor, cardWash })
+      const updated = WorkNode.parse(await req("PATCH", path, scheme))
+      const cryo: CryoSpace = await req("GET", "/cryo")
+      for (const item of [updated, cryo.nodes[0]])
+        assert.deepEqual([item.cardColor, item.cardWash], [cardColor, cardWash])
+    }
+  }
+})
+
+it("普通节点和冷藏室分别忽略非法色值、非法深浅与遗留 card_color", (t) => {
+  const { c, db } = setup(t)
+  createNode(c, { nodeKind: "task", title: "异常配色" })
+  const write = db.prepare("UPDATE nodes SET card_color='warning',mark_color=?,card_wash=?")
+  for (const [color, wash, expectedColor, expectedWash] of [
+    ["__proto__", "deeper", null, "deeper"],
+    ["#12GG34", "fade", null, "fade"],
+    ["var(--color)", null, null, null],
+    ["url(x)", "invalid", null, null],
+    ["blue", "__proto__", "blue", null],
+    [null, null, null, null],
+  ] as const) {
+    db.exec("PRAGMA ignore_check_constraints=ON")
+    write.run(color, wash)
+    db.exec("PRAGMA ignore_check_constraints=OFF")
+    for (const item of [WorkNode.parse(allNodes(db, "1")[0]), listCryoNodes(db, {}).nodes[0]]) {
+      assert.deepEqual([item.cardColor, item.cardWash], [expectedColor, expectedWash])
+      assert.ok(!("markColor" in item))
+    }
   }
 })
 
@@ -170,20 +234,21 @@ it("项目与五类卡片接受六位 HEX、白名单图标和单个 Emoji，复
   const cards = []
   for (const nodeKind of ["idea", "note", "proposal", "requirement", "task"]) {
     const created = await req("POST", "/nodes", {
-      projectId: p.id, nodeKind, title: nodeKind, ...style, cardColor: "#1234Ab",
+      projectId: p.id, nodeKind, title: nodeKind, ...style, cardColor: "#1234Ab", cardWash: "fade",
     }, 201)
     const path = "/nodes/" + created.id
     const copy = await req("POST", path + "/duplicate", undefined, 201)
-    assert.deepEqual([copy.icon, copy.iconColor, copy.cardColor], ["star", "#123abc", "#1234Ab"])
-    const changed = await req("PATCH", path, { icon: "👩🏽‍💻", iconColor: null, cardColor: "info" })
-    assert.deepEqual([changed.icon, changed.iconColor, changed.cardColor], ["👩🏽‍💻", null, "info"])
+    assert.deepEqual([copy.icon, copy.iconColor, copy.cardColor, copy.cardWash], ["star", "#123abc", "#1234Ab", "fade"])
+    const changed = await req("PATCH", path, { icon: "👩🏽‍💻", iconColor: null, cardColor: "info", cardWash: "deeper" })
+    assert.deepEqual([changed.icon, changed.iconColor, changed.cardColor, changed.cardWash], ["👩🏽‍💻", null, "info", "deeper"])
     cards.push(created.id, copy.id)
   }
   const cryo = await req("GET", "/cryo")
   assert.equal(cryo.nodes.length, cards.length)
   for (const item of cryo.nodes) {
     const saved = (await req("GET", "/nodes/" + item.id)).node
-    assert.deepEqual([item.icon, item.iconColor, item.cardColor], [saved.icon, saved.iconColor, saved.cardColor])
+    assert.deepEqual([item.icon, item.iconColor, item.cardColor, item.cardWash],
+      [saved.icon, saved.iconColor, saved.cardColor, saved.cardWash])
   }
   for (const bad of ["#abc", "red", " #aaddff", "#12345678", "var(--color)", "url(x)"]) {
     await req("PATCH", "/projects/" + p.id, { color: bad }, 422)

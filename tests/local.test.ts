@@ -426,5 +426,5 @@ it("外部数据库和图片不经 Vite 别名、软链接、@fs 或构建副本
   }), /outDir/)
   assert.equal(readFileSync(image, "utf8"), "secret image")
   assert.ok(readdirSync(source).includes("custom.data"))
-  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 8)
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 9)
 })

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto"
-import { normalizeT3Engine, stages, T3Engine } from "@remy/shared"
+import { CardColor, CardWash, normalizeT3Engine, stages, T3Engine } from "@remy/shared"
 import { taskSignals } from "./task-signals"
 import type {
   ActorContext,
   Canvas,
+  CardScheme,
+  ColorToken,
   Column,
   Edge,
   Frame,
@@ -134,8 +136,18 @@ export const taskStageSql = `(SELECT w.stage FROM task_work_streams w
     AND (w.kind='main' OR w.handoff_ready_at IS NULL)
   ORDER BY CASE w.stage ${stageOrder} END LIMIT 1)`
 
+export type StoredCardScheme = { markColor: string | null; cardWash: string | null }
+
+export function storedCardScheme(markColor: string | null, cardWash: string | null): CardScheme {
+  return {
+    cardColor: markColor === null ? null : CardColor.safeParse(markColor).data ?? null,
+    cardWash: cardWash === null ? null : CardWash.safeParse(cardWash).data ?? null,
+  }
+}
+
 export function allNodes(db: DB, where: string, ...params: Value[]) {
-  type Card = Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status"> & { markColor: WorkNode["cardColor"] }
+  type Card = Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status" | keyof CardScheme>
+    & StoredCardScheme & { cardColor: ColorToken | null }
   const cards = rows<Card>(
     db,
     `SELECT n.*,p.name AS project_name,s.id AS stream_id,${taskStageSql} AS stage,s.stage_revision,s.round_no,
@@ -149,11 +161,11 @@ export function allNodes(db: DB, where: string, ...params: Value[]) {
     ...params,
   )
   const signals = taskSignals(db, cards)
-  return cards.map(({ markColor, ...card }): WorkNode => {
+  return cards.map(({ cardColor: _legacyColor, markColor, cardWash, ...card }): WorkNode => {
     const signal = signals.get(card.id)
     return {
       ...card,
-      cardColor: markColor,
+      ...storedCardScheme(markColor, cardWash),
       attention: signal?.attention ?? null,
       t3Status: signal?.status ?? null,
       t3DeepLink: signal?.deepLink ?? null,

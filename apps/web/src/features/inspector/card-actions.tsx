@@ -1,7 +1,8 @@
 import type { ReactElement } from "react"
 import type { WorkNode } from "@remy/shared"
 import { useWorkbench } from "@/app/workbench-state"
-import { LocateIcon } from "@/components/scenes/rubber-hose-icons"
+import { LocateIcon, PaintBrushIcon } from "@/components/scenes/rubber-hose-icons"
+import { startBrush } from "@/app/use-card-paint"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { CardPropertiesButton, TaskPropertyActions } from "./card-properties"
@@ -77,6 +78,18 @@ export function CardActions({ node, edit, kitchen, disabled }: {
       <CardPropertiesButton node={node} disabled={disabled}>
         {task && <TaskPropertyActions node={node} />}
       </CardPropertiesButton>
+      <ActionTooltip label="格式刷">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          disabled={disabled}
+          aria-label={"格式刷 · " + node.title}
+          onClick={() => startBrush(node)}
+        >
+          <PaintBrushIcon />
+        </Button>
+      </ActionTooltip>
       {task && <TaskLogButton node={node} card disabled={disabled} />}
     </div>
   )

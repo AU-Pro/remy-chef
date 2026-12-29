@@ -198,7 +198,7 @@ describe("6 · 双轨投影、筛选排序、模板往返与删列", () => {
     const { req, make } = setup(t)
     const parent = await make("requirement", "小组")
     const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
-    await req("PATCH", "/nodes/" + child.id, { cardColor: "warning" })
+    await req("PATCH", "/nodes/" + child.id, { cardColor: "tangerine", cardWash: "deeper" })
     const board = "/board?track=global&filter=all"
     for (const n of [
       (await req("GET", "/nodes/" + child.id)).node,
@@ -206,7 +206,16 @@ describe("6 · 双轨投影、筛选排序、模板往返与删列", () => {
       (await req("GET", board)).tasks[0],
       (await req("GET", board + "&requirementId=" + parent.id)).tasks[0],
       (await req("GET", "/tasks/" + child.id + "/process")).node,
-    ]) assert.equal(n.cardColor, "warning")
+    ]) assert.deepEqual([n.cardColor, n.cardWash], ["tangerine", "deeper"])
+  })
+  it("泳道仍仅接受原六色，新增卡色和 HEX 均被接口及数据库拒绝", async (t) => {
+    const { req, db } = setup(t)
+    const path = "/board/columns"
+    for (const colorToken of ["blue", "teal", "lime", "citron", "tangerine", "mocha", "pink", "plum", "#123456"]) {
+      await req("POST", path, { scope: "global", name: "非法配色", colorToken }, 422)
+      await req("PATCH", path + "/global_inbox", { colorToken }, 422)
+      assert.throws(() => db.prepare("UPDATE board_columns SET color_token=? WHERE id='global_inbox'").run(colorToken), /CHECK/)
+    }
   })
   it("隐藏卡相对顺序、无项目及项目投影、归档压紧双轨", async (t) => {
     const { db, make, req } = setup(t),

@@ -117,6 +117,13 @@
     --warning-foreground: var(--color-yellow-900);
     --invert: var(--color-zinc-900);
     --invert-foreground: var(--color-zinc-50);
+    --urgency-0: #93C5FD;
+    --urgency-1: #38B879;
+    --urgency-2: #F2D13D;
+    --urgency-3: #DCA312;
+    --urgency-4: #F47A21;
+    --urgency-5: #E44444;
+    --urgency-6: #8F3528;
 }
 
 .dark {
@@ -171,6 +178,13 @@
     --warning-foreground: var(--color-yellow-600);
     --invert: var(--color-zinc-700);
     --invert-foreground: var(--color-zinc-50);
+    --urgency-0: #7CB4E8;
+    --urgency-1: #4ADE80;
+    --urgency-2: #FDE047;
+    --urgency-3: #F5B027;
+    --urgency-4: #F8823A;
+    --urgency-5: #F26464;
+    --urgency-6: #C15E4A;
 }
 
 @layer base {
@@ -541,8 +555,8 @@ button.dock-row:hover {
 
 .card-swatch {
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: var(--swatch-size, 20px);
+  height: var(--swatch-size, 20px);
   border-radius: 100%;
   border: 1px solid var(--border);
   cursor: pointer;
@@ -552,12 +566,37 @@ button.dock-row:hover {
     linear-gradient(135deg, transparent 45%, var(--muted-foreground) 48% 52%, transparent 55%),
     var(--material-raised);
 }
-.card-swatch:checked {
+.card-swatch:checked, .card-swatch[data-selected] {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
 }
 .card-swatch:focus-visible {
   box-shadow: 0 0 0 6px var(--border);
+}
+.card-picker-swatch:checked,
+.card-picker-swatch[data-selected] {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--popover),
+    0 0 0 4px var(--brand);
+}
+.card-picker-swatch:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--popover),
+    0 0 0 4px var(--brand),
+    0 0 0 6px var(--border);
+}
+.card-color-wheel {
+  background: conic-gradient(
+    from 90deg,
+    #f43f5e,
+    #f59e0b,
+    #84cc16,
+    #14b8a6,
+    #3b82f6,
+    #8b5cf6,
+    #f43f5e
+  );
 }
 :root {
   --sticker-edge: var(--scene-ink);
@@ -909,17 +948,71 @@ main:has(.inspector > .inspector-resize:active) .header-position { transition: n
 }
 .flow-face .signal-row { padding-inline-end: 6px; }
 
-:is(.task-card, .flow-face, [data-cryo-panel] li:has(> .signal-row)) {
-  --signal-surface: var(--signal-light, var(--signal-base, var(--card)));
-  --signal-start: color-mix(in srgb, var(--signal-surface) 95%, var(--board-tone-muted-title));
-  --signal-end: color-mix(in srgb, var(--signal-surface) 24%, var(--signal-base, var(--card)));
-  background-color: var(--signal-surface);
-  background-image: linear-gradient(to bottom right, var(--signal-start), var(--signal-end));
+:root {
+  --signal-edge-base: var(--border);
+  --wash-end: 16%;
+  --edge-end: 52%;
+  --wash-start: 5%;
+  --edge-start: 18%;
 }
-.dark :is(.task-card, .flow-face, [data-cryo-panel] li:has(> .signal-row)) {
-  --signal-surface: var(--signal-dark, var(--signal-base, var(--card)));
-  --signal-start: var(--signal-surface);
-  --signal-end: color-mix(in srgb, var(--signal-surface) 94%, var(--foreground));
+.dark {
+  --signal-edge-base: color-mix(in oklab, var(--foreground) 12%, var(--card));
+  --wash-end: 19%;
+  --edge-end: 50%;
+  --wash-start: 7%;
+  --edge-start: 22%;
+}
+[data-signal-card] {
+  --tone: var(--tone-light, var(--project-tone-light, #64748B));
+  --project-tone: var(--project-tone-light, #64748B);
+  --start-tone: var(--project-tone);
+  --_base: var(--signal-base, var(--card));
+  --signal-start: color-mix(in oklab, var(--start-tone) var(--wash-start), var(--wash-base, var(--_base)));
+  --signal-end: color-mix(in oklab, var(--tone) var(--wash-end), var(--_base));
+  --signal-surface: var(--signal-end);
+  --signal-fill: linear-gradient(in oklab 115deg, var(--signal-start), var(--signal-end));
+  --signal-edge: linear-gradient(in oklab 115deg, color-mix(in oklab, var(--start-tone) var(--edge-start), var(--signal-edge-base)), color-mix(in oklab, var(--tone) var(--edge-end), var(--signal-edge-base)));
+}
+.dark [data-signal-card] {
+  --tone: var(--tone-dark, var(--project-tone-dark, #94A3B8));
+  --project-tone: var(--project-tone-dark, #94A3B8);
+}
+[data-signal-card][data-card-wash="deeper"] {
+  --wash-start: 11%;
+  --edge-start: 30%;
+}
+.dark [data-signal-card][data-card-wash="deeper"] {
+  --wash-start: 13%;
+  --edge-start: 32%;
+}
+[data-signal-card][data-card-wash="fade"] {
+  --wash-start: 0%;
+  --edge-start: 8%;
+  --wash-base: #fff;
+}
+.dark [data-signal-card][data-card-wash="fade"] {
+  --wash-start: 0%;
+  --edge-start: 12%;
+  --wash-base: var(--_base);
+}
+.task-card[data-signal-card] {
+  --frame-panel-border-color: transparent;
+  --frame-panel-bg: transparent;
+  background-color: transparent;
+  background-image: var(--signal-fill), var(--signal-edge);
+  background-origin: padding-box, border-box;
+  background-clip: padding-box, border-box;
+}
+.flow-face[data-signal-card],
+[data-cryo-panel] li[data-signal-card] {
+  background-color: transparent;
+  background-image: none;
+  border-color: transparent;
+}
+.signal-paint {
+  background-image: var(--signal-fill), var(--signal-edge);
+  background-origin: padding-box, border-box;
+  background-clip: padding-box, border-box;
 }
 
 @keyframes signal-sway {

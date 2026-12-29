@@ -84,17 +84,19 @@ export function mergePosition(sources: CardPosition[], nodes: CardPosition[]) {
   return { x, y: availableCardY(sources[0].y + 80, occupied) }
 }
 
-export const Priority = z.enum(["P0", "P1", "P2"])
+export const Priority = z.enum(["S", "P0", "P1", "P2", "P3"])
 export type Priority = z.infer<typeof Priority>
 
 export function priorityOf(
   importance: number,
   urgency: number,
 ): Priority | null {
-  if (importance >= 2 && urgency >= 2) return "P0"
-  if (urgency >= 2) return "P1"
-  if (importance >= 2) return "P2"
-  return null
+  if (importance === 0 && urgency === 0) return null
+  if (importance === 6 && urgency === 6) return "S"
+  if (importance >= 4 && urgency >= 4) return "P0"
+  if (urgency >= 4) return "P1"
+  if (importance >= 4) return "P2"
+  return "P3"
 }
 
 export const TaskAttention = z.strictObject({
@@ -114,7 +116,7 @@ const size = { width: z.number().positive(), height: z.number().positive() }
 const distinct = <T>(values: T[]) => new Set(values).size === values.length
 const ids = z.array(id).min(1).refine(distinct, "请选择不同的记录")
 const boundStages = z.array(Stage).refine(distinct, "阶段重复")
-const priority = z.number().int().min(0).max(3)
+const priority = z.number().int().min(0).max(6)
 const obj = z.strictObject
 export const CanvasSpace = id
 export type CanvasSpace = z.infer<typeof CanvasSpace>
@@ -126,7 +128,20 @@ export type ProjectPreset = z.infer<typeof ProjectPreset>
 export const HexColor = z.string().regex(/^#[\da-f]{6}$/i, "请选择六位 HEX 颜色")
 export const ProjectColor = z.union([ProjectPreset, HexColor])
 export type ProjectColor = z.infer<typeof ProjectColor>
-export const CardColor = z.union([ColorToken, HexColor])
+export const CardSwatch = z.enum([
+  "muted", "primary", "blue", "info", "teal", "success", "lime",
+  "citron", "warning", "tangerine", "mocha", "destructive", "pink", "plum",
+])
+export type CardSwatch = z.infer<typeof CardSwatch>
+export const CardColor = z.union([CardSwatch, HexColor])
+export type CardColor = z.infer<typeof CardColor>
+export const CardWash = z.enum(["deeper", "fade"])
+export type CardWash = z.infer<typeof CardWash>
+export const CardScheme = z.strictObject({
+  cardColor: CardColor.nullable(),
+  cardWash: CardWash.nullable(),
+})
+export type CardScheme = z.infer<typeof CardScheme>
 export const IconName = z.enum([
   "star", "heart", "flag", "bookmark", "target", "zap", "flame", "rocket",
   "lightbulb", "palette", "pen", "book", "message", "calendar", "clock", "list",
@@ -226,7 +241,7 @@ export const nodeCreate = obj({
   y: z.number().default(100),
   importance: priority.default(0),
   urgency: priority.default(0),
-  cardColor: CardColor.nullable().optional(),
+  ...CardScheme.partial().shape,
   ...obj(iconFields).partial().shape,
   targetVersion: optionalText,
 })
@@ -234,7 +249,7 @@ export const nodePatch = obj({
   ...content.shape,
   importance: priority,
   urgency: priority,
-  cardColor: CardColor.nullable().optional(),
+  ...CardScheme.partial().shape,
   ...obj(iconFields).partial().shape,
   targetVersion: optionalText,
   expectedBodyRevision: Revision,
@@ -388,7 +403,7 @@ export type Frame = z.infer<typeof Frame>
 export const WorkNode = obj({
   ...common,
   ...nodeCreate.shape,
-  cardColor: CardColor.nullable(),
+  ...CardScheme.shape,
   ...iconFields,
   bodyMd: z.string(),
   bodyRevision: Revision,

@@ -6,6 +6,7 @@ import {
   lazy,
   memo,
   useDeferredValue,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -25,6 +26,8 @@ import { ProjectDialog } from "@/features/dock/project-dialog"
 import { workViewMotion } from "./motion"
 import "./task-transfer.css"
 import { useHotkeys } from "./use-hotkeys"
+import { CardPaintBar } from "./card-paint-bar"
+import { exitBrush, getPaintState } from "./use-card-paint"
 import {
   InlineDetailRail,
   PANEL,
@@ -151,6 +154,13 @@ function WorkbenchShell() {
     toggleScratchpad: () => wb.toggleScratchpad(),
     closeTopmost: wb.closeTopmost,
   })
+  useEffect(() => {
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Shift" && getPaintState().brush) exitBrush()
+    }
+    window.addEventListener("keyup", onKeyUp)
+    return () => window.removeEventListener("keyup", onKeyUp)
+  }, [])
   const padUsed = useLatch(wb.scratchpad.open)
   const convertUsed = useLatch(!!wb.convertId)
   useLayoutEffect(() => {
@@ -213,6 +223,7 @@ function WorkbenchShell() {
       >
         <PipelineHeader sceneSlot={wb.view === "board" ? <KitchenScene /> : <TableScene />} />
       </div>
+      {wb.view !== "board" && <CardPaintBar />}
       <FloatingDock drawerOpen={drawer} />
       <Suspense
         fallback={

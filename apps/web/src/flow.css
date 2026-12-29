@@ -123,14 +123,15 @@
   outline-offset: -1px;
 }
 .flow-face, .flow-tile > .task-actions { transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
-.flow-face[data-selected] { outline: 2px solid var(--ring); }
+.flow-face:has(> .signal-paint) { outline-color: transparent; --tw-ring-shadow: 0 0 #0000; }
+.flow-face[data-selected] { outline: 2px solid var(--ring); outline-offset: 1px; }
 .flow-face[data-editing] { outline: 2px solid var(--inspector-outline); outline-offset: 1px; }
 .type-bar { position: absolute; inset: 0 0 auto; height: 5px; background: var(--kind-color); transform: scaleY(.6); transform-origin: top; transition: transform 150ms; }
 .type-icon { display: inline-grid; place-items: center; }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   [data-fx-enabled=true][data-dragging=false] .flow-tile:hover > .flow-face:not([data-selected], [data-editing]) {
     outline: 2px solid var(--kind-color);
-    outline-offset: -2px;
+    outline-offset: 1px;
   }
   [data-fx-enabled=true] .flow-tile:hover .type-bar { transform: scaleY(1); }
   [data-fx-enabled=true] .flow-tile:hover .type-icon { animation: var(--icon-motion) 300ms; }

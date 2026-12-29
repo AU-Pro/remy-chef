@@ -7,35 +7,60 @@ import { setup, snapshot } from "./support"
 describe("3 · 领域演化、冻结与统一阶段转换", () => {
   it("Task 改色、恢复默认、复制与正文版本原子校验", async (t) => {
     const { req, make, db } = setup(t)
-    const task = await req("POST", "/nodes", { nodeKind: "task", title: "配色", cardColor: "primary" }, 201)
+    const task = await req("POST", "/nodes", {
+      nodeKind: "task", title: "配色", cardColor: "primary", cardWash: "fade", importance: 6, urgency: 5,
+    }, 201)
     const path = "/nodes/" + task.id
     const note = await make("note", "笔记")
-    assert.equal(note.cardColor, null)
-    assert.equal(task.cardColor, "primary")
-    assert.equal((await req("PATCH", path, { importance: 2 })).cardColor, "primary")
-    db.prepare("UPDATE nodes SET updated_at='2000-01-01' WHERE id=?").run(task.id)
+    assert.deepEqual([note.cardColor, note.cardWash, note.importance, note.urgency], [null, null, 0, 0])
+    assert.deepEqual([task.cardColor, task.cardWash, task.importance, task.urgency], ["primary", "fade", 6, 5])
+    const rated = await req("PATCH", path, { urgency: 6 })
+    assert.deepEqual([rated.cardColor, rated.cardWash, rated.importance, rated.urgency], ["primary", "fade", 6, 6])
+    db.prepare("UPDATE nodes SET updated_at='2000-01-01',last_progress_at='2000-01-01' WHERE id=?").run(task.id)
     const events = () => db.prepare("SELECT COUNT(*) n FROM activity_events WHERE type='node.edited'").get()!.n
     const before = events()
-    const color = await req("PATCH", path, { cardColor: "info" })
-    for (const key of ["bodyRevision", "layoutRevision", "stageRevision", "lastProgressAt"])
-      assert.equal(color[key], task[key])
-    assert.notEqual(color.updatedAt, "2000-01-01")
+    const color = await req("PATCH", path, { cardColor: "plum" })
+    const wash = await req("PATCH", path, { cardWash: "deeper" })
+    const both = await req("PATCH", path, { cardColor: "#123abc", cardWash: "fade" })
+    assert.deepEqual([color.cardColor, color.cardWash], ["plum", "fade"])
+    assert.deepEqual([wash.cardColor, wash.cardWash], ["plum", "deeper"])
+    assert.deepEqual([both.cardColor, both.cardWash], ["#123abc", "fade"])
+    for (const change of [color, wash, both]) {
+      for (const key of ["bodyRevision", "layoutRevision", "stageRevision"]) assert.equal(change[key], task[key])
+      assert.equal(change.lastProgressAt, "2000-01-01")
+      assert.notEqual(change.updatedAt, "2000-01-01")
+    }
     assert.equal(events(), before)
-    assert.equal((await req("POST", path + "/duplicate", undefined, 201)).cardColor, "info")
+    const copy = await req("POST", path + "/duplicate", undefined, 201)
+    assert.deepEqual([copy.cardColor, copy.cardWash, copy.importance, copy.urgency], ["#123abc", "fade", 6, 6])
     for (const patch of [{}, { title: "不可部分提交" }]) {
       const snap = (await req("GET", path)).node
       const ev = events()
-      await req("PATCH", path, { ...patch, expectedBodyRevision: 42, cardColor: null }, 409)
+      await req("PATCH", path, { ...patch, expectedBodyRevision: 42, cardColor: null, cardWash: null }, 409)
       assert.deepEqual((await req("GET", path)).node, snap)
       assert.equal(events(), ev)
     }
-    for (const [method, url, body] of [
-      ["POST", "/nodes", { nodeKind: "note", title: "笔记", cardColor: "#abcdef0" }],
-      ["POST", "/nodes", { nodeKind: "task", title: "未知", cardColor: "black" }],
-      ["PATCH", path, { cardColor: "black" }],
-      ["PATCH", "/nodes/" + note.id, { icon: "unsafe" }],
-    ] as const) assert.equal((await req(method, url, body, 422)).error.code, "invalid_input")
-    assert.equal((await req("PATCH", path, { cardColor: null })).cardColor, null)
+    const cleared = await req("PATCH", path, { cardWash: null })
+    assert.deepEqual([cleared.cardColor, cleared.cardWash], ["#123abc", null])
+    await req("PATCH", path, { cardWash: "deeper" })
+    const inherited = await req("PATCH", path, { cardColor: null })
+    assert.deepEqual([inherited.cardColor, inherited.cardWash], [null, "deeper"])
+    assert.equal(events(), before)
+  })
+  it("创建与 PATCH 均拒绝越界、小数、非法色值和非法深浅，错误请求不写入", async (t) => {
+    const { req, make, db } = setup(t)
+    const note = await make("note", "校验")
+    const before = snapshot(db)
+    for (const patch of [
+      ...[-1, 7, 1.5].flatMap((v) => [{ importance: v }, { urgency: v }]),
+      { cardColor: "#abcdef0" }, { cardColor: "black" }, { cardColor: "__proto__" },
+      { cardColor: "var(--primary)" }, { cardColor: "blue", cardWash: "dark" }, { icon: "unsafe" },
+    ]) {
+      const created = await req("POST", "/nodes", { nodeKind: "note", title: "非法", ...patch }, 422)
+      const updated = await req("PATCH", "/nodes/" + note.id, patch, 422)
+      for (const result of [created, updated]) assert.equal(result.error.code, "invalid_input")
+    }
+    assert.deepEqual(snapshot(db), before)
   })
   it("领域操作保留调用方传入的身份和来源", (t) => {
     const { db } = setup(t)

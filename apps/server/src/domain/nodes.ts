@@ -53,6 +53,7 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     urgency = 0,
     targetVersion = null,
     cardColor = null,
+    cardWash = null,
     icon = null,
     iconColor = null,
   } = input
@@ -62,7 +63,9 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
   const placement = task ? initialPlacement(c.db, projectId) : null
   run(
     c.db,
-    `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,mark_color,icon,icon_color,board_column_id,board_position,global_board_column_id,global_board_position) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,
+       mark_color,card_wash,icon,icon_color,board_column_id,board_position,global_board_column_id,global_board_position)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id,
     projectId,
     nodeKind,
@@ -74,6 +77,7 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     urgency,
     targetVersion,
     cardColor,
+    cardWash,
     icon,
     iconColor,
     placement?.board_column_id ?? null,
@@ -161,6 +165,7 @@ export function updateNode(
     urgency: v.urgency,
     target_version: v.targetVersion,
     mark_color: v.cardColor,
+    card_wash: v.cardWash,
     icon: v.icon,
     icon_color: v.iconColor,
     updated_at: now(),

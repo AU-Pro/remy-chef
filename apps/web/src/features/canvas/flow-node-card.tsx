@@ -9,6 +9,7 @@ import { Badge } from "@/components/reui/badge"
 import { summary } from "@/components/node-meta"
 import { CardActions } from "@/features/inspector/card-actions"
 import { signalCardStyle, SignalRow } from "@/components/signal-row"
+import { CardPaintTarget } from "@/components/card-paint-target"
 import { useWorkbench } from "@/app/workbench-state"
 
 export { CARD }
@@ -60,9 +61,10 @@ function canvasMeta(n: WorkNode, progress?: TileData["progress"]) {
 export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) {
   const { n, progress } = data
   const actions = useContext(CanvasActionsContext)
-  const { highlight } = useWorkbench()
+  const { highlight, projectMap } = useWorkbench()
   const lod = useStore((state) => state.transform[2] < 0.6)
   const lit = highlight?.id === n.id
+  const project = n.projectId ? projectMap.get(n.projectId) : undefined
   return (
     <>
       {[Position.Left, Position.Right, Position.Top, Position.Bottom].map((side) =>
@@ -82,12 +84,15 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
           data-selected={selected || undefined}
           data-editing={actions.editingId === n.id || undefined}
           className={cn(
-            "flow-face relative overflow-visible",
+            "flow-face relative isolate overflow-visible",
             n.nodeKind === "task" && "task-surface",
             n.status === "merged" && "opacity-80",
           )}
-          style={{ width: CARD.width, ...signalCardStyle(n.cardColor) }}
+          data-signal-card=""
+          data-card-wash={n.cardWash ?? undefined}
+          style={{ width: CARD.width, ...signalCardStyle(n, project) }}
         >
+          <span aria-hidden className="signal-paint pointer-events-none absolute inset-0 -z-10 rounded-[inherit] border border-transparent" />
           {lit && (
             <span
               key={highlight.seq}
@@ -117,6 +122,7 @@ export function FlowNodeCard({ data, selected, dragging }: NodeProps<TileNode>) 
               </span>
             }
           />
+          <CardPaintTarget node={n} dragging={dragging} />
         </Card>
       </div>
     </>

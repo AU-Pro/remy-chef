@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, type RefObject } from "react"
 import type { HistoryDirection } from "@/lib/history"
+import { cancelBrush, getPaintState } from "./use-card-paint"
 
 // Base UI keeps some listboxes mounted while closed and during the exit transition.
 const popups = [
@@ -60,6 +61,13 @@ export function useHotkeys(handlers: {
   const ref = useRef(handlers)
   ref.current = handlers
   useEffect(() => {
+    const onBrushEscape = (e: KeyboardEvent) => {
+      if (!getPaintState().brush) return
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      cancelBrush()
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
       if (isHistoryShortcut(e)) {
@@ -80,7 +88,11 @@ export function useHotkeys(handlers: {
       )
         e.preventDefault()
     }
+    window.addEventListener("keydown", onBrushEscape, true)
     window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
+    return () => {
+      window.removeEventListener("keydown", onBrushEscape, true)
+      window.removeEventListener("keydown", onKey)
+    }
   }, [])
 }

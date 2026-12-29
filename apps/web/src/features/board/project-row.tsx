@@ -4,6 +4,7 @@ import { type Board, type BoardTask, type Column, type Project, type WorkNode } 
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Badge } from "@/components/reui/badge"
+import { PriorityBadge } from "@/components/priority-badge"
 import { Frame } from "@/components/reui/frame"
 import {
   Kanban,
@@ -20,8 +21,6 @@ import { useBoardCommit } from "./use-board-commit"
 import type { BoardDensity } from "./use-board-density"
 import { groupTasks, type BoardGroups, type ProjectRow as Row, type QuickFilter } from "./board-matrix"
 import type { BoardView } from "@remy/shared"
-
-const priorityVariant = { P0: "destructive-light", P1: "warning-light", P2: "info-light" } as const
 
 function ProjectAction({ icon: Icon, label, tooltip = label, disabledReason, onClick }: {
   icon: LucideIcon
@@ -139,9 +138,7 @@ export function ProjectRow({
           <span className="block h-full bg-primary" style={{ width: progress + "%" }} />
         </span>
         <span className="text-xs text-muted-foreground tabular-nums">{row.completed}/{row.total}</span>
-        {row.highestPriority && (
-          <Badge variant={priorityVariant[row.highestPriority]} className="dark:[--info:var(--board-tone-primary-title)]">{row.highestPriority}</Badge>
-        )}
+        {row.highestPriority && <PriorityBadge priority={row.highestPriority} />}
         {row.needsMe > 0 && (
           <Badge variant="warning-light" aria-label={"需要我 " + row.needsMe}>需要我 {row.needsMe}</Badge>
         )}

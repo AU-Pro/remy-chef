@@ -28,9 +28,9 @@ function staticScene(html: string) {
 }
 
 describe("Rubber Hose 产品资产", () => {
-  it("95 张 PNG 的签名、IHDR 宽高与 RGBA 色型符合交付清单", () => {
+  it("97 张 PNG 的签名、IHDR 宽高与 RGBA 色型符合交付清单", () => {
     const actual = readdirSync(publicDir, { recursive: true }).filter((f) => f.endsWith(".png")).sort()
-    assert.equal(artAssets.length, 95)
+    assert.equal(artAssets.length, 97)
     assert.deepEqual(actual, artAssets.map(([path]) => path).sort())
     assert.deepEqual(readdirSync(new URL("cursors/", publicDir)).sort(), ["pencil.png", "pencil@2x.png"])
     for (const [path, width, height] of artAssets) {
@@ -67,10 +67,10 @@ describe("Rubber Hose 产品资产", () => {
     const references = [...html.matchAll(/url\(#([^)]+)\)/g)].map(([, id]) => id)
     assert.deepEqual(references.sort(), ids.sort())
   })
-  it("十三种功能图标和五种卡片有两个图像密度，且只由外层控件朗读", () => {
+  it("十四种功能图标和五种卡片有两个图像密度，且只由外层控件朗读", () => {
     const components = [icons.MenuCanvasIcon, icons.KitchenBoardIcon, icons.ScratchpadIcon, icons.MiniMapIcon,
       icons.ThemeSunIcon, icons.ThemeMoonIcon, icons.DockSwitchIcon, icons.WorkbenchSettingsIcon, icons.NewTaskIcon,
-      icons.FridgeIcon, icons.SendT3Icon, icons.LocateIcon, icons.MoreIcon]
+      icons.FridgeIcon, icons.SendT3Icon, icons.LocateIcon, icons.MoreIcon, icons.PaintBrushIcon]
     assert.equal(uiIcons.length, components.length)
     const pairs = [
       ...uiIcons.map((name, i) => ["ui/" + name, components[i]] as const),

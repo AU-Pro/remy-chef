@@ -471,8 +471,8 @@ it("找不到项目或环境不匹配时不启动任务，修改项目后可重�
   assert.equal(records("start").length, 1)
 })
 
-it("只读预览沿合并和拆分来源追溯，实际交接一致，引用和兄弟只提供必要信息", async (t) => {
-  const { db, task, preview, records, action } = await prepare(t, true)
+it("预览、派发、重试与续发追溯合并和拆分来源，均排除演进版本", async (t) => {
+  const { db, task, preview, records, action, control } = await prepare(t, true)
   const c = context(db)
   const { projectId } = task
   const idea = createNode(c, { projectId, nodeKind: "idea", title: "最初议题", bodyMd: "最初背景" })
@@ -482,7 +482,6 @@ it("只读预览沿合并和拆分来源追溯，实际交接一致，引用和�
   const other = createNode(c, { projectId, nodeKind: "proposal", title: "并入提案", bodyMd: "其他说明" })
   const req = merge(c, { sourceIds: [proposal.id, other.id], title: "直接需求" })
   recordEdge(c, req.id, task.id, "derive")
-  updateNode(c, task.id, { targetVersion: "v2.0" })
   const sibling = derive(c, req.id, { title: "相关进度", bodyMd: "禁止附带兄弟正文" }, true)
   transition(c, sibling.streamId!, { action: "advance", expectedStageRevision: 1 })
   const note = createNode(c, { projectId, nodeKind: "note", title: "边界参考", bodyMd: "禁止附带引用正文" })
@@ -499,16 +498,31 @@ it("只读预览沿合并和拆分来源追溯，实际交接一致，引用和�
   assert.deepEqual(db.prepare("SELECT total_changes() AS writes").get(), before)
   assert.deepEqual(records("list"), [])
   assert.equal(first.mode, "dispatch")
+  assert.equal(first.stream.stageRevision, task.stageRevision)
+  for (const item of [task, req, proposal, other, idea, sibling, note]) {
+    const targetVersion = "private-version-" + item.id
+    const saved = updateNode(c, item.id, { targetVersion })
+    assert.equal(saved.targetVersion, targetVersion)
+    assert.equal(saved.bodyRevision, item.bodyRevision)
+    assert.deepEqual(await preview(), first)
+  }
   const body = first.sections.map(({ heading, content }) => heading + "：" + content).join("\n\n")
   for (const content of [
-    "演练", "project-1", task.title, task.bodyMd, "目标版本 v2.0", "直接需求", "合并来源 · 提案 · 拆分提案",
+    "演练", "project-1", task.title, task.bodyMd, "直接需求", "合并来源 · 提案 · 拆分提案",
     "合并来源 · 提案 · 并入提案", "拆分来源 · 议题 · 最初议题", "最初背景", "相关进度 · 规划",
     "仅供参考", "边界参考",
   ]) assert.ok(body.includes(content), content)
   assert.equal(body.split("一份说明").length, 2)
   assert.doesNotMatch(body, /无关拆分|禁止/)
-  await action("dispatch", { expectedVersion: first.version })
+  control({ startError: true })
+  assert.equal((await action("dispatch", { expectedVersion: first.version }))?.syncState, "error")
   assert.ok(records("start")[0].input.startsWith(body))
+  const retry = await preview()
+  assert.equal(retry.mode, "retry")
+  control({})
+  await action("dispatch", { retry: true, expectedVersion: retry.version })
+  assert.equal(records("start").length, 2)
+  for (const { heading, content } of retry.sections) assert.ok(records("start")[1].input.includes(heading + "：" + content))
   const follow = await preview()
   assert.equal(follow.mode, "send")
   assert.match(JSON.stringify(follow.sections), /thread-1/)
@@ -517,6 +531,10 @@ it("只读预览沿合并和拆分来源追溯，实际交接一致，引用和�
   await action("send", send, 409)
   assert.equal(records("send").length, 1)
   for (const { heading, content } of follow.sections) assert.ok(records("send")[0].input.includes(heading + "：" + content))
+  for (const output of [first, retry, follow, ...records("start"), ...records("send")])
+    assert.doesNotMatch(JSON.stringify(output), /targetVersion|private-version-|目标版本/)
+  for (const record of [...records("start"), ...records("send")])
+    assert.ok(record.input.includes('"expectedStageRevision":1'))
 })
 
 it("第九条直接引用及其变更使原 T3 预览失效", async (t) => {
@@ -555,6 +573,10 @@ it("快捷来源与项目变更使确认失效，包括 T3 正在核对项目时
   const first = await preview()
   assert.match(JSON.stringify(first.sections), /快捷来源 · 议题 · 快捷来源/)
   assert.doesNotMatch(JSON.stringify(first.sections), /上游需求/)
+  updateNode(c, topic.id, { targetVersion: "private-version-quick" })
+  const same = await preview()
+  assert.deepEqual(same, first)
+  assert.doesNotMatch(JSON.stringify([same, handoff(db, same)]), /targetVersion|private-version-quick|目标版本/)
   updateNode(c, topic.id, { expectedBodyRevision: 1, bodyMd: "已修改" })
   await action("dispatch", { expectedVersion: first.version }, 409)
   const updated = await preview()

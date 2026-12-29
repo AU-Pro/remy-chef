@@ -13,9 +13,20 @@ import { detail, processDetail } from "./domain/nodes"
 import { listCryoNodes, recordReminder, suggestMerge } from "./domain/cryo"
 import { listSyncGaps, reportStage, taskExecution } from "./domain/t3"
 
+// A node may also be nested in a process, a list or a conflict's details.
+function agentOutput(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(agentOutput)
+  if (value === null || typeof value !== "object") return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "targetVersion")
+      .map(([key, item]) => [key, agentOutput(item)]),
+  )
+}
+
 export function agentError(error: unknown) {
   if (error instanceof Problem)
-    return { code: error.code, message: error.message, details: error.details }
+    return { code: error.code, message: error.message, details: agentOutput(error.details) }
   if (error instanceof z.ZodError)
     return { code: "invalid_input", message: "请检查参数", details: error.issues }
   return {
@@ -35,8 +46,8 @@ function tool<T extends z.ZodObject>(
 ) {
   function call(db: DB, input: z.output<T>) {
     const c = context(db, { actorKind: "agent", actorId: name, source: "remy-agent" })
-    if (access === "read") return execute(c, input)
-    return withTransaction(db, () => execute(c, input))
+    const result = access === "read" ? execute(c, input) : withTransaction(db, () => execute(c, input))
+    return agentOutput(result)
   }
   return {
     name, command, description, schema,

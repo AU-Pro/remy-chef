@@ -5,9 +5,9 @@ import { rmSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { it } from "node:test"
-import { agentTools } from "../apps/server/src/agent-tools"
+import { agentError, agentTools } from "../apps/server/src/agent-tools"
 import { openDatabase, root, withTransaction } from "../apps/server/src/db"
-import { context } from "../apps/server/src/domain/model"
+import { context, Problem } from "../apps/server/src/domain/model"
 import { createNode } from "../apps/server/src/domain/nodes"
 import { createApp } from "../apps/server/src/routes/app"
 import { fileSetup, png, setup, snapshot, temp } from "./support"
@@ -15,6 +15,10 @@ import { fileSetup, png, setup, snapshot, temp } from "./support"
 const serverRequire = createRequire(join(root, "apps/server/package.json"))
 const { Client } = serverRequire("@modelcontextprotocol/sdk/client/index.js")
 const { StdioClientTransport } = serverRequire("@modelcontextprotocol/sdk/client/stdio.js")
+
+function assertNoTargetVersion(value: unknown) {
+  assert.doesNotMatch(JSON.stringify(value), /targetVersion|private-version-/)
+}
 
 it("MCP 和 CLI 跨进程共享阶段回执，工作台可检测变更，人工操作没有工具入口", async (t) => {
   const dir = temp()
@@ -29,7 +33,9 @@ it("MCP 和 CLI 跨进程共享阶段回执，工作台可检测变更，人工�
     db.close()
     rmSync(dir, { recursive: true })
   })
-  const task = withTransaction(db, () => createNode(context(db), { nodeKind: "task", title: "回报演练" }))
+  const task = withTransaction(db, () => createNode(context(db), {
+    nodeKind: "task", title: "回报演练", targetVersion: "private-version-mcp-task",
+  }))
   const read = async (url: string) => {
     const response = await app.request("http://127.0.0.1/api/" + url, { headers: { host: "127.0.0.1" } })
     assert.equal(response.status, 200)
@@ -44,7 +50,11 @@ it("MCP 和 CLI 跨进程共享阶段回执，工作台可检测变更，人工�
     "remy_list_projects", "remy_list_sync_gaps", "remy_manage_board_columns", "remy_move_task",
     "remy_record_reminder", "remy_report_stage", "remy_suggest_merge",
   ])
-  const call = (name: string, input: unknown) => client.callTool({ name, arguments: input })
+  const call = async (name: string, input: unknown) => {
+    const response = await client.callTool({ name, arguments: input })
+    assertNoTargetVersion(response)
+    return response
+  }
   const before = await read("changes")
   const report = {
     taskId: task.id, streamId: task.streamId, roundNo: 1, expectedStageRevision: 1,
@@ -55,24 +65,100 @@ it("MCP 和 CLI 跨进程共享阶段回执，工作台可检测变更，人工�
   assert.equal(JSON.parse(result.content[0].text).stageRevision, 2)
   assert.notEqual((await read("changes")).external, before.external)
   const board = await read("board?track=global&filter=all")
+  assert.equal(board.tasks[0].targetVersion, task.targetVersion)
   assert.equal(board.tasks[0].globalBoardColumnId, "global_plan")
   assert.equal(board.tasks[0].t3Summary, report.summary)
   const cli = spawnSync(process.execPath, [...args, "stage", "report", "-"], {
     env, cwd: root, input: JSON.stringify(report), encoding: "utf8",
   })
   assert.equal(cli.status, 0, cli.stderr)
+  assertNoTargetVersion(cli.stdout)
   assert.equal(JSON.parse(cli.stdout).duplicate, true)
   const details = await call("remy_get_node", { nodeId: task.id })
   const data = JSON.parse(details.content[0].text)
+  assert.equal(data.node.bodyRevision, 1)
   assert.equal(data.history.length, 2)
   assert.deepEqual(data.history[1].evidence, report.evidence)
   assert.equal(data.streams[0].stageRevision, 2)
+  const stale = await call("remy_move_task", {
+    view: { track: "global", filter: "all" }, taskId: task.id, expectedStageRevision: 1,
+    fromColumnId: "global_plan", toColumnId: "global_plan",
+  })
+  assert.ok(stale.isError)
+  const failure = JSON.parse(stale.content[0].text)
+  assert.equal(failure.code, "revision_conflict")
+  assert.deepEqual([failure.details.stageRevision, failure.details.bodyRevision], [2, 1])
   const saved = snapshot(db)
   for (const input of [{ actorKind: "human" }, { toStage: "completed" }, { summary: "错误重放" }]) {
     assert.ok((await call("remy_report_stage", { ...report, ...input })).isError)
   }
   assert.ok((await call("remy_accept", { taskId: task.id })).isError)
   assert.deepEqual(snapshot(db), saved)
+})
+
+it("Agent 的列表、上下游、执行流程、移动和嵌套冲突均隐藏演进版本，HTTP 保留原值", async (t) => {
+  const { db, req } = setup(t)
+  const invoke = (name: string, input = {}) => {
+    const result = agentTools.find((tool) => tool.name === name)!.cli(db, input)
+    assertNoTargetVersion(result)
+    return result as any
+  }
+  const project = await req("POST", "/projects", { name: "版本隔离" }, 201)
+  const [idea, proposal] = await Promise.all(["idea", "proposal"].map((nodeKind) =>
+    req("POST", "/nodes", {
+      nodeKind, title: nodeKind, projectId: project.id, targetVersion: "private-version-" + nodeKind,
+    }, 201)))
+  const sourceIds = [idea.id, proposal.id]
+  invoke("remy_list_projects")
+  invoke("remy_list_board_columns")
+  invoke("remy_list_sync_gaps")
+  invoke("remy_record_reminder", { nodeId: idea.id, summary: "提醒" })
+  invoke("remy_suggest_merge", { nodeIds: sourceIds, summary: "合并建议" })
+  assert.equal(invoke("remy_list_cryo_nodes").nodes.length, 2)
+  const group = await req("POST", "/evolution/merge", { sourceIds, title: "需求" }, 201)
+  const child = await req("POST", "/requirements/" + group.id + "/tasks", { title: "任务" }, 201)
+  const parent = await req("PATCH", "/nodes/" + group.id, { targetVersion: "private-version-requirement" })
+  const task = await req("PATCH", "/nodes/" + child.id, {
+    targetVersion: "private-version-task", cardColor: "plum", cardWash: "fade",
+    expectedBodyRevision: 1, bodyMd: "第二版正文",
+  })
+  const listed = invoke("remy_list_nodes")
+  assert.equal(listed.length, 4)
+  assert.ok(listed.every((item: object) => !("bodyMd" in item)))
+  const requirement = invoke("remy_get_node", { nodeId: parent.id })
+  assert.deepEqual(requirement.sources.map((item: { id: string }) => item.id), sourceIds)
+  assert.equal(requirement.children[0].id, task.id)
+  const detail = invoke("remy_get_node", { nodeId: task.id })
+  assert.equal(detail.process.parent.id, parent.id)
+  assert.deepEqual(detail.process.sources.map((item: { id: string }) => item.id), sourceIds)
+  const cryo = invoke("remy_list_cryo_nodes").nodes
+  assert.equal(cryo.length, 2)
+  assert.equal(cryo.find((item: { id: string }) => item.id === task.id).cardWash, "fade")
+  const column = invoke("remy_manage_board_columns", {
+    change: { action: "create", scope: "global", name: "临时列" },
+  })
+  const move = {
+    view: { track: "global", filter: "all" }, taskId: task.id,
+    fromColumnId: task.globalBoardColumnId, toColumnId: column.id, expectedStageRevision: 1,
+  }
+  const moved = invoke("remy_move_task", move)
+  for (const item of [detail.node, detail.process.node, requirement.children[0], moved]) {
+    assert.deepEqual([item.stageRevision, item.bodyRevision, item.cardColor, item.cardWash], [1, 2, "plum", "fade"])
+  }
+  assert.throws(() => invoke("remy_move_task", { ...move, expectedStageRevision: 2 }), (error) => {
+    const failure = agentError(error)
+    assertNoTargetVersion(failure)
+    assert.equal(failure.code, "revision_conflict")
+    assert.deepEqual(failure.details, moved)
+    return true
+  })
+  const http = await req("GET", "/nodes/" + parent.id)
+  assert.deepEqual([http.node, ...http.sources, ...http.children].map((item) => item.targetVersion),
+    [parent.targetVersion, idea.targetVersion, proposal.targetVersion, task.targetVersion])
+  const nested = agentError(new Problem(409, "conflict", "冲突", { records: [http] }))
+  assertNoTargetVersion(nested)
+  const { media, ...fields } = requirement
+  assert.deepEqual(nested.details, { records: [{ ...fields, children: [moved] }] })
 })
 
 it("Agent 看板操作记入日志，不能借移动卡片越过阶段回报和人工验收", async (t) => {
@@ -107,7 +193,8 @@ it("巡检工具与冷冻侧栏共用筛选规则，只建议合并，用户仍�
   invoke("remy_record_reminder", { nodeId: a.id, summary: "下周确认" })
   invoke("remy_suggest_merge", { nodeIds: [a.id, b.id], summary: "同一主题" })
   const read = await req("GET", "/cryo?level=dry")
-  assert.deepEqual(invoke("remy_list_cryo_nodes", { level: "dry" }), read)
+  const nodes = read.nodes.map(({ targetVersion, ...node }: { targetVersion: string | null }) => node)
+  assert.deepEqual(invoke("remy_list_cryo_nodes", { level: "dry" }), { ...read, nodes })
   assert.equal(read.suggestions.length, 1)
   assert.equal(read.nodes.find((n: { id: string }) => n.id === a.id).reminder, "下周确认")
   assert.equal(db.prepare("SELECT count(*) n FROM nodes WHERE status='open'").get()?.n, 2)

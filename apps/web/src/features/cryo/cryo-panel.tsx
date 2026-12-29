@@ -13,9 +13,12 @@ import { useWorkbench } from "@/app/workbench-state"
 import { Blank, Failure, OptionSelect, relativeTime, type Option } from "@/components/common"
 import { Badge } from "@/components/reui/badge"
 import { Frame, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame"
-import { FridgeIcon, LocateIcon, MoreIcon } from "@/components/scenes/rubber-hose-icons"
+import { FridgeIcon, LocateIcon, MoreIcon, PaintBrushIcon } from "@/components/scenes/rubber-hose-icons"
 import { CardPropertiesButton } from "@/features/inspector/card-properties"
 import { signalCardStyle, SignalRow } from "@/components/signal-row"
+import { CardPaintTarget } from "@/components/card-paint-target"
+import { CardPaintBar } from "@/app/card-paint-bar"
+import { startBrush, usePaintState } from "@/app/use-card-paint"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -38,13 +41,22 @@ const kindOptions: Option[] = [
 ]
 
 function CryoRow({ item, locate }: { item: CryoNode; locate: () => void }) {
+  const wb = useWorkbench()
   const thawed = item.coolingSince > item.lastProgressAt
+  const painting = !!usePaintState().brush
+  const project = item.projectId ? wb.projectMap.get(item.projectId) : undefined
   const change = useMutation({
     mutationFn: (operation: "freeze" | "unfreeze") =>
       act(() => write("/evolution/" + operation, "POST", { nodeIds: [item.id] }, "all")),
   })
   return (
-    <li className="relative isolate flex min-w-0 flex-col gap-1 py-2" style={signalCardStyle(item.cardColor)}>
+    <li
+      className="relative isolate flex min-w-0 flex-col gap-1 rounded-lg py-2"
+      data-signal-card=""
+      data-card-wash={item.cardWash ?? undefined}
+      style={signalCardStyle(item, project)}
+    >
+      <span aria-hidden className="signal-paint pointer-events-none absolute inset-0 -z-10 rounded-[inherit] border border-transparent" />
       <SignalRow
         node={item}
         meta={
@@ -81,11 +93,15 @@ function CryoRow({ item, locate }: { item: CryoNode; locate: () => void }) {
                     <Snowflake aria-hidden />{item.level === "dry" ? "冻结" : "手动冻结"}
                   </DropdownMenuItem>
                 )}
+                <DropdownMenuItem disabled={painting} onClick={() => startBrush(item)}>
+                  <PaintBrushIcon className="size-4" />格式刷
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
         }
       />
+      <CardPaintTarget node={item} />
       {item.reminder && (
         <p className="flex items-start gap-1.5 pl-8 text-xs leading-5 wrap-anywhere">
           <Bell className="mt-0.5 size-3.5 shrink-0" aria-label="巡检提醒" />
@@ -292,6 +308,7 @@ export function CryoPanel({ query, dismiss }: {
           )}
         </div>
       </header>
+      <CardPaintBar inset />
       <TaskLaunchHost>
         {query.error ? <Failure error={query.error} retry={query.refetch} /> : !query.data ? (
           <div className="flex min-h-0 flex-col gap-3 overflow-hidden" role="status" aria-label="正在读取冷藏室" aria-busy>

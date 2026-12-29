@@ -52,12 +52,17 @@ describe("冷藏室与巡检", () => {
     const n = await make("task", "周报")
     const input = { nodeIds: [n.id] }
     const item = () => listCryoNodes(db, {}).nodes[0]
+    await req("PATCH", "/nodes/" + n.id, { cardColor: "citron", cardWash: "deeper", importance: 5, urgency: 6 })
     await req("POST", "/evolution/unfreeze", input, 409)
     await req("POST", "/evolution/freeze", input)
+    const frozen = item()
+    assert.deepEqual([frozen.cardColor, frozen.cardWash, frozen.importance, frozen.urgency], ["citron", "deeper", 5, 6])
     assert.equal(item().status, "snoozed")
     assert.equal(item().level, "frozen")
     assert.equal(item().lastProgressAt, n.lastProgressAt)
     await req("POST", "/evolution/unfreeze", input)
+    const dry = (await req("GET", "/cryo?level=dry")).nodes[0]
+    assert.deepEqual([dry.cardColor, dry.cardWash, dry.importance, dry.urgency], ["citron", "deeper", 5, 6])
     assert.equal(item().level, "dry")
     assert.equal(item().status, "open")
     assert.equal(item().cryoOverride, "thawed")

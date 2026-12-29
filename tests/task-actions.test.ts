@@ -103,14 +103,14 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       assert.deepEqual(await group.locator("button img.rh-art").evaluateAll((images) =>
         images.map((el) => el.getAttribute("src"))), [
         "/icons/ui/locate-24.png", "/cursors/pencil.png", "/icons/ui/send-t3-24.png",
-        "/icons/ui/workbench-settings-24.png", "/scenes/stage/plan.png",
+        "/icons/ui/workbench-settings-24.png", "/icons/ui/paint-brush-24.png", "/scenes/stage/plan.png",
       ])
       assert.ok(await group.locator("button img").evaluateAll(async (images: HTMLImageElement[]) => {
         await Promise.all(images.map((img) => img.decode()))
         return images.every((img) => !img.draggable && img.alt === "" && img.getAttribute("aria-hidden") === "true")
       }))
       assert.equal(await card.locator('[data-slot=button-group], [data-slot=separator]').count(), 0)
-      assert.equal(await group.getByRole("button").count(), 5)
+      assert.equal(await group.getByRole("button").count(), 6)
       assert.equal(await card.getByRole("button", { name: /设置卡片标记色/ }).count(), 0)
       const styles = await card.evaluate((el) => {
         const title = getComputedStyle(el.querySelector(".task-title")!)
@@ -122,7 +122,7 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
       assert.equal(styles[2], "info")
       if (view === "canvas") canvasStyles = styles
       else assert.equal(styles[2], canvasStyles?.[2])
-      assert.equal(await group.getByRole("button").count(), 5)
+      assert.equal(await group.getByRole("button").count(), 6)
       for (const button of [navigate, edit, send, properties, log]) {
         assert.ok(await button.isVisible())
         assert.ok(await button.isEnabled())
@@ -269,7 +269,7 @@ it("画布和看板的编辑、T3 各自可点，键盘和触屏都能打开并�
         assert.ok(await edit.isDisabled() && await send.isDisabled())
         assert.ok(await log.isDisabled() && await navigate.isDisabled() && await properties.isDisabled())
         assert.equal(await card.locator("button.task-title").evaluate((el) => getComputedStyle(el).pointerEvents), "none")
-        assert.equal(await preview.locator(".task-actions button").count(), 5)
+        assert.equal(await preview.locator(".task-actions button").count(), 6)
         assert.equal(await preview.locator(".task-actions button:enabled").count(), 0)
         assert.ok(Math.abs((await preview.boundingBox())!.height - height) <= 8)
         await page.keyboard.press("Escape")

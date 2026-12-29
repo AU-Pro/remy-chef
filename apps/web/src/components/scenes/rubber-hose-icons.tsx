@@ -26,6 +26,7 @@ export const FridgeIcon = icon("/icons/ui/fridge")
 export const SendT3Icon = icon("/icons/ui/send-t3")
 export const LocateIcon = icon("/icons/ui/locate")
 export const MoreIcon = icon("/icons/ui/more")
+export const PaintBrushIcon = icon("/icons/ui/paint-brush")
 
 export const kindIcons = {
   idea: icon("/icons/kind/kind-idea"),

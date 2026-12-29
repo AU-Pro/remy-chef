@@ -13,7 +13,9 @@ import {
 } from "@remy/shared"
 import { now, rows, run, withTransaction, type DB } from "../db"
 import { taskSignals } from "./task-signals"
-import { conflict, context, event, node, project, taskStageSql, type Context } from "./model"
+import {
+  conflict, context, event, node, project, storedCardScheme, taskStageSql, type Context, type StoredCardScheme,
+} from "./model"
 
 const dayMs = 86_400_000
 export const localScan = "local-cryo"
@@ -47,7 +49,7 @@ function levelFor(days: number, manual: boolean, thresholds: CryoThresholds): Cr
   return days >= thresholds.chilled ? "chilled" : "dry"
 }
 
-type Entry = Omit<CryoNode, "level" | "days" | "reminder" | "attention"> & {
+type Entry = Omit<CryoNode, "level" | "days" | "reminder" | "attention" | "cardColor" | "cardWash"> & StoredCardScheme & {
   reminderJson: string | null
   stage: Stage | null
 }
@@ -64,7 +66,7 @@ function entries(db: DB, thresholds: CryoThresholds, projectId?: string | null, 
   // Thawing restarts the cooling period without changing the date of actual work.
   const active = rows<Entry>(db, `
     SELECT n.id,n.title,n.node_kind,n.project_id,p.name AS project_name,n.status,n.cryo_override,n.last_progress_at,
-      n.importance,n.urgency,n.mark_color AS card_color,n.icon,n.icon_color,n.target_version,${taskStageSql} AS stage,
+      n.importance,n.urgency,n.mark_color,n.card_wash,n.icon,n.icon_color,n.target_version,${taskStageSql} AS stage,
       MAX(n.last_progress_at,COALESCE(${lastThawSql},n.last_progress_at)) AS cooling_since,
       (SELECT payload_json FROM activity_events WHERE node_id=n.id AND type=?
        ORDER BY occurred_at DESC,rowid DESC LIMIT 1) AS reminder_json
@@ -74,7 +76,7 @@ function entries(db: DB, thresholds: CryoThresholds, projectId?: string | null, 
     ORDER BY cooling_since,n.id`,
   reminderType, Number(projectId === undefined), projectId ?? null, nodeId ?? null, nodeId ?? null)
   const signals = taskSignals(db, active, clock)
-  return active.map(({ reminderJson, stage, ...item }): CryoNode => {
+  return active.map(({ reminderJson, stage, markColor, cardWash, ...item }): CryoNode => {
     const days = Math.max(0, Math.floor((clock - Date.parse(item.coolingSince)) / dayMs))
     const level = levelFor(days, item.cryoOverride === "frozen", thresholds)
     const reminder = reminderJson && JSON.parse(reminderJson)
@@ -82,6 +84,7 @@ function entries(db: DB, thresholds: CryoThresholds, projectId?: string | null, 
       && (!reminder.automatic || days >= thresholds.frozen)
     return {
       ...item, days, level,
+      ...storedCardScheme(markColor, cardWash),
       attention: signals.get(item.id)?.attention ?? null,
       reminder: current ? reminder.summary : null,
     }

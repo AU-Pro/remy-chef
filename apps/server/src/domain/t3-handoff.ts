@@ -27,7 +27,7 @@ export function binding(db: DB, streamId: string) {
   return { ...link, dispatchEngine: storedEngine(dispatchEngineJson) }
 }
 
-type Source = Pick<WorkNode, "id" | "nodeKind" | "title" | "bodyMd" | "targetVersion" | "bodyRevision"> & {
+type Source = Pick<WorkNode, "id" | "nodeKind" | "title" | "bodyMd" | "bodyRevision"> & {
   relation: "derive" | "merge" | "split"
   direct: number
 }
@@ -40,10 +40,6 @@ function excerpt(raw: string, limit: number, images: MediaOccurrence[]) {
   const cut = offset + limit
   const image = images.find(({ start, end }) => start < cut && cut < end)
   return raw.slice(offset, image?.start ?? cut) + "…（节选）"
-}
-
-function versionLabel(item: Pick<WorkNode, "targetVersion">) {
-  return item.targetVersion?.trim() ? " · 目标版本 " + item.targetVersion.trim() : ""
 }
 
 function appendRelatedContext(
@@ -69,7 +65,7 @@ function appendRelatedContext(
       WHERE e.is_visual_only=0 AND n.project_id IS ? AND n.archived_at IS NULL
         AND n.node_kind IN ('requirement','proposal','idea')
     )
-    SELECT n.id,n.node_kind,n.title,n.body_md,n.target_version,n.body_revision,l.relation,
+    SELECT n.id,n.node_kind,n.title,n.body_md,n.body_revision,l.relation,
       EXISTS(SELECT 1 FROM node_edges WHERE source_node_id=n.id AND target_node_id=?
         AND relation='derive' AND is_visual_only=0) AS direct
     FROM lineage l JOIN nodes n ON n.id=l.id WHERE l.relation IS NOT NULL
@@ -82,7 +78,7 @@ function appendRelatedContext(
     requirementBody = excerpt(body, 6000, collect(body, "requirement"))
     sections.push({
       nodeKind: "requirement", heading: "上游需求", format: "markdown",
-      content: [requirement.title + versionLabel(requirement), requirementBody].filter(Boolean).join("\n\n"),
+      content: [requirement.title, requirementBody].filter(Boolean).join("\n\n"),
     })
   }
 
@@ -90,7 +86,7 @@ function appendRelatedContext(
   if (origins.length) {
     const lines = origins.slice(0, 12).map((source) => {
       const relation = { merge: "合并", split: "拆分", derive: "快捷" }[source.relation]
-      const title = `${relation}来源 · ${kindNames[source.nodeKind]} · ${source.title}${versionLabel(source)}`
+      const title = `${relation}来源 · ${kindNames[source.nodeKind]} · ${source.title}`
       const body = redact(source.bodyMd)
       const images = collect(body, "origin")
       // Merged requirements already contain their sources' original Markdown.
@@ -225,7 +221,7 @@ export function buildHandoffPreview(db: DB, task: WorkNode, stream: ExecutionStr
     heading: "执行范围",
     content: `${line} · 第 ${stream.roundNo} 轮 · ${stageNames[stream.stage]} · 版本 ${stream.stageRevision}`,
   }, {
-    heading: "卡片标题", content: task.title + versionLabel(task),
+    heading: "卡片标题", content: task.title,
   }, {
     nodeKind: "task", heading: "卡片详情", format: "markdown", content: task.bodyMd || "未填写",
   })

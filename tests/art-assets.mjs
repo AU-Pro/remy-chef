@@ -6,7 +6,7 @@ export const headerLayers = {
 }
 // Retain the original kitchen sheets in the public file contract.
 const pairedSheets = { table, kitchen: ["back", "stove", "pot", "flame", "lid", "front"] }
-export const uiIcons = ["menu-canvas", "kitchen-board", "scratchpad", "mini-map", "theme-sun", "theme-moon", "dock-switch", "workbench-settings", "new-task", "fridge", "send-t3", "locate", "more"]
+export const uiIcons = ["menu-canvas", "kitchen-board", "scratchpad", "mini-map", "theme-sun", "theme-moon", "dock-switch", "workbench-settings", "new-task", "fridge", "send-t3", "locate", "more", "paint-brush"]
 export const nodeKinds = ["idea", "proposal", "requirement", "task", "note"]
 export const boardStages = ["clarify", "plan", "review_plan", "coding", "review", "testing", "human_accept", "completed"]
 export const artAssets = [

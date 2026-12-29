@@ -62,6 +62,7 @@ import { useMotionAllowed } from "@/components/scenes/scene"
 import { CanvasEffects, RecipeRemy, type Burst } from "./canvas-effects"
 import { KitchenEdge, edgeFlows, isExecuting } from "./kitchen-edge"
 import { useCanvasGestures } from "./use-canvas-gestures"
+import { exitBrush, usePaintState } from "@/app/use-card-paint"
 
 type Item = TileNode | FrameNode
 const nodeTypes = { tile: FlowNodeCard, frame: CanvasFrameNode }
@@ -134,6 +135,7 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
   const measured = useNodesInitialized()
   const [moving, setMoving] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const painting = !!usePaintState().brush
   // fitView also triggers onMoveStart and a delayed onMoveEnd. It isn't a drag.
   const paneGesture = useStore((s) => s.userSelectionActive || s.paneDragging)
   const connecting = useStore((s) => s.connection.inProgress || s.connectionClickStartHandle !== null)
@@ -778,13 +780,19 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           onSelectionEnd={() => { marquee.current = false }}
           onPaneClick={() => {
             cancelFocus()
+            if (painting) {
+              exitBrush()
+              return
+            }
             if (inspector) wb.closeInspector(inspector.id)
           }}
           onNodeClick={(_, item) => {
             cancelFocus()
+            if (painting) return
             if (inspector && item.type === "tile" && item.id !== inspector.id) wb.openInspector(item.data.n)
           }}
           onNodeDoubleClick={(event, item) => {
+            if (painting) return
             if (item.type === "tile") wb.openInspector(item.data.n)
             else if (event.target instanceof Element && event.target.closest(".frame-handle")) {
               selectOnly([item.id])
@@ -838,7 +846,10 @@ function Surface({ data, inspector, drawerOpen, onCrowded }: { data: Canvas } & 
           zoomActivationKeyCode={["Meta", "Control"]}
           zoomOnDoubleClick={false}
           panOnDrag={hand ? [0, 1, 2] : [1, 2]}
-          selectionOnDrag={!hand}
+          selectionOnDrag={!hand && !painting}
+          nodesDraggable={!painting}
+          nodesConnectable={!painting}
+          elementsSelectable={!painting}
           selectionMode={SelectionMode.Partial}
           panActivationKeyCode="Space"
           multiSelectionKeyCode={["Meta", "Control", "Shift"]}

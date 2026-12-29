@@ -6,10 +6,18 @@ import { DatabaseSync } from "node:sqlite"
 import { openDatabase, withTransaction } from "../apps/server/src/db"
 import { initializeSeed } from "../apps/server/src/db/seed"
 import { setup, snapshot, temp } from "./support"
+
+function oldDatabase(path: string, version: number) {
+  const db = new DatabaseSync(path)
+  for (let i = 1; i <= version; i++)
+    db.exec(readFileSync(new URL(`../apps/server/src/db/00${i}.sql`, import.meta.url), "utf8"))
+  return db
+}
+
 describe("2 · 迁移、索引、参数绑定与事务", () => {
   it("STRICT、CHECK、部分唯一索引与先派发后绑定", async (t) => {
     const { db, make, req } = setup(t)
-    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 8)
+    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 9)
     for (const table of db
       .prepare("PRAGMA table_list")
       .all()
@@ -62,6 +70,14 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
       db.exec("UPDATE t3_thread_links SET pending_request_count=-1"),
     )
     assert.throws(() => db.exec("UPDATE nodes SET status='completed'"))
+    db.exec("UPDATE nodes SET importance=6,urgency=6,card_wash='deeper'")
+    for (const field of ["importance", "urgency"]) {
+      for (const value of [-1, 7, 1.5])
+        assert.throws(() => db.prepare(`UPDATE nodes SET ${field}=?`).run(value))
+    }
+    assert.throws(() => db.exec("UPDATE nodes SET card_wash='invalid'"), /CHECK/)
+    assert.throws(() => db.exec("UPDATE nodes SET card_color='teal'"), /CHECK/)
+    assert.throws(() => db.exec("UPDATE nodes SET board_position=NULL"), /CHECK/)
     assert.throws(() =>
       db.exec('UPDATE board_columns SET bound_stages_json=\'["plan","plan"]\''),
     )
@@ -99,12 +115,10 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     assert.deepEqual(snapshot(b), s)
     b.close()
   })
-  for (const version of [0, 1, 2, 3, 4, 5, 6, 7]) it(`真实 v${version} 文件升级到 v8，可重复打开`, (t) => {
+  for (const version of [0, 1, 2, 3, 4, 5, 6, 7, 8]) it(`真实 v${version} 文件升级到 v9，可重复打开`, (t) => {
     const dir = temp(), path = join(dir, "old.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
-    const old = new DatabaseSync(path)
-    for (const migration of ["001", "002", "003", "004", "005", "006", "007"].slice(0, version))
-      old.exec(readFileSync(new URL(`../apps/server/src/db/${migration}.sql`, import.meta.url), "utf8"))
+    const old = oldDatabase(path, version)
     if (version) old.exec(`
       INSERT INTO projects(id,name,kind) VALUES('p','旧项目','code');
       INSERT INTO nodes(id,node_kind,title,x,y) VALUES('old','idea','迁移前',0,0);
@@ -112,6 +126,10 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
         VALUES('task','task','历史任务',0,0,'p','global_inbox',0,'global_inbox',0);
       INSERT INTO task_work_streams(id,task_node_id,kind,title,position,required,stage)
         VALUES('s','task','main','主线',0,1,'clarify');
+      INSERT INTO activity_events(id,node_id,actor_kind,actor_id,source,type,payload_json)
+        VALUES ('a','task','human','test','http','created','{}'),
+               ('b','old','human','test','http','created','{}'),
+               ('c',NULL,'human','test','http','unlinked','{}');
       INSERT INTO t3_thread_links(id,stream_id,t3_thread_id,is_stage_writer) VALUES('l','s','legacy',1);`)
     if (version === 5) old.exec(`
       INSERT INTO nodes(id,node_kind,title,x,y) VALUES('other','proposal','提案',500,0);
@@ -132,8 +150,27 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     old.close()
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path)
-      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 8)
+      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 9)
+      assert.equal(db.prepare("PRAGMA foreign_keys").get()!.foreign_keys, 1)
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+      const table = db.prepare("PRAGMA table_list('nodes')").get()!
+      assert.deepEqual([table.ncol, table.strict], [29, 1])
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_list(nodes)").all()
+        .map((fk) => [fk.from, fk.table, fk.to, fk.on_delete]).sort(), [
+        ["board_column_id", "board_columns", "id", "RESTRICT"],
+        ["canvas_frame_id", "canvas_frames", "id", "SET NULL"],
+        ["global_board_column_id", "board_columns", "id", "RESTRICT"],
+        ["project_id", "projects", "id", "NO ACTION"],
+      ])
+      assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema
+        WHERE type='index' AND tbl_name='nodes' AND sql IS NOT NULL ORDER BY name`).all().map((r) => r.name),
+      ["active_project", "frame_members", "global_board", "project_board"])
+      assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema
+        WHERE type='trigger' AND tbl_name='board_columns' ORDER BY name`).all().map((r) => r.name),
+      ["validate_bindings_0", "validate_bindings_1"])
+      assert.equal(db.prepare("SELECT count(node_id) n FROM activity_events").get()!.n, version ? 2 : 0)
+      assert.deepEqual(db.prepare("SELECT node_id FROM activity_events ORDER BY id").all().map((row) => row.node_id),
+        version ? ["task", "old", null] : [])
       if (version === 6) {
         assert.equal(db.prepare("SELECT description FROM projects").get()!.description, "保留描述")
         const link = db.prepare("SELECT * FROM t3_thread_links").get()!
@@ -175,6 +212,56 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
       db.close()
     }
   })
+  it("009 保留非连续 rowid 和旧列值，16 组坐标只映射一次，配色深浅留空", (t) => {
+    const dir = temp(), path = join(dir, "coordinates.sqlite")
+    t.after(() => rmSync(dir, { recursive: true }))
+    const old = oldDatabase(path, 8)
+    const insert = old.prepare(`INSERT INTO nodes(rowid,id,node_kind,title,x,y,importance,urgency,
+      target_version,body_md,body_revision,layout_revision,mark_color,icon,icon_color)
+      VALUES(?,?,'note','保留',12,34,?,?,'v-stored','正文',3,9,'#123abc','rocket','rose')`)
+    const mapped = [0, 2, 4, 5]
+    for (let i = 0; i < 16; i++) insert.run(10 + i * 3, "n" + i, Math.floor(i / 4), i % 4)
+    const select = "SELECT rowid,* FROM nodes ORDER BY rowid"
+    const expected = old.prepare(select).all().map((row) => ({
+      ...row, importance: mapped[Number(row.importance)], urgency: mapped[Number(row.urgency)], card_wash: null,
+    }))
+    const schema = "SELECT sql FROM sqlite_schema WHERE type='index' AND tbl_name='nodes' ORDER BY name"
+    const indexes = old.prepare(schema).all()
+    old.close()
+    for (let i = 0; i < 2; i++) {
+      const db = openDatabase(path)
+      assert.deepEqual(db.prepare(select).all().map((row) => ({ ...row })), expected)
+      assert.deepEqual(db.prepare(schema).all(), indexes)
+      db.close()
+    }
+  })
+  for (const [fault, inject, error] of [
+    ["损坏的旧坐标", "PRAGMA ignore_check_constraints=ON; UPDATE nodes SET urgency=4", /NOT NULL/],
+    ["缺失的泳道触发器", "DROP TRIGGER validate_bindings_1", /泳道触发器/],
+    ["失效的项目外键", "PRAGMA foreign_keys=OFF; UPDATE nodes SET project_id='missing'", /外键检查/],
+  ] as const) it(`009 遇到${fault}会回滚并在关闭连接前恢复外键`, (t) => {
+    const dir = temp(), path = join(dir, "rollback.sqlite")
+    t.after(() => rmSync(dir, { recursive: true }))
+    const old = oldDatabase(path, 8)
+    old.exec("INSERT INTO nodes(id,node_kind,title,x,y,importance) VALUES('old','idea','旧节点',1,2,3)")
+    old.exec(inject)
+    const before = snapshot(old)
+    old.close()
+    const close = DatabaseSync.prototype.close
+    let foreignKeys
+    const observer = t.mock.method(DatabaseSync.prototype, "close", function (this: DatabaseSync) {
+      foreignKeys = this.prepare("PRAGMA foreign_keys").get()!.foreign_keys
+      close.call(this)
+    })
+    assert.throws(() => openDatabase(path), error)
+    observer.mock.restore()
+    assert.equal(foreignKeys, 1)
+    const after = new DatabaseSync(path)
+    assert.equal(after.prepare("PRAGMA user_version").get()!.user_version, 8)
+    assert.equal(after.prepare("SELECT 1 FROM sqlite_schema WHERE name='nodes_new'").get(), undefined)
+    assert.deepEqual(snapshot(after), before)
+    after.close()
+  })
   it("007 最后一列冲突时连同 004 至 006 及项目字段整体回滚", (t) => {
     const dir = temp(), path = join(dir, "rollback.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
@@ -214,7 +301,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     const after = new DatabaseSync(path)
     assert.equal(after.prepare("PRAGMA user_version").get()!.user_version, 0)
     assert.deepEqual(Object.keys(snapshot(after)), ["md_drafts"])
-    after.exec("PRAGMA user_version=9")
+    after.exec("PRAGMA user_version=10")
     after.close()
     assert.throws(() => openDatabase(path), /不支持此数据库版本/)
   })

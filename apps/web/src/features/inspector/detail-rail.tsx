@@ -1,6 +1,7 @@
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { GitMerge, SlidersHorizontal, Snowflake, Sun, X } from "lucide-react"
 import { InlineDetailRail } from "@/app/workbench-state"
+import { usePaintState } from "@/app/use-card-paint"
 import { useVersionRecovery } from "./target-version"
 import type { Detail, Process } from "@remy/shared"
 import { Button } from "@/components/ui/button"
@@ -17,7 +18,11 @@ export function DetailRail({ d, p }: { d: Detail | Process; p: InspectorActions 
   const content = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const n = d.node
+  const { brush } = usePaintState()
   useVersionRecovery(n.id, n.targetVersion)
+  useEffect(() => {
+    if (brush) setActive((current) => (current?.label === "属性" ? null : current))
+  }, [brush])
   const horizontal = useContext(InlineDetailRail)
   const rail = useRef<HTMLDivElement>(null)
   const [side, setSide] = useState<"left" | "right">("left")
@@ -97,7 +102,9 @@ export function DetailRail({ d, p }: { d: Detail | Process; p: InspectorActions 
           data-rail-pinned={pinned || undefined}
           initialFocus={pinned}
           finalFocus={pinned}
-          className="detail-subpanel max-w-[calc(100vw-24px)] overflow-auto overscroll-contain"
+          className={label === "属性"
+            ? "detail-subpanel w-[23.5rem] max-w-[calc(100vw-24px)] overflow-auto overscroll-contain"
+            : "detail-subpanel max-w-[calc(100vw-24px)] overflow-auto overscroll-contain"}
         >
           <div className="flex shrink-0 items-center justify-between gap-2">
             <PopoverTitle className="font-semibold tracking-tight">{label}</PopoverTitle>

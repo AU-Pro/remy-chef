@@ -111,7 +111,7 @@ export function BoardToolbar({
               onValueChange={(value) => setQuick(value as QuickFilter[])}
             >
               <ToggleGroupItem value="needsMe">需要我</ToggleGroupItem>
-              <ToggleGroupItem value="urgent">P0/P1</ToggleGroupItem>
+              <ToggleGroupItem value="urgent">S/P0/P1</ToggleGroupItem>
               <ToggleGroupItem value="running">T3 运行中</ToggleGroupItem>
               <ToggleGroupItem value="stalled">停滞 ≥ {stalled} 天</ToggleGroupItem>
             </ToggleGroup>

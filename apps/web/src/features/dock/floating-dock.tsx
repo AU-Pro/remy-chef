@@ -10,6 +10,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet"
 import { dockHidden, dockWidth, useNarrow, useWorkbench } from "@/app/workbench-state"
+import { cancelBrush, getPaintState } from "@/app/use-card-paint"
 import { PromptProvider, RemyAvatar } from "@/components/common"
 import { useScratchpad } from "@/features/scratchpad/use-scratchpad"
 import { DockRail } from "./dock-rail"
@@ -56,7 +57,14 @@ function MobileDock() {
         <RemyAvatar size={32} />
       </SheetTrigger>
       <SheetContent side="bottom" inert={layered} showCloseButton={!wb.cryoOpen}
-        className="data-[side=bottom]:h-[85dvh]">
+        className="data-[side=bottom]:h-[85dvh]"
+        onKeyDownCapture={(event) => {
+          if (event.key !== "Escape" || event.nativeEvent.isComposing) return
+          if (!getPaintState().brush) return
+          event.preventDefault()
+          event.stopPropagation()
+          cancelBrush()
+        }}>
         <SheetHeader className="sr-only">
           <SheetTitle>工作台导航</SheetTitle>
           <SheetDescription>切换工作空间、视图与设置</SheetDescription>

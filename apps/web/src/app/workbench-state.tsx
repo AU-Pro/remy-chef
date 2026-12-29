@@ -22,6 +22,7 @@ import {
   type HistoryDirection,
 } from "@/lib/history"
 import { createTaskTransfer } from "./task-transfer"
+import { exitBrush, getPaintState, projectMapOf } from "./use-card-paint"
 
 export type View = "canvas" | "board"
 export type Track = "global" | "project"
@@ -37,6 +38,39 @@ export type CanvasFocus = {
 }
 export type Highlight = { id: string; seq: number }
 type Panel = "inspector" | "scratchpad"
+
+export const BOARD_ZOOM_KEY = "remy.board.zoom.v1"
+const BOARD_ZOOM_MIN = 60
+const BOARD_ZOOM_MAX = 150
+const BOARD_ZOOM_DEFAULT = 100
+
+export function readStoredBoardZoom() {
+  if (typeof localStorage === "undefined") return BOARD_ZOOM_DEFAULT
+  try {
+    const raw = localStorage.getItem(BOARD_ZOOM_KEY)
+    if (raw == null) return BOARD_ZOOM_DEFAULT
+    const value = Number(raw)
+    if (!Number.isInteger(value) || value < BOARD_ZOOM_MIN || value > BOARD_ZOOM_MAX || value % 10 !== 0)
+      return BOARD_ZOOM_DEFAULT
+    return value
+  } catch {
+    return BOARD_ZOOM_DEFAULT
+  }
+}
+
+function clampBoardZoom(value: number) {
+  const stepped = Math.round(value / 10) * 10
+  return Math.min(BOARD_ZOOM_MAX, Math.max(BOARD_ZOOM_MIN, stepped))
+}
+
+function writeStoredBoardZoom(value: number) {
+  if (typeof localStorage === "undefined") return
+  try {
+    localStorage.setItem(BOARD_ZOOM_KEY, String(value))
+  } catch {
+    // Ignore quota / private-mode write failures; in-memory zoom still applies.
+  }
+}
 
 export function boardPath(track: Track, filter: string, requirementId?: string) {
   return (
@@ -76,7 +110,12 @@ function useWorkbenchValue(projects: Project[]) {
   }, [linkedProject, view, boardFilter, space, projects])
   const [projectDialog, setProjectDialog] = useState<{ project?: Project } | null>(null)
   const [boardLocate, setBoardLocate] = useState<Highlight | null>(null)
-  const [boardZoom, setBoardZoom] = useState(100)
+  const [boardZoom, setBoardZoomState] = useState(readStoredBoardZoom)
+  const setBoardZoom = useCallback((value: number) => {
+    const next = clampBoardZoom(value)
+    setBoardZoomState(next)
+    writeStoredBoardZoom(next)
+  }, [])
   const [boardDragging, setBoardDragging] = useState(false)
   const [inspectorWidth, setInspectorWidth] = useState<number>(PANEL.inspector.width)
   const [boardFocus, setBoardFocus] = useState<Locatable | null>(null)
@@ -122,6 +161,7 @@ function useWorkbenchValue(projects: Project[]) {
   }, [highlight])
 
   const setView = useCallback((v: View, taskId?: string) => {
+    exitBrush()
     transfer.begin(v, taskId)
     if (v === "board") {
       setArrivals([])
@@ -211,6 +251,7 @@ function useWorkbenchValue(projects: Project[]) {
   }, [historyScope, prepareHistory, discardInspector])
 
   const switchSpace = (id: string) => {
+    if (id !== space) exitBrush()
     choose(id)
     localStorage.setItem("remy.space", id)
     if (id !== space) {
@@ -289,6 +330,10 @@ function useWorkbenchValue(projects: Project[]) {
     })
 
   const closeTopmost = () => {
+    if (getPaintState().brush) {
+      exitBrush()
+      return true
+    }
     if (cryoOpen) {
       setCryoOpen(false)
       return true
@@ -318,6 +363,7 @@ function useWorkbenchValue(projects: Project[]) {
     headerHeight,
     setHeaderHeight,
     projects,
+    projectMap: projectMapOf(projects),
     project,
     space,
     view,
@@ -326,6 +372,7 @@ function useWorkbenchValue(projects: Project[]) {
     switchSpace,
     boardFilter,
     setBoardFilter: (id: string) => {
+      if (id !== boardFilter) exitBrush()
       setBoardFilter(id)
       if (id !== "all") setBoardFocus(null)
     },
