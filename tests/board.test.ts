@@ -1,9 +1,10 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { Board, BoardDivider, type BoardMove, type WorkNode } from "../packages/shared/src"
+import { Board, BoardDivider, WorkNode, type BoardMove } from "../packages/shared/src"
 import { transition } from "../apps/server/src/domain/stages"
 import { move } from "../apps/server/src/domain/board"
 import { context } from "../apps/server/src/domain/model"
+import { archive } from "../apps/server/src/domain/nodes"
 import { setup, snapshot } from "./support"
 
 function drag(task: WorkNode, toColumnId: string): BoardMove {
@@ -15,6 +16,73 @@ function drag(task: WorkNode, toColumnId: string): BoardMove {
     expectedStageRevision: task.stageRevision!,
   }
 }
+
+describe("归档任务摘要", () => {
+  it("属性和画布归档按时间、事件顺序倒排，隔离项目、无项目与需求迷你板", async (t) => {
+    const { req, make } = setup(t)
+    const project = await req("POST", "/projects", { name: "有归档" }, 201)
+    const parent = await make("requirement", "需求", project.id)
+    const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "子任务" }, 201)
+    const face = {
+      title: "很长的归档任务标题".repeat(20), icon: "rocket", iconColor: "rose",
+      cardColor: "plum", cardWash: "deeper", borderWidth: 3, borderColor: "#ab12EF",
+    }
+    const task = await req("POST", "/nodes", {
+      projectId: project.id, nodeKind: "task", ...face, bodyMd: "正文", targetVersion: "私有版本",
+    }, 201)
+    const loose = await make("task", "无项目")
+    const note = await make("note", "画布便签", project.id)
+    const global = "/board?track=global&filter="
+    const local = "/board?track=project&filter=" + project.id
+    const read = async (path: string) => Board.parse(await req("GET", path))
+    const ids = async (path: string) => (await read(path)).archivedTasks.map((item) => item.id)
+    const clock = new Date("2026-12-25T04:30:00.000Z")
+    t.mock.timers.enable({ apis: ["Date"], now: clock.getTime() })
+    await req("DELETE", "/nodes/" + child.id)
+    await req("POST", "/canvas/delete", { space: project.id, edgeIds: [], nodeIds: [task.id, note.id] })
+    t.mock.timers.tick(50)
+    await req("DELETE", "/nodes/" + loose.id)
+    const full = await read(global + "all")
+    assert.deepEqual(full.archivedTasks.map((item) => item.id), [loose.id, task.id, child.id])
+    assert.deepEqual(full.archivedTasks[1], { id: task.id, projectId: project.id, archivedAt: clock.toISOString(), ...face })
+    assert.deepEqual(full.tasks, [])
+    assert.deepEqual(full.lineage, {})
+    assert.ok(full.columns.every((column) => column.activeCount === 0))
+    assert.deepEqual((await req("GET", "/pipeline?space=all")).tasks, { active: 0, completed: 0, total: 0 })
+    assert.deepEqual(await ids(global + "none"), [loose.id])
+    assert.deepEqual(await ids(global + project.id), [task.id, child.id])
+    assert.deepEqual(await ids(local), [task.id, child.id])
+    assert.deepEqual(await ids(local + "&requirementId=" + parent.id), [])
+    await req("PUT", "/projects/" + project.id + "/board-mode", { mode: "custom" })
+    assert.deepEqual(await ids(local), [task.id, child.id])
+    await req("DELETE", "/projects/" + project.id)
+    assert.deepEqual(await ids(global + "all"), [loose.id])
+    await req("GET", local, undefined, 404)
+    await req("POST", "/projects/" + project.id + "/restore")
+    assert.deepEqual(await ids(local), [task.id, child.id])
+  })
+
+  it("已派发任务仅人工可归档，不写阶段、不停止 T3、不能作为活动卡移动", async (t) => {
+    const { db, make, req } = setup(t)
+    const task = await make("task", "等待报告")
+    db.prepare(`INSERT INTO t3_thread_links(id,stream_id,dispatch_code,is_stage_writer,sync_state,awaiting_report)
+      VALUES('pending',?,'dispatch',1,'stage_pending',1)`).run(task.streamId)
+    const before = snapshot(db)
+    for (const actorKind of ["agent", "bridge"] as const) {
+      const caller = context(db, { actorKind, actorId: "test", source: "http" })
+      assert.throws(() => archive(caller, task.id), { status: 409 })
+    }
+    await req("DELETE", "/nodes/" + task.id, { archiveSource: "undo_create" }, 422)
+    assert.deepEqual(snapshot(db), before)
+    await req("DELETE", "/nodes/" + task.id)
+    await req("POST", "/board/moves", drag(task, "global_plan"), 409)
+    const after = snapshot(db)
+    for (const table of ["task_work_streams", "stage_history", "t3_thread_links"])
+      assert.deepEqual(after[table], before[table])
+    assert.deepEqual([after.nodes[0].status, after.nodes[0].completed_at], ["open", null])
+    assert.deepEqual(after.activity_events.slice(before.activity_events.length).map((e) => e.type), ["node.archived"])
+  })
+})
 
 describe("手动泳道挡板", () => {
   it("按项目行和实际列隔离，继承模板两边共用，自定义列独立，项目恢复后原样显示", async (t) => {
@@ -267,11 +335,46 @@ describe("人工拖动调整主线", () => {
 })
 
 describe("6 · 双轨投影、筛选排序、模板往返与删列", () => {
-  it("详情、画布、主板、迷你板和 Task 流程共享卡片颜色", async (t) => {
+  it("默认关闭边框，新建和复制保留自选色，宽度、跟随项目和底色可独立更新", async (t) => {
+    const { req, db, make } = setup(t)
+    const project = await req("POST", "/projects", { name: "项目", color: "rose" }, 201)
+    const plain = WorkNode.parse(await make("task", "默认", project.id))
+    assert.deepEqual([plain.borderWidth, plain.borderColor], [0, null])
+    const card = WorkNode.parse(await req("POST", "/nodes", {
+      nodeKind: "idea", projectId: project.id, title: "新建", cardColor: "blue", cardWash: "fade",
+      borderWidth: 4, borderColor: "#00ffAB",
+    }, 201))
+    const path = "/nodes/" + card.id
+    const copy = WorkNode.parse(await req("POST", path + "/duplicate", {}, 201))
+    const colors = (n: WorkNode) => [n.borderWidth, n.borderColor, n.cardColor, n.cardWash]
+    const edit = async (patch: object) => colors(WorkNode.parse(await req("PATCH", path, patch)))
+    assert.deepEqual(colors(card), [4, "#00ffAB", "blue", "fade"])
+    assert.deepEqual(colors(copy), colors(card))
+    assert.deepEqual(await edit({ borderWidth: 0 }), [0, "#00ffAB", "blue", "fade"])
+    assert.deepEqual(await edit({ borderWidth: 2, borderColor: null }), [2, null, "blue", "fade"])
+    await req("PATCH", "/projects/" + project.id, { color: "#123456" })
+    assert.deepEqual(colors((await req("GET", path)).node), [2, null, "blue", "fade"])
+    assert.deepEqual(colors((await req("GET", "/nodes/" + copy.id)).node), colors(card))
+    assert.deepEqual(await edit({ borderColor: "citron" }), [2, "citron", "blue", "fade"])
+    assert.deepEqual(await edit({ cardColor: null, cardWash: null }), [2, "citron", null, null])
+    assert.deepEqual(await edit({ borderWidth: 1 }), [1, "citron", null, null])
+    const before = snapshot(db)
+    for (const invalid of [
+      ...[-1, 5, 1.5, "2", null].map((borderWidth) => ({ borderWidth })),
+      ...["rose", "url(x)", "#fff", "#ffzz00", 1].map((borderColor) => ({ borderColor })),
+    ]) {
+      await req("POST", "/nodes", { nodeKind: "task", title: "非法", ...invalid }, 422)
+      await req("PATCH", path, invalid, 422)
+    }
+    assert.deepEqual(snapshot(db), before)
+  })
+  it("详情、画布、主板、迷你板和 Task 流程共享卡片颜色与边框", async (t) => {
     const { req, make } = setup(t)
     const parent = await make("requirement", "小组")
     const child = await req("POST", "/requirements/" + parent.id + "/tasks", { title: "任务" }, 201)
-    await req("PATCH", "/nodes/" + child.id, { cardColor: "tangerine", cardWash: "deeper" })
+    await req("PATCH", "/nodes/" + child.id, {
+      cardColor: "tangerine", cardWash: "deeper", borderWidth: 3, borderColor: "plum",
+    })
     const board = "/board?track=global&filter=all"
     for (const n of [
       (await req("GET", "/nodes/" + child.id)).node,
@@ -279,7 +382,7 @@ describe("6 · 双轨投影、筛选排序、模板往返与删列", () => {
       (await req("GET", board)).tasks[0],
       (await req("GET", board + "&requirementId=" + parent.id)).tasks[0],
       (await req("GET", "/tasks/" + child.id + "/process")).node,
-    ]) assert.deepEqual([n.cardColor, n.cardWash], ["tangerine", "deeper"])
+    ]) assert.deepEqual([n.cardColor, n.cardWash, n.borderWidth, n.borderColor], ["tangerine", "deeper", 3, "plum"])
   })
   it("泳道仍仅接受原六色，新增卡色和 HEX 均被接口及数据库拒绝", async (t) => {
     const { req, db } = setup(t)

@@ -300,9 +300,13 @@ export function createApp(db: DB, dist = join(root, "apps/web/dist")) {
   write("patch", "/nodes/:id", S.nodePatch, (v, id) => updateNode(c, id, v), {
     history: (v) => {
       if (v.title !== undefined || v.bodyMd !== undefined || v.imageIds !== undefined || v.targetVersion !== undefined) return
-      const onlyScheme = (v.cardColor !== undefined || v.cardWash !== undefined)
-        && v.icon === undefined && v.iconColor === undefined && v.importance === undefined && v.urgency === undefined
-      return { label: onlyScheme ? "调整卡片配色" : "调整任务" }
+      const scheme = v.cardColor !== undefined || v.cardWash !== undefined
+      const border = v.borderWidth !== undefined || v.borderColor !== undefined
+      if (v.icon === undefined && v.iconColor === undefined && v.importance === undefined && v.urgency === undefined) {
+        if (border && !scheme) return { label: "调整卡片边框" }
+        if (scheme && !border) return { label: "调整卡片配色" }
+      }
+      return { label: "调整任务" }
     },
   })
   write("delete", "/nodes/:id", empty, (_, id) => archive(c, id), { optional: true, history: "归档节点" })

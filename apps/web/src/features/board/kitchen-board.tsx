@@ -30,6 +30,7 @@ import { boardPath, useWorkbench, type Track } from "@/app/workbench-state"
 import { requirementOptions } from "@/features/dock/frame-navigator"
 import { BoardToolbar } from "./board-toolbar"
 import { BoardLane } from "./board-lane"
+import { ArchiveHeader, ArchiveLane } from "./archive-lane"
 import { boardColors, colorLabels } from "./board-colors"
 import { TaskCard } from "./task-card"
 import { LaneItems } from "./lane-items"
@@ -537,9 +538,10 @@ function LaneBoard({
           filters.setDragging(true)
           setHoverReq(null)
         }}
-        onDragEnd={() => {
+        onDragEnd={(event) => {
           setDrag(null)
           filters.setDragging(false)
+          if (!mini) commit.onDragEnd(event)
         }}
         onDragCancel={() => {
           commit.clear()
@@ -582,6 +584,14 @@ function LaneBoard({
               </BoardLane>
             )
           })}
+          {!mini && (
+            <ArchiveLane
+              dropId={commit.archiveDropId}
+              project={wb.boardProject ?? null}
+              tasks={data.archivedTasks ?? []}
+              density={density}
+            />
+          )}
         </KanbanBoard>
         <KanbanOverlay>
           {({ value, variant }) => {
@@ -799,6 +809,9 @@ function MatrixBoard({
                 remove={remove}
               />
             ))}
+            <div className="board-col shrink-0 px-1" data-archive-header>
+              <ArchiveHeader count={data.archivedTasks?.length ?? 0} />
+            </div>
           </KanbanBoard>
           <KanbanOverlay>
             {({ value }) => {

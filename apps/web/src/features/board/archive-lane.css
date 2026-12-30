@@ -1,0 +1,5 @@
+/* Keep the drop target out of the sortable column list. */
+[data-archive-over] {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}

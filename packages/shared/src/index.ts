@@ -148,6 +148,10 @@ export const CardScheme = z.strictObject({
   cardWash: CardWash.nullable(),
 })
 export type CardScheme = z.infer<typeof CardScheme>
+const cardBorder = obj({
+  borderWidth: z.number().int().min(0).max(4),
+  borderColor: CardColor.nullable(),
+})
 export const IconName = z.enum([
   "star", "heart", "flag", "bookmark", "target", "zap", "flame", "rocket",
   "lightbulb", "palette", "pen", "book", "message", "calendar", "clock", "list",
@@ -260,6 +264,7 @@ const nodeFields = {
   importance: priority.default(0),
   urgency: priority.default(0),
   ...CardScheme.partial().shape,
+  ...cardBorder.partial().shape,
   ...obj(iconFields).partial().shape,
   targetVersion: optionalText,
 }
@@ -273,6 +278,7 @@ export const nodePatch = obj({
   importance: priority,
   urgency: priority,
   ...CardScheme.partial().shape,
+  ...cardBorder.partial().shape,
   ...obj(iconFields).partial().shape,
   targetVersion: optionalText,
   expectedBodyRevision: Revision,
@@ -432,6 +438,7 @@ export const WorkNode = obj({
   ...nodeFields,
   images: z.array(CanvasImage).optional(),
   ...CardScheme.shape,
+  ...cardBorder.shape,
   ...iconFields,
   bodyMd: z.string(),
   bodyRevision: Revision,
@@ -590,10 +597,21 @@ export const BoardTask = WorkNode.extend({
   attention: TaskAttention,
 })
 export type BoardTask = z.infer<typeof BoardTask>
+export const ArchivedTask = obj({
+  id,
+  projectId: id.nullable(),
+  title,
+  archivedAt: z.string(),
+  ...iconFields,
+  ...CardScheme.shape,
+  ...cardBorder.shape,
+})
+export type ArchivedTask = z.infer<typeof ArchivedTask>
 export const Board = obj({
   columns: z.array(Column),
   dividers: z.array(BoardDivider).optional(),
   tasks: z.array(BoardTask),
+  archivedTasks: z.array(ArchivedTask).default([]),
   stalledThresholdDays: z.number().int().positive(),
   lineage: z.record(id, TaskLineage),
 })

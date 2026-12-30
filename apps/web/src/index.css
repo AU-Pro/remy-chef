@@ -580,7 +580,8 @@ button.dock-row:hover {
     0 0 0 2px var(--popover),
     0 0 0 4px var(--brand);
 }
-.card-picker-swatch:focus-visible {
+.card-picker-swatch:focus-visible,
+.card-picker-swatch:has(:focus-visible) {
   box-shadow:
     0 0 0 2px var(--popover),
     0 0 0 4px var(--brand),
@@ -965,6 +966,7 @@ main:has(.inspector > .inspector-resize:active) .header-position { transition: n
 [data-signal-card] {
   --tone: var(--tone-light, var(--project-tone-light, #64748B));
   --project-tone: var(--project-tone-light, #64748B);
+  --signal-border-color: var(--signal-border-light, transparent);
   --start-tone: var(--project-tone);
   --_base: var(--signal-base, var(--card));
   --signal-start: color-mix(in oklab, var(--start-tone) var(--wash-start), var(--wash-base, var(--_base)));
@@ -976,6 +978,7 @@ main:has(.inspector > .inspector-resize:active) .header-position { transition: n
 .dark [data-signal-card] {
   --tone: var(--tone-dark, var(--project-tone-dark, #94A3B8));
   --project-tone: var(--project-tone-dark, #94A3B8);
+  --signal-border-color: var(--signal-border-dark, transparent);
 }
 [data-signal-card][data-card-wash="deeper"] {
   --wash-start: 11%;
@@ -995,7 +998,8 @@ main:has(.inspector > .inspector-resize:active) .header-position { transition: n
   --edge-start: 12%;
   --wash-base: var(--_base);
 }
-.task-card[data-signal-card] {
+/* Active and read-only board cards share a surface, but only active cards use .task-card. */
+[data-slot="frame-panel"][data-signal-card] {
   --frame-panel-border-color: transparent;
   --frame-panel-bg: transparent;
   background-color: transparent;
@@ -1013,6 +1017,17 @@ main:has(.inspector > .inspector-resize:active) .header-position { transition: n
   background-image: var(--signal-fill), var(--signal-edge);
   background-origin: padding-box, border-box;
   background-clip: padding-box, border-box;
+}
+
+/* Draw over the existing 1px gradient edge, behind focus and selection rings. */
+[data-slot="frame-panel"][data-signal-card]::before,
+.signal-paint::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: -1px;
+  border-radius: inherit;
+  border: var(--signal-border-width, 0px) solid var(--signal-border-color);
 }
 
 @keyframes signal-sway {

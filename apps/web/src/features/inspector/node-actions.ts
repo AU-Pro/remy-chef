@@ -1,12 +1,13 @@
 import type { WorkNode } from "@remy/shared"
+import { toast } from "sonner"
 import { useWorkbench } from "@/app/workbench-state"
 import { usePrompt } from "@/components/common"
-import { act, write } from "@/lib/api"
+import { act, boardRefreshFailed, refresh, write } from "@/lib/api"
 import { cancelNodeUploads } from "@/lib/media"
 
-export function useArchiveNode() {
+export function useArchiveNode(historyScope?: string) {
   const ask = usePrompt()
-  const { closeInspector } = useWorkbench()
+  const { closeInspector, runHistory } = useWorkbench()
   return async (id: string, onConfirm?: () => void) => {
     const confirmed = await ask({
       title: "归档此节点？",
@@ -17,8 +18,15 @@ export function useArchiveNode() {
     if (!confirmed) return false
     cancelNodeUploads(id)
     onConfirm?.()
-    await write("/nodes/" + id, "DELETE", {})
+    let undoId: string | undefined
+    await write("/nodes/" + id, "DELETE", {}, historyScope, (state) => { undoId = state.undo?.id })
     closeInspector(id)
+    if (boardRefreshFailed()) {
+      toast.error("已归档，看板刷新失败", {
+        action: { label: "重试刷新", onClick: () => void refresh() },
+        cancel: undoId ? { label: "撤销", onClick: () => runHistory("undo", undoId) } : undefined,
+      })
+    }
     return true
   }
 }

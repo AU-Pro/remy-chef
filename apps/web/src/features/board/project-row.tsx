@@ -15,6 +15,7 @@ import {
 } from "@/components/reui/kanban"
 import { ProjectIdentity, projectColorOf } from "@/components/project-identity"
 import { ProjectHeader } from "./project-sort"
+import { ArchiveLane } from "./archive-lane"
 import { TaskCard } from "./task-card"
 import { LaneItems } from "./lane-items"
 import { useBoardCommit } from "./use-board-commit"
@@ -188,7 +189,10 @@ export function ProjectRow({
             commit.capture(String(active.id))
             onDragState(true)
           }}
-          onDragEnd={() => onDragState(false)}
+          onDragEnd={(event) => {
+            onDragState(false)
+            commit.onDragEnd(event)
+          }}
           onDragCancel={() => {
             commit.clear()
             onDragState(false)
@@ -230,6 +234,13 @@ export function ProjectRow({
                 </KanbanColumn>
               )
             })}
+            <ArchiveLane
+              matrix
+              dropId={commit.archiveDropId}
+              project={row.project}
+              tasks={row.archivedTasks}
+              density={density}
+            />
           </KanbanBoard>
           <KanbanOverlay>
             {({ value }) => {

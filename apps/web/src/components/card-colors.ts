@@ -215,17 +215,40 @@ export function cardColorLabel(color: unknown) {
   return safe
 }
 
+// Match the project header's original color, before the surface's OKLCH adjustment.
+function borderTone(color: CardColor | null, projectColor: ProjectColor | null): TonePair {
+  if (isCardSwatch(color)) return swatchTone(color)
+  const hex = color ?? parseHex(projectColor)
+  if (hex) return { light: hex, dark: hex }
+  const preset = ProjectPreset.safeParse(projectColor)
+  if (!preset.success) return MUTED
+  const original = `var(--color-${preset.data}-500)`
+  return { light: original, dark: original }
+}
+
 export function cardSurfaceStyle(
-  node: { cardColor?: unknown; cardWash?: unknown; projectId?: string | null },
+  node: {
+    cardColor?: unknown
+    cardWash?: unknown
+    projectId?: string | null
+    borderWidth?: number
+    borderColor?: CardColor | null
+  },
   project?: Pick<Project, "id" | "color"> | null,
 ): CSSProperties {
   const projectTone = projectColorOf(project, node.projectId)
   const tone = safeCardColor(node.cardColor) ? displayTone(node.cardColor) : projectTone
+  const border = node.borderWidth
+    ? borderTone(safeCardColor(node.borderColor), hashedProjectColor(project, node.projectId))
+    : null
   return {
     "--tone-light": tone.light,
     "--tone-dark": tone.dark,
     "--project-tone-light": projectTone.light,
     "--project-tone-dark": projectTone.dark,
+    "--signal-border-width": border ? `${node.borderWidth}px` : undefined,
+    "--signal-border-light": border?.light,
+    "--signal-border-dark": border?.dark,
   } as CSSProperties
 }
 

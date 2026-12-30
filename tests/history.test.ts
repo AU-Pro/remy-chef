@@ -251,6 +251,47 @@ it("整批布局含框尺寸、归属和删框，多次往返版本递增，保�
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
 })
 
+it("撤销创建不进入归档，重做属性归档和画布删除保持原时间和事件顺序", async (t) => {
+  const { app, db, make, req } = setup(t)
+  const client = tab(app)
+  const first = await make("task", "第一张")
+  const second = await client.edit("POST", "/nodes", { nodeKind: "task", title: "第二张" }, 201)
+  const read = () => req("GET", "/board?track=global&filter=all")
+  const metadata = () => db.prepare(`SELECT id,archived_at,archive_source,archive_order
+    FROM nodes ORDER BY id`).all()
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  await client.edit("DELETE", "/nodes/" + first.id, undefined)
+  await client.edit("POST", "/canvas/delete", { space: "none", nodeIds: [second.id], edgeIds: [] })
+  const original = metadata()
+  const archives = (await read()).archivedTasks
+  assert.deepEqual(archives.map((n: { id: string }) => n.id), [second.id, first.id])
+  assert.equal(archives[0].archivedAt, archives[1].archivedAt)
+  for (const row of original) {
+    assert.equal(row.archive_source, "archive")
+    const event = db.prepare("SELECT rowid FROM activity_events WHERE node_id=? AND type='node.archived'").get(row.id)!
+    assert.equal(row.archive_order, event.rowid)
+  }
+  for (let round = 0; round < 2; round++) {
+    t.mock.timers.tick(1000)
+    await client.undo()
+    assert.deepEqual((await read()).archivedTasks, [archives[1]])
+    await client.undo()
+    assert.ok(metadata().every((row) => row.archive_source === null && row.archive_order === null && row.archived_at === null))
+    await client.undo()
+    const undone = await read()
+    assert.deepEqual(undone.archivedTasks, [])
+    assert.deepEqual(undone.tasks.map((n: { id: string }) => n.id), [first.id])
+    assert.ok(undone.columns.every((column: { archivedCount: number }) => column.archivedCount === 0))
+    assert.equal(metadata().find((row) => row.id === second.id)!.archive_source, "undo_create")
+    await client.redo()
+    assert.equal(node(db, second.id).archivedAt, null)
+    await client.redo()
+    await client.redo()
+    assert.deepEqual(metadata(), original)
+    assert.deepEqual((await read()).archivedTasks, archives)
+  }
+})
+
 it("合并、派生、归档、引用与拆分保持原 ID、关联、主线和初始历史", async (t) => {
   const { app, db, make, req } = setup(t)
   const a = tab(app)
@@ -1058,6 +1099,37 @@ it("引用禁止自连、重复、跨空间和无效方向，新旧请求均能�
   await req("POST", "/edges", input, 201)
   assert.deepEqual([read()[0].source_side, read()[0].target_side], ["right", "left"])
   await unchangedConflict(db, client, "redo")
+})
+
+it("边框开启、调色、关闭逐步撤销重做，保留独立修改的底色、正文版本与进度", async (t) => {
+  const { db, app, make, req } = setup(t)
+  const client = tab(app)
+  const task = await make("task", "调整边框")
+  const path = "/nodes/" + task.id
+  await client.edit("PATCH", path, { borderWidth: 2, borderColor: null })
+  const step = client.state().undo!
+  assert.equal(step.label, "调整卡片边框")
+  await client.edit("PATCH", path, { borderWidth: 2 })
+  assert.deepEqual(client.state().undo, step)
+  await client.edit("PATCH", path, { borderColor: "#123456" })
+  await client.edit("PATCH", path, { borderWidth: 0 })
+  await req("PATCH", path, { cardColor: "pink", cardWash: "fade" })
+  const check = (width: number, color: string | null) => {
+    const n = node(db, task.id)
+    assert.deepEqual([n.borderWidth, n.borderColor, n.cardColor, n.cardWash], [width, color, "pink", "fade"])
+    assert.deepEqual([n.bodyRevision, n.lastProgressAt], [task.bodyRevision, task.lastProgressAt])
+  }
+  check(0, "#123456")
+  await client.undo()
+  check(2, "#123456")
+  await client.undo()
+  check(2, null)
+  await client.undo()
+  check(0, null)
+  await client.redo()
+  await client.redo()
+  await client.redo()
+  check(0, "#123456")
 })
 
 it("卡色和深浅一起撤销重做，同值不移栈，单字段配色也使用配色标签", async (t) => {

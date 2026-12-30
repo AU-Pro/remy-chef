@@ -105,11 +105,20 @@ export function useLiveUpdates() {
 export function useResource<T>(path: string, { enabled = true } = {}) {
   return useQuery({ enabled, queryKey: [path], queryFn: () => api<T>(path) })
 }
-export function write<T>(path: string, method: string, data?: unknown, scope = currentScope) {
-  return trackWrite(scope, api<T>(path, method, data, { scope }).then(async (result) => {
+export function write<T>(
+  path: string, method: string, data?: unknown, scope = currentScope, onHistory?: ApiOptions["onHistory"],
+) {
+  return trackWrite(scope, api<T>(path, method, data, { scope, onHistory }).then(async (result) => {
     await refresh()
     return result
   }))
+}
+// invalidateQueries records refetch errors on the query without rejecting the write.
+export function boardRefreshFailed() {
+  return client.getQueryCache().findAll({
+    type: "active",
+    predicate: ({ queryKey, state }) => String(queryKey[0]).startsWith("/board?") && state.status === "error",
+  }).length > 0
 }
 export async function act(fn: () => Promise<unknown>) {
   try {

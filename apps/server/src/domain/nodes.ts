@@ -85,6 +85,8 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     targetVersion = null,
     cardColor = null,
     cardWash = null,
+    borderWidth = 0,
+    borderColor = null,
     icon = null,
     iconColor = null,
   } = input
@@ -95,8 +97,9 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
   run(
     c.db,
     `INSERT INTO nodes(id,project_id,node_kind,title,body_md,x,y,importance,urgency,target_version,
-       mark_color,card_wash,icon,icon_color,board_column_id,board_position,global_board_column_id,global_board_position)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       mark_color,card_wash,border_width,border_color,icon,icon_color,
+       board_column_id,board_position,global_board_column_id,global_board_position)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id,
     projectId,
     nodeKind,
@@ -109,6 +112,8 @@ export function createNode(c: Context, input: z.input<typeof S.nodeCreate>) {
     targetVersion,
     cardColor,
     cardWash,
+    borderWidth,
+    borderColor,
     icon,
     iconColor,
     placement?.board_column_id ?? null,
@@ -203,6 +208,8 @@ export function updateNode(
     target_version: v.targetVersion,
     mark_color: v.cardColor,
     card_wash: v.cardWash,
+    border_width: v.borderWidth,
+    border_color: v.borderColor,
     icon: v.icon,
     icon_color: v.iconColor,
     updated_at: now(),
@@ -225,8 +232,10 @@ function archiveNodes(c: Context, targets: Pick<S.WorkNode, "id" | "nodeKind">[]
   if (c.actor.actorKind !== "human") conflict("归档需要人工确认")
   const clock = now()
   for (const { id } of targets) {
-    run(c.db, "UPDATE nodes SET archived_at=?,updated_at=? WHERE id=?", clock, clock, id)
-    event(c, "node.archived", id)
+    const eventId = event(c, "node.archived", id)
+    run(c.db, `UPDATE nodes SET archived_at=?,archive_source='archive',
+      archive_order=(SELECT rowid FROM activity_events WHERE id=?),updated_at=? WHERE id=?`,
+    clock, eventId, clock, id)
   }
   if (targets.some((n) => n.nodeKind === "task")) compact(c.db)
 }

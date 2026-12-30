@@ -8,14 +8,17 @@ import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { importanceLevels, urgencyLevels } from "@/components/signal-row"
 import { PriorityBadge } from "@/components/priority-badge"
-import { CardColorPicker } from "@/features/board/card-color-picker"
+import { CardBorderPicker, CardColorPicker } from "@/features/board/card-color-picker"
 import { act, write } from "@/lib/api"
 import { freezeControl, useArchiveNode } from "./node-actions"
 import { saveVersion, versionEdits, versionKey } from "./target-version"
 import { PriorityPad, type Rating } from "./priority-pad"
 import { usePaintState } from "@/app/use-card-paint"
 
-type Properties = Pick<WorkNode, "id" | "title" | "projectId" | "importance" | "urgency" | "targetVersion" | "cardColor" | "cardWash">
+type Properties = Pick<WorkNode,
+  "id" | "title" | "projectId" | "importance" | "urgency" | "targetVersion"
+  | "cardColor" | "cardWash" | "borderWidth" | "borderColor"
+>
 const importanceOptions: Option[] = importanceLevels.map((label, index) => [String(index), label])
 const urgencyOptions: Option[] = urgencyLevels.map((label, index) => [String(index), label])
 
@@ -70,6 +73,7 @@ export function CardProperties({ n, historyScope }: { n: Properties; historyScop
         <span className="font-normal text-muted-foreground">仅自己查看</span>
       </Field>
       <CardColorPicker n={n} historyScope={historyScope} />
+      <CardBorderPicker n={n} historyScope={historyScope} />
     </>
   )
 }

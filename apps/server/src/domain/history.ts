@@ -242,7 +242,12 @@ function apply(c: Context, step: Step, direction: Direction, redo: Step[]) {
     const from = change[source], to = change[target]
     if (table === "nodes" && !change.before) {
       if (!to && change.after!.node_kind === "task") archivedAt = clock
-      patch(db, table, id, { archived_at: to ? null : clock, updated_at: clock })
+      patch(db, table, id, {
+        archived_at: to ? null : clock,
+        archive_source: to ? null : "undo_create",
+        archive_order: null,
+        updated_at: clock,
+      })
       event(c, to ? "node.restored" : "node.archived", id, { summary })
       continue
     }

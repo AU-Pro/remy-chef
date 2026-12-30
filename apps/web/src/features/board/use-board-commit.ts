@@ -1,8 +1,10 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react"
+import type { DragEndEvent } from "@dnd-kit/core"
 import type { Board, BoardMove, BoardView, Column, Stage } from "@remy/shared"
 import type { KanbanCommitMeta } from "@/components/reui/kanban"
 import { act, write } from "@/lib/api"
 import { usePrompt } from "@/components/common"
+import { useArchiveNode } from "@/features/inspector/node-actions"
 import {
   cloneGroups, columnIdOf, groupTasks, insertHiddenNeighbors, matchesQuick, projectKeyOf,
   type BoardGroups, type QuickFilter,
@@ -73,6 +75,8 @@ export function useBoardCommit({
   setGroups,
 }: BoardCommitOptions) {
   const ask = usePrompt()
+  const archive = useArchiveNode(historyScope)
+  const archiveDropId = "archive:" + projectKey
   const dragged = useRef(false)
   const snapshotRef = useRef<BoardDragSnapshot | null>(null)
   const mountedRef = useRef(true)
@@ -114,8 +118,20 @@ export function useBoardCommit({
     snapshotRef.current = null
   }
 
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    if (over?.id !== archiveDropId) return
+    const snapshot = snapshotRef.current
+    clear()
+    rebuildVisibleGroups()
+    const task = data.tasks.find((item) => item.id === active.id)
+    if (task && snapshot?.taskId === task.id && projectKeyOf(task) === projectKey)
+      void act(() => archive(task.id))
+  }
+
   const commit = (next: Columns, meta: KanbanCommitMeta<string>) =>
     void act(async () => {
+      // ReUI still commits the last previewed column after an external drop.
+      if (meta.event.over?.id === archiveDropId) return
       if (!mountedRef.current) return
       const snapshot = snapshotRef.current
       try {
@@ -208,5 +224,5 @@ export function useBoardCommit({
       if (dragged.current && event.detail > 0) event.stopPropagation()
     },
   }
-  return { commit, capture, clear, snapshotRef, dragEvents }
+  return { commit, capture, clear, snapshotRef, dragEvents, onDragEnd, archiveDropId }
 }

@@ -727,6 +727,75 @@ describe("工作台撤销与重做", () => {
     await checkTask("global_plan", "plan")
   }
 
+  it("卡片边框独立调色，关闭再开启恢复 2 px 项目原色，撤销与刷新保留设置", async (t) => {
+    const { page, req, make, readNode } = await workbench(t)
+    const project = await req("POST", "/projects", { name: "原色", color: "#010203" }, 201)
+    const task = await make("task", "检查边框", project.id)
+    await req("PATCH", "/nodes/" + task.id, { cardColor: "pink", cardWash: "deeper" })
+    await page.goto("/board")
+    const card = page.locator(`[data-value="${task.id}"] .task-card`)
+    const surface = () => card.evaluate((el) => {
+      const { width, height } = el.getBoundingClientRect()
+      return { width, height, fill: getComputedStyle(el).backgroundImage }
+    })
+    const border = (target = card) => target.evaluate((el) => {
+      const style = getComputedStyle(el.querySelector(".signal-paint") ?? el, "::before")
+      return [style.borderTopWidth, style.borderTopColor]
+    })
+    const before = await surface()
+    assert.equal((await border())[0], "0px")
+    await card.getByRole("button", { name: "卡片属性 · " + task.title }).click()
+    const controls = page.getByRole("group", { name: "卡片边框" })
+    const button = (name: string) => controls.getByRole("button", { name, exact: true })
+    const patch = async (action: () => Promise<void>, expected: object) => {
+      const [saved] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/nodes/" + task.id) && r.request().method() === "PATCH"),
+        action(),
+      ])
+      assert.deepEqual(saved.request().postDataJSON(), expected)
+      await controls.and(page.locator('[aria-busy="false"]')).waitFor()
+      return historySession(saved, "all")
+    }
+    const enable = () => patch(() => button("开启边框").click(), { borderWidth: 2, borderColor: null })
+    const session = await enable()
+    assert.deepEqual(await border(), ["2px", "rgb(1, 2, 3)"])
+    await page.route("**/api/nodes/" + task.id, (route) => route.fulfill({
+      status: 409, json: { error: { code: "conflict", message: "未保存边框" } },
+    }), { times: 1 })
+    await button("边框 4 px").click()
+    await controls.getByText("未保存边框").waitFor()
+    assert.equal((await border())[0], "2px")
+    await patch(() => button("重试").click(), { borderWidth: 4 })
+    await patch(() => controls.getByRole("radio", { name: "边框 · 海蓝" }).click(), { borderColor: "blue" })
+    assert.deepEqual(await border(), ["4px", "rgb(64, 122, 234)"])
+    await patch(() => controls.getByRole("radio", { name: /跟随项目/ }).click(), { borderColor: null })
+    assert.deepEqual(await border(), ["4px", "rgb(1, 2, 3)"])
+    await patch(() => controls.getByLabel("自选边框颜色").fill("#00ff00"), { borderColor: "#00ff00" })
+    assert.deepEqual(await border(), ["4px", "rgb(0, 255, 0)"])
+    assert.deepEqual(await surface(), before)
+    await patch(() => button("关闭边框").click(), { borderWidth: 0 })
+    assert.equal((await border())[0], "0px")
+    await enable()
+    assert.deepEqual(await border(), ["2px", "rgb(1, 2, 3)"])
+    await page.keyboard.press("Escape")
+    await controls.waitFor({ state: "hidden" })
+    await replay(page, "Control+z", "all", session)
+    assert.equal((await readNode(task.id)).borderWidth, 0)
+    await replay(page, "Control+Shift+z", "all", session)
+    assert.equal((await readNode(task.id)).borderWidth, 2)
+    await replay(page, "Control+z", "all", session)
+    await replay(page, "Control+z", "all", session)
+    await req("PATCH", "/settings", { theme: "dark" })
+    await page.reload()
+    await page.locator("html.dark").waitFor({ state: "attached" })
+    assert.deepEqual(await border(), ["4px", "rgb(0, 255, 0)"])
+    await page.goto("/canvas?project=" + project.id)
+    const face = page.getByTestId("rf__node-" + task.id).locator(".flow-face")
+    await face.click()
+    assert.deepEqual(await border(face), ["4px", "rgb(0, 255, 0)"])
+    assert.equal(await face.evaluate((el) => getComputedStyle(el).outlineOffset), "1px")
+  })
+
   async function checkEmptyGap(button: Locator, expected: number) {
     const { gap, height } = await button.evaluate((el) => {
       const item = el.closest("[data-slot=kanban-item]")!
@@ -754,10 +823,11 @@ describe("工作台撤销与重做", () => {
       }
     })
     for (const inset of [layout.left, layout.right]) assert.ok(Math.abs(inset - 20 * zoom) < 1, JSON.stringify(layout))
-    for (const size of [layout.above, layout.height, layout.below]) {
-      assert.ok(Math.abs(size - 8 * zoom) < 0.1, JSON.stringify(layout))
+    for (const size of [layout.above, layout.below]) {
+      assert.ok(Math.abs(size - 14 * zoom) < 0.1, JSON.stringify(layout))
     }
-    assert.ok(Math.abs(layout.gap - 24 * zoom) < 0.1, JSON.stringify(layout))
+    assert.ok(Math.abs(layout.height - 8 * zoom) < 0.1, JSON.stringify(layout))
+    assert.ok(Math.abs(layout.gap - 36 * zoom) < 0.1, JSON.stringify(layout))
     assert.equal(layout.opacity, "0.3")
     assert.ok(Math.abs(layout.top) < 0.1 && Math.abs(layout.gap - layout.hitHeight) < 0.1, JSON.stringify(layout))
     return layout.color

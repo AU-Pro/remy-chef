@@ -137,12 +137,15 @@ export const taskStageSql = `(SELECT w.stage FROM task_work_streams w
     AND (w.kind='main' OR w.handoff_ready_at IS NULL)
   ORDER BY CASE w.stage ${stageOrder} END LIMIT 1)`
 
-export type StoredCardScheme = { markColor: string | null; cardWash: string | null }
+type StoredColors = { markColor: string | null; cardWash: string | null; borderColor: string | null }
+export type CardRow<T> = Omit<T, keyof CardScheme | "borderColor"> & StoredColors
 
-export function storedCardScheme(markColor: string | null, cardWash: string | null): CardScheme {
+export function cardFromRow<T extends StoredColors>({ markColor, cardWash, borderColor, ...card }: T) {
   return {
+    ...card,
     cardColor: markColor === null ? null : CardColor.safeParse(markColor).data ?? null,
     cardWash: cardWash === null ? null : CardWash.safeParse(cardWash).data ?? null,
+    borderColor: borderColor === null ? null : CardColor.safeParse(borderColor).data ?? null,
   }
 }
 
@@ -165,8 +168,11 @@ function imagesForNodes(db: DB, cards: { id: string }[]) {
 }
 
 export function allNodes(db: DB, where: string, ...params: Value[]) {
-  type Card = Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status" | keyof CardScheme>
-    & StoredCardScheme & { cardColor: ColorToken | null }
+  type Card = CardRow<Omit<WorkNode, "attention" | "t3DeepLink" | "t3Status">> & {
+    cardColor: ColorToken | null
+    archiveSource: string | null
+    archiveOrder: number | null
+  }
   const cards = rows<Card>(
     db,
     `SELECT n.*,p.name AS project_name,s.id AS stream_id,${taskStageSql} AS stage,s.stage_revision,s.round_no,
@@ -181,12 +187,11 @@ export function allNodes(db: DB, where: string, ...params: Value[]) {
   )
   const signals = taskSignals(db, cards)
   const images = imagesForNodes(db, cards)
-  return cards.map(({ cardColor: _legacyColor, markColor, cardWash, ...card }): WorkNode => {
+  return cards.map(({ cardColor: _legacyColor, archiveSource: _source, archiveOrder: _order, ...card }): WorkNode => {
     const signal = signals.get(card.id)
     return {
-      ...card,
+      ...cardFromRow(card),
       images: images.get(card.id) ?? [],
-      ...storedCardScheme(markColor, cardWash),
       attention: signal?.attention ?? null,
       t3Status: signal?.status ?? null,
       t3DeepLink: signal?.deepLink ?? null,
@@ -216,7 +221,7 @@ export function columns(db: DB, projectId: string | null): Column[] {
     db,
     `SELECT c.*,
    (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NULL AND ${inActiveProject("n")}) active_count,
-   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archived_at IS NOT NULL AND ${inActiveProject("n")}) archived_count
+   (SELECT COUNT(*) FROM nodes n WHERE (n.board_column_id=c.id OR n.global_board_column_id=c.id) AND n.archive_source='archive' AND ${inActiveProject("n")}) archived_count
    FROM board_columns c WHERE c.project_id IS ? ORDER BY c.position,c.id`,
     projectId,
   ).map(({ boundStagesJson, ...row }) => ({

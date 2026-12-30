@@ -1,7 +1,7 @@
 import { getCryoThresholds } from "./cryo"
-import type { Board, BoardDivider, BoardTask, BoardView, Column, Stage, WorkNode } from "@remy/shared"
+import type { ArchivedTask, Board, BoardDivider, BoardTask, BoardView, Column, Stage, WorkNode } from "@remy/shared"
 import { rows, type DB } from "../db"
-import { columns, inActiveProject, invalid, node, nodeRef, nodes, project } from "./model"
+import { cardFromRow, columns, inActiveProject, invalid, node, nodeRef, nodes, project, type CardRow } from "./model"
 
 export function custom(db: DB, pid: string | null) {
   return !!pid && project(db, pid).boardMode === "custom"
@@ -97,6 +97,12 @@ export function board(db: DB, view: BoardView): Board {
        ORDER BY d.id`, template, view.filter, pid),
     // Every task is created with a main stream. nodes() adds its projected stage and attention.
     tasks: all as BoardTask[],
+    archivedTasks: view.requirementId ? [] : rows<CardRow<ArchivedTask>>(db,
+      `SELECT n.id,n.project_id,n.title,n.archived_at,n.icon,n.icon_color,
+        n.mark_color,n.card_wash,n.border_width,n.border_color
+       FROM nodes n WHERE n.node_kind='task' AND n.archived_at IS NOT NULL AND n.archive_source='archive'
+         AND (?='all' OR n.project_id IS ?) AND ${inActiveProject("n")}
+       ORDER BY n.archived_at DESC,n.archive_order DESC,n.id`, view.filter, pid).map(cardFromRow),
     stalledThresholdDays: getCryoThresholds(db).chilled,
     lineage,
   }

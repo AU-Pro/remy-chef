@@ -39,7 +39,8 @@ export type ReminderInput = z.infer<typeof reminderInput>
 
 export type CryoNode = Pick<WorkNode,
   "id" | "projectId" | "projectName" | "nodeKind" | "title" | "lastProgressAt" | "status" | "cryoOverride"
-  | "importance" | "urgency" | "cardColor" | "cardWash" | "icon" | "iconColor" | "targetVersion" | "attention"
+  | "importance" | "urgency" | "cardColor" | "cardWash" | "borderWidth" | "borderColor"
+  | "icon" | "iconColor" | "targetVersion" | "attention"
 > & {
   days: number
   level: CryoLevel

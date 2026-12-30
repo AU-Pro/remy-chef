@@ -5,12 +5,17 @@ import { readFileSync, rmSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { openDatabase, withTransaction } from "../apps/server/src/db"
 import { initializeSeed } from "../apps/server/src/db/seed"
+import { board } from "../apps/server/src/domain/placement"
 import { setup, snapshot, temp } from "./support"
+
+const addedFields = { border_width: 0, border_color: null, archive_source: null, archive_order: null }
 
 function oldDatabase(path: string, version: number) {
   const db = new DatabaseSync(path)
-  for (let i = 1; i <= version; i++)
-    db.exec(readFileSync(new URL(`../apps/server/src/db/00${i}.sql`, import.meta.url), "utf8"))
+  for (let i = 1; i <= version; i++) {
+    const name = String(i).padStart(3, "0")
+    db.exec(readFileSync(new URL(`../apps/server/src/db/${name}.sql`, import.meta.url), "utf8"))
+  }
   // Before v10 the migration runner, not 009.sql, wrote this version.
   if (version === 9) db.exec("PRAGMA user_version=9")
   return db
@@ -19,7 +24,7 @@ function oldDatabase(path: string, version: number) {
 describe("2 · 迁移、索引、参数绑定与事务", () => {
   it("STRICT、CHECK、部分唯一索引与先派发后绑定", async (t) => {
     const { db, make, req } = setup(t)
-    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 10)
+    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 11)
     for (const table of db
       .prepare("PRAGMA table_list")
       .all()
@@ -78,6 +83,9 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
         assert.throws(() => db.prepare(`UPDATE nodes SET ${field}=?`).run(value))
     }
     assert.throws(() => db.exec("UPDATE nodes SET card_wash='invalid'"), /CHECK/)
+    for (const width of [-1, 5, 1.5, null])
+      assert.throws(() => db.prepare("UPDATE nodes SET border_width=?").run(width))
+    assert.throws(() => db.exec("UPDATE nodes SET archive_source='invalid'"), /CHECK/)
     assert.throws(() => db.exec("UPDATE nodes SET card_color='teal'"), /CHECK/)
     assert.throws(() => db.exec("UPDATE nodes SET board_position=NULL"), /CHECK/)
     assert.throws(() =>
@@ -117,7 +125,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     assert.deepEqual(snapshot(b), s)
     b.close()
   })
-  for (const version of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) it(`真实 v${version} 文件升级到 v10，可重复打开`, (t) => {
+  for (const version of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) it(`真实 v${version} 文件升级到 v11，可重复打开`, (t) => {
     const dir = temp(), path = join(dir, "old.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
     const old = oldDatabase(path, version)
@@ -152,11 +160,11 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     old.close()
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path)
-      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 10)
+      assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 11)
       assert.equal(db.prepare("PRAGMA foreign_keys").get()!.foreign_keys, 1)
       assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
       const table = db.prepare("PRAGMA table_list('nodes')").get()!
-      assert.deepEqual([table.ncol, table.strict], [29, 1])
+      assert.deepEqual([table.ncol, table.strict], [33, 1])
       assert.deepEqual(db.prepare("PRAGMA foreign_key_list(nodes)").all()
         .map((fk) => [fk.from, fk.table, fk.to, fk.on_delete]).sort(), [
         ["board_column_id", "board_columns", "id", "RESTRICT"],
@@ -208,6 +216,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
         }
         const row = db.prepare("SELECT * FROM nodes WHERE id='old'").get()!
         assert.equal(row.title, "迁移前")
+        assert.deepEqual([row.border_width, row.border_color, row.archive_source, row.archive_order], [0, null, null, null])
         assert.equal(row.card_color, null)
         assert.throws(() => db.exec("UPDATE nodes SET card_color='info'"), /CHECK/)
       }
@@ -225,7 +234,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     for (let i = 0; i < 16; i++) insert.run(10 + i * 3, "n" + i, Math.floor(i / 4), i % 4)
     const select = "SELECT rowid,* FROM nodes ORDER BY rowid"
     const expected = old.prepare(select).all().map((row) => ({
-      ...row, importance: mapped[Number(row.importance)], urgency: mapped[Number(row.urgency)], card_wash: null,
+      ...row, importance: mapped[Number(row.importance)], urgency: mapped[Number(row.urgency)], card_wash: null, ...addedFields,
     }))
     const schema = "SELECT sql FROM sqlite_schema WHERE type='index' AND tbl_name='nodes' ORDER BY name"
     const indexes = old.prepare(schema).all()
@@ -237,7 +246,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
       db.close()
     }
   })
-  it("v9 直接升级到 010，保留非连续 rowid、优先级、配色和已有引用", (t) => {
+  it("v9 升级到 011，保留非连续 rowid、优先级、配色和已有引用", (t) => {
     const dir = temp(), path = join(dir, "version9.sqlite")
     t.after(() => rmSync(dir, { recursive: true }))
     const old = oldDatabase(path, 9)
@@ -246,13 +255,85 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
       INSERT INTO node_edges(id,source_node_id,target_node_id,relation,is_visual_only)
         VALUES('ref','a','b','reference',1)`)
     const select = "SELECT rowid,* FROM nodes ORDER BY rowid"
-    const before = old.prepare(select).all()
+    const expected = old.prepare(select).all().map((row) => ({ ...row, ...addedFields }))
     old.close()
     const db = openDatabase(path)
-    assert.deepEqual(db.prepare(select).all(), before)
+    assert.deepEqual(db.prepare(select).all().map((row) => ({ ...row })), expected)
     assert.equal(db.prepare("SELECT target_node_id FROM node_edges WHERE id='ref'").get()!.target_node_id, "b")
     for (const table of ["canvas_images", "node_images", "board_dividers"])
       assert.deepEqual(db.prepare("SELECT * FROM " + table).all(), [])
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+    db.close()
+  })
+  it("011 从历史事件识别撤销创建，真实归档重做沿用初次序号，保留 v10 图片引用与挡板", (t) => {
+    const dir = temp(), path = join(dir, "archive.sqlite")
+    t.after(() => rmSync(dir, { recursive: true }))
+    const old = oldDatabase(path, 10)
+    const insert = old.prepare(`INSERT INTO nodes(id,node_kind,title,x,y,archived_at,mark_color,card_wash,
+        board_column_id,board_position,global_board_column_id,global_board_position)
+      VALUES(?,'task',?,0,0,'2026-12-20T09:00:00.000Z','plum','fade','global_inbox',0,'global_inbox',0)`)
+    for (const id of ["first", "second", "third", "new", "copy", "derived", "legacy-b", "legacy-a", "latest"]) {
+      insert.run(id, id)
+      old.prepare(`INSERT INTO task_work_streams(id,task_node_id,kind,title,position,required,stage)
+        VALUES(?,?,'main','主线',0,1,'clarify')`).run("stream-" + id, id)
+    }
+    old.exec(`
+      UPDATE nodes SET archived_at='2026-12-21T09:00:00.000Z' WHERE id='latest';
+      INSERT INTO nodes(id,node_kind,title,x,y) VALUES('req','requirement','带图需求',1,2);
+      INSERT INTO canvas_images(id,media_id,x,y) VALUES('image','media',3,4);
+      INSERT INTO node_images(id,node_id,image_id,position) VALUES('link','req','image',0);
+      INSERT INTO board_dividers(id,column_id,after_task_id) VALUES('divider','global_inbox','first');
+      INSERT INTO activity_events(id,node_id,actor_kind,actor_id,source,type,payload_json) VALUES
+        ('a','first','human','test','http','node.archived','{}'),
+        ('b','first','human','test','http','node.restored','{"summary":"撤销归档节点"}'),
+        ('c','second','human','test','http','node.archived','{}'),
+        ('d','first','human','test','http','node.archived','{"summary":"重做归档节点"}'),
+        ('e','third','human','test','http','node.archived','{"summary":"撤销新建 Task"}'),
+        ('f','third','human','test','http','node.restored','{"summary":"重做新建 Task"}'),
+        ('g','third','human','test','http','node.archived','{}'),
+        ('h','third','human','test','http','node.restored','{"summary":"撤销删除画布所选内容"}'),
+        ('i','third','human','test','http','node.archived','{"summary":"重做删除画布所选内容"}'),
+        ('j','new','human','test','http','node.archived','{"summary":"撤销新建 Task"}'),
+        ('k','copy','human','test','http','node.archived','{"summary":"撤销复制节点"}'),
+        ('l','derived','human','test','http','node.archived','{"summary":"撤销派生 Task"}');
+    `)
+    const before = snapshot(old)
+    old.close()
+    for (let i = 0; i < 2; i++) {
+      const db = openDatabase(path)
+      const after = snapshot(db)
+      for (const table of ["canvas_images", "node_images", "board_dividers", "activity_events", "task_work_streams"])
+        assert.deepEqual(after[table], before[table])
+      assert.equal(after.nodes.length, before.nodes.length)
+      const data = board(db, { track: "global", filter: "all" })
+      assert.deepEqual(data.archivedTasks.map((task) => task.id), ["latest", "third", "second", "first", "legacy-a", "legacy-b"])
+      for (const task of data.archivedTasks)
+        assert.deepEqual([task.cardColor, task.cardWash, task.borderWidth, task.borderColor], ["plum", "fade", 0, null])
+      assert.equal(data.columns.find((column) => column.id === "global_inbox")!.archivedCount, 6)
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+      db.close()
+    }
+  })
+  for (const version of [9, 10]) it(`011 回填失败时完整回滚至 v${version}，修复后可重试`, (t) => {
+    const dir = temp(), path = join(dir, "retry.sqlite")
+    t.after(() => rmSync(dir, { recursive: true }))
+    const old = oldDatabase(path, version)
+    old.exec(`INSERT INTO nodes(id,node_kind,title,x,y,archived_at) VALUES('n','idea','归档',0,0,'2026-12-20');
+      CREATE TRIGGER fail_backfill BEFORE UPDATE ON nodes BEGIN SELECT RAISE(ABORT,'回填失败'); END;`)
+    const original = snapshot(old)
+    const schema = old.prepare("SELECT * FROM sqlite_schema").all()
+    old.close()
+    assert.throws(() => openDatabase(path), /回填失败/)
+    const failed = new DatabaseSync(path)
+    assert.equal(failed.prepare("PRAGMA user_version").get()!.user_version, version)
+    assert.deepEqual(failed.prepare("SELECT * FROM sqlite_schema").all(), schema)
+    assert.deepEqual(snapshot(failed), original)
+    failed.exec("DROP TRIGGER fail_backfill")
+    failed.close()
+    const db = openDatabase(path)
+    assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, 11)
+    assert.deepEqual(Object.values(db.prepare("SELECT title,archived_at,archive_source FROM nodes").get()!),
+      ["归档", "2026-12-20", "archive"])
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
     db.close()
   })
@@ -335,7 +416,7 @@ describe("2 · 迁移、索引、参数绑定与事务", () => {
     const after = new DatabaseSync(path)
     assert.equal(after.prepare("PRAGMA user_version").get()!.user_version, 0)
     assert.deepEqual(Object.keys(snapshot(after)), ["md_drafts"])
-    after.exec("PRAGMA user_version=11")
+    after.exec("PRAGMA user_version=12")
     after.close()
     assert.throws(() => openDatabase(path), /不支持此数据库版本/)
   })

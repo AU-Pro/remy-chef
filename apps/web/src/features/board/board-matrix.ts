@@ -1,6 +1,7 @@
 import {
   priorityOf,
   stages,
+  type ArchivedTask,
   type Board,
   type BoardTask,
   type Column,
@@ -15,6 +16,7 @@ export type ProjectRow = {
   key: string
   project: Project | null
   tasks: BoardTask[]
+  archivedTasks: ArchivedTask[]
   visibleTasks: BoardTask[]
   completed: number
   total: number
@@ -111,6 +113,17 @@ function highestOpenPriority(tasks: BoardTask[]): Priority | null {
   return best
 }
 
+function groupByProject<T extends Pick<BoardTask, "projectId">>(tasks: T[]) {
+  const groups = new Map<string, T[]>()
+  for (const task of tasks) {
+    const key = projectKeyOf(task)
+    const list = groups.get(key)
+    if (list) list.push(task)
+    else groups.set(key, [task])
+  }
+  return groups
+}
+
 export function buildProjectRows({
   data,
   projects,
@@ -124,13 +137,9 @@ export function buildProjectRows({
   track: "global" | "project"
   filters: BoardFilterState
 }): ProjectRow[] {
-  const byProject = new Map<string, BoardTask[]>()
-  for (const task of data.tasks) {
-    const key = projectKeyOf(task)
-    const list = byProject.get(key) ?? []
-    list.push(task)
-    byProject.set(key, list)
-  }
+  const byProject = groupByProject(data.tasks)
+  // Preserve server order, including the sequence of archives with equal timestamps.
+  const archives = groupByProject(data.archivedTasks ?? [])
   const keys = filter === "all"
     ? [...projects.map((project) => project.id), "none"]
     : [filter]
@@ -138,7 +147,8 @@ export function buildProjectRows({
   for (const key of keys) {
     const project = projects.find((item) => item.id === key) ?? null
     const tasks = byProject.get(key) ?? []
-    if (!filters.showEmpty && !tasks.length && filter === "all") continue
+    const archivedTasks = archives.get(key) ?? []
+    if (!filters.showEmpty && !tasks.length && !archivedTasks.length && filter === "all") continue
     const visibleTasks = tasks.filter((task) => matchesQuick(task, filters.quick, data.stalledThresholdDays))
     if (filters.quick.length && !visibleTasks.length) continue
     const open = tasks.filter((task) => task.status === "open")
@@ -146,6 +156,7 @@ export function buildProjectRows({
       key,
       project,
       tasks,
+      archivedTasks,
       visibleTasks,
       completed: tasks.filter((task) => task.stage === "completed" || task.status === "completed").length,
       total: tasks.length,

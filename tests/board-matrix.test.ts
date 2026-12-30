@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import type { Board, BoardTask, Column, Project } from "../packages/shared/src"
+import type { ArchivedTask, Board, BoardTask, Column, Project } from "../packages/shared/src"
 import {
   buildProjectRows,
   emptyGroups,
@@ -80,6 +80,34 @@ describe("看板矩阵纯函数", () => {
       filter: "all", track: "global", filters: { quick: [], showEmpty: true },
     })
     assert.ok(shown.some((row) => row.key === "p3" && row.total === 0))
+  })
+
+  it("归档按项目保留服务端顺序，仅有归档的项目和无项目仍可见，归档不参与统计、列排序或派发", () => {
+    const archive = (id: string, projectId: string | null): ArchivedTask => ({
+      id, title: id, projectId, archivedAt: "2026-01-01T00:00:00.000Z",
+      icon: null, iconColor: null, cardColor: null, cardWash: null, borderColor: null, borderWidth: 0,
+    })
+    const data: Board = {
+      columns: [column("c1")], tasks: [task("open")], stalledThresholdDays: 7, lineage: {},
+      archivedTasks: [
+        archive("z", "p1"), archive("p2-only", "p2"), archive("a", "p1"),
+        archive("no-project", null), archive("removed", "gone"),
+      ],
+    }
+    const options = {
+      data, projects: [project("p1"), project("p2"), project("empty")], filter: "all",
+      track: "global" as const, filters: { quick: [], showEmpty: false },
+    }
+    const rows = buildProjectRows(options)
+    assert.deepEqual(rows.map((row) => [row.key, row.archivedTasks.map((item) => item.id)]), [
+      ["p1", ["z", "a"]], ["p2", ["p2-only"]], ["none", ["no-project"]],
+    ])
+    assert.deepEqual(rows.map((row) => [row.total, row.completed, row.needsMe, row.nextTask?.id]), [
+      [1, 0, 0, "open"], [0, 0, 0, undefined], [0, 0, 0, undefined],
+    ])
+    assert.deepEqual(groupTasks(rows[0].visibleTasks, data.columns, "global"), { c1: ["open"] })
+    assert.deepEqual(buildProjectRows({ ...options, filter: "p2" }), [rows[1]])
+    assert.deepEqual(buildProjectRows({ ...options, filters: { quick: ["running"], showEmpty: false } }), [])
   })
 
   it("跨行插入只重排可见项目，筛选隐藏和归档项目保位，新项目追加", () => {

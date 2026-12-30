@@ -49,18 +49,24 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   page.on("pageerror", (error) => errors.push(error.message))
   page.setDefaultTimeout(8000)
   const board = page.locator("[data-board-scroll]")
+  const activeCards = board.locator("[data-slot=kanban-item] .task-card")
 
   await page.goto("/board")
-  await board.locator(".task-card").first().waitFor()
+  await activeCards.first().waitFor()
   assert.equal(await board.locator(".board-corner, .header-art, .corner-scene").count(), 0)
   assert.equal(await board.locator(".stage-art, .stage-scene").count(), 0)
-  assert.ok(await board.locator(".task-card").count() >= 80)
+  assert.ok(await activeCards.count() >= 80)
   assert.ok(await board.locator("section[data-project-key]").count() >= 2)
 
   const headerCols = board.locator("[data-board-header] [data-column-id]")
+  const archiveHeader = board.locator("[data-board-header] [data-archive-header]:last-child")
   const firstRow = board.locator("section[data-project-key]").first()
   const rowCols = firstRow.locator("[data-column-id]")
+  const archive = firstRow.locator("[data-archive-lane]:last-child")
   assert.equal(await headerCols.count(), await rowCols.count())
+  assert.equal(await archiveHeader.locator("[data-slot=kanban-column-handle]").count(), 0)
+  assert.equal(await archive.locator("[data-slot=kanban-item]").count(), 0)
+  await archive.getByText("拖入任务以归档").waitFor()
   const headerBox = (await headerCols.first().boundingBox())!
   const rowBox = (await rowCols.first().boundingBox())!
   assert.ok(Math.abs(headerBox.x - rowBox.x) < 2)
@@ -73,7 +79,7 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   await page.getByRole("button", { name: "紧凑", exact: true }).click()
   assert.equal((await rowCols.first().boundingBox())!.width, 264)
   await page.waitForFunction(() => document.querySelector("[data-board-scroll]")?.getAttribute("data-board-density") === "compact")
-  const visible = await board.locator(".task-card").evaluateAll((cards) => {
+  const visible = await activeCards.evaluateAll((cards) => {
     const area = document.querySelector("[data-board-scroll]")!.getBoundingClientRect()
     const header = document.querySelector("[data-board-header]")!.getBoundingClientRect()
     return cards.filter((card) => {
@@ -119,7 +125,9 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     await board.evaluate((el) => { el.scrollLeft = 0; el.scrollTop = 0 })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1))
     await board.evaluate((el) => { el.scrollLeft = el.scrollWidth })
-    const last = (await headerCols.last().boundingBox())!
+    const last = (await archiveHeader.boundingBox())!
+    const cell = (await archive.boundingBox())!
+    assert.ok(Math.abs(last.x - cell.x) < 1 && Math.abs(last.width - cell.width) < 1)
     const area = (await board.boundingBox())!
     assert.ok(last.x + last.width <= area.x + area.width + 2)
   }
@@ -201,7 +209,8 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     assert.ok(Math.abs((await rowCols.first().boundingBox())!.width - 312 * limit / 100) < 1)
     await board.evaluate((el) => { el.scrollLeft = el.scrollWidth })
     const area = (await board.boundingBox())!
-    const end = (await headerCols.last().boundingBox())!
+    const end = (await archiveHeader.boundingBox())!
+    assert.ok(Math.abs(end.x - (await archive.boundingBox())!.x) < 1)
     assert.ok(end.x + end.width <= area.x + area.width + 1)
     await reset.click()
     assert.equal((await headerCols.first().boundingBox())!.width, 312)
@@ -322,7 +331,7 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
   await t.test("看板尺寸的密度和缩放刷新后保留，非法缩放回退 100%", async () => {
     await page.setViewportSize({ width: 1280, height: 720 })
     await page.goto("/board")
-    await board.locator(".task-card").first().waitFor()
+    await activeCards.first().waitFor()
     await page.getByRole("button", { name: "尺寸", exact: true }).click()
     await page.getByRole("group", { name: "看板缩放" }).getByRole("button", { name: /还原至/ }).click()
     await page.getByRole("button", { name: "宽览", exact: true }).click()
@@ -334,7 +343,7 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     assert.equal(await page.evaluate(() => localStorage.getItem("remy.board.density.v1")), "expanded")
     assert.equal(await page.evaluate(() => localStorage.getItem("remy.board.zoom.v1")), "120")
     await page.reload()
-    await board.locator(".task-card").first().waitFor()
+    await activeCards.first().waitFor()
     await page.getByRole("button", { name: "尺寸", exact: true }).click()
     assert.equal(await board.getAttribute("data-board-density"), "expanded")
     assert.equal(await page.getByRole("group", { name: "看板缩放" }).getByRole("button", { name: /还原至/ }).innerText(), "120%")
@@ -345,7 +354,7 @@ it("矩阵表头与项目行对齐，空单元格可拖放，窄屏能访问末�
     for (const bad of ["999", "abc"]) {
       await page.evaluate((value) => localStorage.setItem("remy.board.zoom.v1", value), bad)
       await page.reload()
-      await board.locator(".task-card").first().waitFor()
+      await activeCards.first().waitFor()
       await page.getByRole("button", { name: "尺寸", exact: true }).click()
       assert.equal(await board.getAttribute("data-board-density"), "expanded")
       assert.equal(await page.getByRole("group", { name: "看板缩放" }).getByRole("button", { name: /还原至/ }).innerText(), "100%")

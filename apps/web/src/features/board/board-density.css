@@ -103,7 +103,7 @@ section[data-project-key]:has(> [data-project-drop="after"])::after {
 
 /* The lane already supplies part of the space for a saved divider. */
 [data-slot="kanban-item"]:has(> .board-divider[data-divider-id]) {
-  --board-divider-height: 24px;
+  --board-divider-height: 36px;
   margin-block-end: calc(var(--board-divider-height) - var(--board-card-gap));
 }
 

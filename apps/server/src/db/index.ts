@@ -25,7 +25,7 @@ export function withTransaction<T>(
   }
 }
 
-const latestVersion = 10
+const latestVersion = 11
 function databaseVersion(db: DB) {
   const version = db.prepare("PRAGMA user_version").get()!.user_version
   if (typeof version !== "number" || version < 0 || version > latestVersion)
@@ -47,7 +47,8 @@ function migrate(db: DB) {
     db.exec(readFileSync(new URL(`./00${next}.sql`, import.meta.url), "utf8"))
 
   if (version < 9) migratePriorities(db)
-  db.exec(readFileSync(new URL("./010.sql", import.meta.url), "utf8"))
+  if (version < 10) db.exec(readFileSync(new URL("./010.sql", import.meta.url), "utf8"))
+  if (version < 11) db.exec(readFileSync(new URL("./011.sql", import.meta.url), "utf8"))
   if (db.prepare("PRAGMA foreign_key_check").all().length)
     throw new Error("迁移后外键检查失败")
 }
